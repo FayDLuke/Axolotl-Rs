@@ -29,6 +29,15 @@ impl<'a> Reader<'a> {
         }
         bail!("invalid varint")
     }
+    pub fn int(&mut self) -> Result<i32> {
+        let v = self.uint()?;
+        Ok(((v >> 1) as i32) ^ -((v & 1) as i32))
+    }
+    pub fn float(&mut self) -> Result<f32> {
+        let f = f32::from_le_bytes(self.take(4)?.try_into()?);
+        ensure!(f.is_finite(), "non-finite position");
+        Ok(f)
+    }
     pub fn bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.uint()?;
         self.take(len as usize)
@@ -62,6 +71,12 @@ impl Packet {
             n >>= 7;
         }
         self.0.push(n as u8)
+    }
+    pub fn int(&mut self, n: i32) {
+        self.uint(((n << 1) ^ (n >> 31)) as u32)
+    }
+    pub fn float(&mut self, f: f32) {
+        self.raw(&f.to_le_bytes())
     }
     pub fn bytes(&mut self, data: &[u8]) {
         self.uint(data.len() as u32);

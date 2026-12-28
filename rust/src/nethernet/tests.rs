@@ -65,6 +65,21 @@ async fn post(addr: SocketAddr, body: &str) -> Result<(u16, String)> {
     ))
 }
 
+async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut expected = None;
+    loop {
+        let frame = rx.recv().await.context("missing data segment")?;
+        if let Some(n) = expected {
+            assert_eq!(n, frame[0])
+        }
+        buffer.extend_from_slice(&frame[1..]);
+        if frame[0] == 0 {
+            return wire::decode(&buffer);
+        }
+        expected = Some(frame[0] - 1);
+    }
+}
 async fn exchange(lan: bool) -> Result<()> {
     let key = TempKey::new();
     let mut s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
@@ -97,7 +112,7 @@ async fn exchange(lan: bool) -> Result<()> {
             }),
         )
         .await?;
-    let (tx, mut rx) = mpsc::channel(2);
+    let (tx, mut rx) = mpsc::channel(128);
     reliable.on_message(Box::new(move |msg| {
         let _ = tx.try_send(msg.data);
         Box::pin(async {})
@@ -183,6 +198,68 @@ async fn exchange(lan: bool) -> Result<()> {
         done.uint(3);
         done.string("resourcepackstackfinished");
         reliable.send(&frame(done)?).await?;
+        let before = batch(&mut rx).await?;
+        assert_eq!(wire::split(&before)?[0].0, 0x139);
+        let start = batch(&mut rx).await?;
+        let (id, mut game) = wire::split(&start)?.pop().unwrap();
+        assert_eq!(id, 0x0b);
+        assert_eq!(game.int()?, 1);
+        let actor = game.uint()?;
+        assert_eq!(actor, 1);
+        assert_eq!(game.int()?, 0);
+        assert_eq!(
+            [game.float()?, game.float()?, game.float()?],
+            [0.5, 5.62, 0.5]
+        );
+        let after = batch(&mut rx).await?;
+        assert_eq!(wire::split(&after)?[0].0, 0xa2);
+        let mut radius = Packet::new(0x45);
+        radius.int(2);
+        radius.raw(&[16]);
+        reliable.send(&frame(radius)?).await?;
+        let response = batch(&mut rx).await?;
+        let packets = wire::split(&response)?;
+        assert_eq!(packets[0].0, 0x46);
+        assert_eq!(packets[1].0, 0x79);
+        let mut chunks = 0;
+        let mut spawned = false;
+        while chunks < 13 {
+            let data = batch(&mut rx).await?;
+            for (id, mut body) in wire::split(&data)? {
+                match id {
+                    0x3a => {
+                        let (x, z) = (body.int()?, body.int()?);
+                        if chunks == 0 {
+                            assert_eq!((x, z), (0, 0))
+                        }
+                        assert_eq!(body.int()?, 0);
+                        assert_eq!(body.uint()?, 5);
+                        assert_eq!(body.take(3)?, [0, 0, 0]);
+                        assert!(body.bytes()?.len() > 1024);
+                        assert_eq!(body.byte()?, 0);
+                        body.end()?;
+                        chunks += 1
+                    }
+                    2 => {
+                        assert!(chunks >= 12);
+                        assert_eq!(body.0, [0, 0, 0, 3]);
+                        spawned = true
+                    }
+                    _ => panic!("unexpected packet {id}"),
+                }
+            }
+        }
+        assert!(spawned);
+        assert!(hub.game.names().is_empty());
+        let mut ack = Packet::new(0x71);
+        ack.uint(actor);
+        reliable.send(&frame(ack)?).await?;
+        let mut ping = Packet::new(0x73);
+        ping.raw(&[1; 9]);
+        reliable.send(&frame(ping)?).await?;
+        let pong = batch(&mut rx).await?;
+        assert_eq!(wire::split(&pong)?[0].1 .0, [1, 1, 1, 1, 1, 1, 1, 1, 0]);
+        assert_eq!(hub.game.names(), ["Tester"]);
     } else {
         assert_eq!(wire::split(&data)?[0].0, 5);
     }

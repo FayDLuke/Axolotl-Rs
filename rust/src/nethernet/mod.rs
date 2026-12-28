@@ -197,6 +197,9 @@ impl Service {
         })?;
         Ok(Self { hub, runtime })
     }
+    pub fn names(&self) -> Vec<String> {
+        self.hub.game.names()
+    }
     pub fn update(&self, q: &QueryInfo) {
         let mut info = self.hub.info.write().unwrap();
         info.players = q.players as i32;

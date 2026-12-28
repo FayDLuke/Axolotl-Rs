@@ -1,6 +1,7 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod wire;
+pub mod world;
 
 use crate::{config::Settings, network::NETWORK_VERSION};
 use anyhow::{bail, ensure, Result};
@@ -14,10 +15,15 @@ use std::{
 use uuid::Uuid;
 use wire::Packet;
 
+struct Slot {
+    name: String,
+    actor: u32,
+    active: bool,
+}
 pub struct Game {
     auth: Auth,
     settings: Settings,
-    players: Mutex<HashMap<Uuid, String>>,
+    players: Mutex<HashMap<Uuid, Slot>>,
     allowed: HashSet<String>,
     banned: HashSet<String>,
     banned_ips: HashSet<String>,
@@ -51,7 +57,17 @@ impl Game {
             banned_ips: entries("banned-ips.txt")?,
         })
     }
-    fn reserve(&self, player: &Player, ip: IpAddr) -> Result<()> {
+    pub fn names(&self) -> Vec<String> {
+        let players = self.players.lock().unwrap();
+        let mut names: Vec<_> = players
+            .values()
+            .filter(|s| s.active)
+            .map(|s| s.name.clone())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+    fn reserve(&self, player: &Player, ip: IpAddr) -> Result<u32> {
         let name = player.name.to_ascii_lowercase();
         ensure!(
             !self.settings.whitelist || self.allowed.contains(&name),
@@ -68,11 +84,21 @@ impl Game {
         );
         ensure!(
             !players.contains_key(&player.uuid)
-                && !players.values().any(|v| v.eq_ignore_ascii_case(&name)),
+                && !players.values().any(|v| v.name.eq_ignore_ascii_case(&name)),
             "duplicate login"
         );
-        players.insert(player.uuid, player.name.clone());
-        Ok(())
+        let actor = (1..=players.len() as u32 + 1)
+            .find(|id| !players.values().any(|s| s.actor == *id))
+            .unwrap();
+        players.insert(
+            player.uuid,
+            Slot {
+                name: player.name.clone(),
+                actor,
+                active: false,
+            },
+        );
+        Ok(actor)
     }
 }
 #[derive(PartialEq, Eq)]
@@ -81,6 +107,7 @@ enum Phase {
     Packs,
     Stack,
     Ready,
+    Playing,
 }
 pub struct Session<'a> {
     game: &'a Game,
@@ -88,6 +115,8 @@ pub struct Session<'a> {
     binding: Option<[u8; 32]>,
     player: Option<Player>,
     phase: Phase,
+    actor: u32,
+    view: world::View,
 }
 impl Drop for Session<'_> {
     fn drop(&mut self) {
@@ -131,10 +160,21 @@ impl<'a> Session<'a> {
             binding,
             player: None,
             phase: Phase::Login,
+            actor: 0,
+            view: Default::default(),
         }
     }
     pub fn ready(&self) -> bool {
-        self.phase == Phase::Ready
+        matches!(self.phase, Phase::Ready | Phase::Playing)
+    }
+    pub fn playing(&self) -> bool {
+        self.phase == Phase::Playing
+    }
+    pub fn start_game(&self) -> Packet {
+        world::start_game(&self.game.settings, self.actor)
+    }
+    pub fn tick(&mut self) -> Vec<Packet> {
+        self.view.tick()
     }
     pub async fn receive(&mut self, frame: &[u8]) -> Result<Vec<Packet>> {
         let batch = wire::decode(frame)?;
@@ -147,7 +187,7 @@ impl<'a> Session<'a> {
                         .auth
                         .login(r, self.game.settings.online, self.binding)
                         .await?;
-                    self.game.reserve(&player, self.ip)?;
+                    self.actor = self.game.reserve(&player, self.ip)?;
                     self.player = Some(player);
                     self.phase = Phase::Packs;
                     output.extend([status(0), packs()]);
@@ -170,6 +210,40 @@ impl<'a> Session<'a> {
                         _ => bail!("unexpected pack response"),
                     }
                 }
+                0x45 if self.ready() => {
+                    self.view
+                        .request(&mut r, &self.game.settings, &mut output)?
+                }
+                0x71 if self.phase == Phase::Ready => {
+                    ensure!(
+                        self.view.spawned() && r.uint()? == self.actor,
+                        "invalid spawn acknowledgement"
+                    );
+                    r.end()?;
+                    let player = self.player.as_ref().unwrap();
+                    self.game
+                        .players
+                        .lock()
+                        .unwrap()
+                        .get_mut(&player.uuid)
+                        .unwrap()
+                        .active = true;
+                    self.phase = Phase::Playing;
+                }
+                0x90 if self.playing() => {
+                    self.view.movement(r, &mut output)?;
+                    continue;
+                }
+                0x138 if self.player.is_some() => {
+                    r.int()?;
+                    match r.byte()? {
+                        0 => {}
+                        1 => {
+                            r.take(4)?;
+                        }
+                        _ => bail!("invalid loading screen ID"),
+                    }
+                }
                 0x81 if self.player.is_some() => ensure!(r.byte()? <= 1, "invalid cache flag"),
                 0x73 if self.player.is_some() => {
                     let stamp = r.take(8)?;
@@ -184,6 +258,9 @@ impl<'a> Session<'a> {
                         _ => bail!("invalid latency flag"),
                     }
                 }
+                1 | 5 | 0x71 => bail!("unexpected session packet"),
+                // Other game packets are ignored until their gameplay handlers are ported.
+                _ if self.ready() => continue,
                 _ => bail!("unexpected login packet"),
             }
             r.end()?;

@@ -2,7 +2,7 @@
 
 Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21) ke Rust. Targetnya mempertahankan perilaku upstream tanpa penambahan mekanik vanilla. Source PHP asli tetap tersedia untuk pembanding. Lisensi LGPL-3.0-or-later mengikuti upstream.
 
-**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai negosiasi resource pack kosong. Sesi RakNet, world, entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, penyimpanan world, interaksi entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
@@ -15,7 +15,7 @@ cargo build --release --locked --workspace
 
 Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
-Properti yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name tanpa memuat world. Konfigurasi tidak ditulis ulang.
+Properti yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Konfigurasi tidak ditulis ulang.
 
 ## NetherNet
 
@@ -42,7 +42,11 @@ transport:
 - Saat `xbox-auth=on`, server mewajibkan assertion klien yang mencakup fingerprint DTLS. Pemeriksaan ini mengikat kunci ke koneksi. Token Xbox diperiksa dengan kunci publik dari layanan OpenID Minecraft melalui HTTPS. Login gagal kalau kunci tidak tersedia, issuer atau audience salah, token kedaluwarsa, atau kunci klien berbeda dari kunci transport. Tes RSA memakai kunci lokal. Login Xbox dengan akun sungguhan belum diuji.
 - Login self-signed hanya diizinkan saat `xbox-auth=off`. Mode ini tidak membuktikan kepemilikan nama. Gunakan hanya di lingkungan tepercaya. Saat startup, Rust membaca `white-list.txt`, `ops.txt`, `banned-players.txt` dan `banned-ips.txt` dari direktori kerja. Semua baris ban aktif sampai dihapus dan server dimulai ulang, termasuk ban yang sudah lewat masa berlakunya.
 
-**Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memeriksa versi, memproses batch DEFLATE atau tanpa kompresi, Login, ClientCacheStatus, NetworkStackLatency dan negosiasi resource pack kosong. Server memutus koneksi setelah negosiasi karena pemuatan world belum tersedia. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
+**Spawn percobaan.** Rust memakai preset flat bawaan Axolotl-PM dengan lapisan bedrock, dua dirt dan grass di Y 0–3. Server mengirim maksimal empat chunk per tick, menghitung ulang area saat pemain berpindah chunk, dan menunggu konfirmasi pemain sebelum memasukkannya ke daftar online. Console, Query dan NetherNet membaca jumlah pemain yang sudah terhubung. Pemeriksaan posisi masih terbatas dan belum mencakup collision.
+
+Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [BedrockData](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) berlisensi CC0. Untuk membuat ulang data dari checkout Git yang memuat revisi tersebut, jalankan `python3 rust/tools/registries.py /path/to/BedrockData`. Build normal dan runtime hanya memakai hasilnya.
+
+**Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memeriksa versi, memproses batch DEFLATE atau tanpa kompresi, Login, ClientCacheStatus, NetworkStackLatency dan negosiasi resource pack kosong. Setelah itu server mengirim StartGame dan data registri. Tes LAN mencakup sampai konfirmasi spawn dan balasan latency setelah spawn. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
 
 ## Plugin yang dipilih secara eksplisit
 

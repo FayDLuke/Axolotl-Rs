@@ -27,6 +27,7 @@ pub struct Settings {
     pub query: bool,
     pub whitelist: bool,
     pub world: String,
+    pub view_distance: i32,
 }
 
 impl Settings {
@@ -82,6 +83,10 @@ impl Settings {
             hardcore: flag("hardcore", false),
             query: flag("enable-query", true),
             whitelist: flag("white-list", false),
+            view_distance: get("view-distance", "16")
+                .parse::<i32>()
+                .map_err(|_| "invalid view-distance")?
+                .clamp(2, 32),
             world: get("level-name", "world").into(),
         })
     }

@@ -135,8 +135,9 @@ impl Plugins {
         self.0.push((name, hook));
         Ok(())
     }
-    pub fn regenerate(&mut self, s: &Settings) -> (QueryInfo, Vec<String>) {
+    pub fn regenerate(&mut self, s: &Settings, players: usize) -> (QueryInfo, Vec<String>) {
         let mut q = QueryInfo::new(s);
+        q.players = players as i64;
         self.0.retain_mut(|(name, hook)| {
             match hook {
                 Hook::Native { query, .. } => {

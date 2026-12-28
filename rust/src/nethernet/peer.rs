@@ -254,12 +254,44 @@ async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> 
         Ok::<_, anyhow::Error>(())
     };
     let message = match timeout(Duration::from_secs(30), handshake).await {
-        Ok(Ok(())) => "World loading is not available yet",
+        Ok(Ok(())) => return play(session, channel).await,
         Ok(Err(_)) => "Login failed",
         Err(_) => "Login timed out",
     };
     channel.send(&wire::encode(&[disconnect(message)])?).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
+    Ok(())
+}
+
+async fn play(mut session: Session<'_>, channel: &mut Channel) -> anyhow::Result<()> {
+    use crate::bedrock::world;
+    use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
+    channel.send(world::BEFORE).await?;
+    channel
+        .send(&wire::encode(&[session.start_game()])?)
+        .await?;
+    channel.send(world::AFTER).await?;
+    let mut timer = interval(Duration::from_millis(50));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    let mut received = 0usize;
+    loop {
+        let output = tokio::select! {
+            _=sleep_until(deadline)=>break,
+            _=timer.tick()=>{received=0; session.tick()},
+            frame=channel.recv()=>{
+                let frame=frame?;
+                received+=frame.len();
+                anyhow::ensure!(received<=2*1024*1024,"too much game data");
+                let packets=session.receive(&frame).await?;
+                if session.playing(){deadline=Instant::now()+Duration::from_secs(60)}
+                packets
+            }
+        };
+        if !output.is_empty() {
+            channel.send(&wire::encode(&output)?).await?;
+        }
+    }
     Ok(())
 }
 

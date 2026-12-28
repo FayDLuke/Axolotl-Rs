@@ -36,8 +36,12 @@ struct Server {
 }
 
 impl Server {
+    fn names(&self) -> Vec<String> {
+        self.nethernet.as_ref().map_or_else(Vec::new, |n| n.names())
+    }
     fn regenerate(&mut self) {
-        let (query, names) = self.plugins.regenerate(&self.settings);
+        let count = self.names().len();
+        let (query, names) = self.plugins.regenerate(&self.settings, count);
         if let Some(n) = &self.nethernet {
             n.update(&query);
         }
@@ -150,7 +154,7 @@ fn main() -> Result<()> {
             .load(&path, &s)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let (q, names) = plugins.regenerate(&s);
+    let (q, names) = plugins.regenerate(&s, 0);
     let cache = Arc::new(RwLock::new(Responses::build(&s, &q, &names, id)?));
     let nethernet = if nn
         && transport
@@ -211,10 +215,15 @@ fn main() -> Result<()> {
                     "Axolotl-RS {} targeting {ENGINE}",
                     env!("CARGO_PKG_VERSION")
                 ),
-                "list" => println!(
-                    "There are 0/{} players online:",
-                    server.settings.max_players
-                ),
+                "list" => {
+                    let names = server.names();
+                    println!(
+                        "There are {}/{} players online: {}",
+                        names.len(),
+                        server.settings.max_players,
+                        names.join(", ")
+                    );
+                }
                 "" => {}
                 _ => eprintln!("Unsupported command: {line}"),
             }
