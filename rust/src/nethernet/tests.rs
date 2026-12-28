@@ -213,6 +213,9 @@ async fn exchange(lan: bool) -> Result<()> {
         );
         let after = batch(&mut rx).await?;
         assert_eq!(wire::split(&after)?[0].0, 0xa2);
+        let state = batch(&mut rx).await?;
+        let ids: Vec<_> = wire::split(&state)?.iter().map(|p| p.0).collect();
+        assert_eq!(ids, [0x1d, 0xbb, 0xbc]);
         let mut radius = Packet::new(0x45);
         radius.int(2);
         radius.raw(&[16]);
@@ -260,6 +263,29 @@ async fn exchange(lan: bool) -> Result<()> {
         let pong = batch(&mut rx).await?;
         assert_eq!(wire::split(&pong)?[0].1 .0, [1, 1, 1, 1, 1, 1, 1, 1, 0]);
         assert_eq!(hub.game.names(), ["Tester"]);
+        let mut chat = Packet::new(9);
+        chat.raw(&[0, 1, 1]);
+        chat.string("Fake");
+        chat.string("Hello");
+        chat.raw(&[0, 0, 0]);
+        reliable.send(&frame(chat)?).await?;
+        let reply = batch(&mut rx).await?;
+        let (id, mut text) = wire::split(&reply)?.pop().unwrap();
+        assert_eq!(id, 9);
+        assert_eq!(text.take(3)?, [0, 0, 0]);
+        assert_eq!(text.string()?, "<Tester> Hello");
+        let mut cmd = Packet::new(0x4d);
+        cmd.string("/list");
+        cmd.string("player");
+        cmd.raw(&[0; 16]);
+        cmd.string("");
+        cmd.raw(&[0; 9]);
+        cmd.string("");
+        reliable.send(&frame(cmd)?).await?;
+        let reply = batch(&mut rx).await?;
+        let (_, mut text) = wire::split(&reply)?.pop().unwrap();
+        text.take(3)?;
+        assert_eq!(text.string()?, "There are 1/20 players online: Tester");
     } else {
         assert_eq!(wire::split(&data)?[0].0, 5);
     }

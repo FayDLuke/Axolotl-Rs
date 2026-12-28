@@ -271,6 +271,7 @@ async fn play(mut session: Session<'_>, channel: &mut Channel) -> anyhow::Result
         .send(&wire::encode(&[session.start_game()])?)
         .await?;
     channel.send(world::AFTER).await?;
+    channel.send(&wire::encode(&session.initial())?).await?;
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deadline = Instant::now() + Duration::from_secs(30);

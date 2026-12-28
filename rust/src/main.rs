@@ -40,8 +40,9 @@ impl Server {
         self.nethernet.as_ref().map_or_else(Vec::new, |n| n.names())
     }
     fn regenerate(&mut self) {
-        let count = self.names().len();
-        let (query, names) = self.plugins.regenerate(&self.settings, count);
+        let players = self.names();
+        let (mut query, names) = self.plugins.regenerate(&self.settings, players.len());
+        query.names = players;
         if let Some(n) = &self.nethernet {
             n.update(&query);
         }
@@ -215,14 +216,17 @@ fn main() -> Result<()> {
                     "Axolotl-RS {} targeting {ENGINE}",
                     env!("CARGO_PKG_VERSION")
                 ),
-                "list" => {
-                    let names = server.names();
-                    println!(
-                        "There are {}/{} players online: {}",
-                        names.len(),
-                        server.settings.max_players,
-                        names.join(", ")
-                    );
+                "list" => println!(
+                    "{}",
+                    bedrock::chat::list(&server.names(), server.settings.max_players)
+                ),
+                command if command.starts_with("say ") => {
+                    let message = format!("[Server] {}", &line[4..]);
+                    if let Some(n) = &server.nethernet {
+                        n.announce(message);
+                    } else {
+                        println!("{message}")
+                    }
                 }
                 "" => {}
                 _ => eprintln!("Unsupported command: {line}"),

@@ -1,5 +1,8 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
+pub mod chat;
+mod player;
+use tokio::sync::broadcast;
 pub mod wire;
 pub mod world;
 
@@ -24,6 +27,8 @@ pub struct Game {
     auth: Auth,
     settings: Settings,
     players: Mutex<HashMap<Uuid, Slot>>,
+    messages: broadcast::Sender<String>,
+    operators: HashSet<String>,
     allowed: HashSet<String>,
     banned: HashSet<String>,
     banned_ips: HashSet<String>,
@@ -43,12 +48,15 @@ fn entries(path: &str) -> Result<HashSet<String>> {
 impl Game {
     pub fn new(settings: &Settings) -> Result<Self> {
         let mut allowed = entries("white-list.txt")?;
-        allowed.extend(entries("ops.txt")?);
+        let operators = entries("ops.txt")?;
+        allowed.extend(operators.iter().cloned());
         Ok(Self {
             auth: Auth::default(),
             settings: settings.clone(),
             players: Mutex::default(),
             allowed,
+            operators,
+            messages: broadcast::channel(128).0,
             banned: entries(if std::path::Path::new("banned-players.txt").exists() {
                 "banned-players.txt"
             } else {
@@ -56,6 +64,10 @@ impl Game {
             })?,
             banned_ips: entries("banned-ips.txt")?,
         })
+    }
+    pub fn announce(&self, message: String) {
+        println!("{message}");
+        let _ = self.messages.send(message);
     }
     pub fn names(&self) -> Vec<String> {
         let players = self.players.lock().unwrap();
@@ -117,6 +129,8 @@ pub struct Session<'a> {
     phase: Phase,
     actor: u32,
     view: world::View,
+    chat_budget: usize,
+    messages: Option<broadcast::Receiver<String>>,
 }
 impl Drop for Session<'_> {
     fn drop(&mut self) {
@@ -162,6 +176,8 @@ impl<'a> Session<'a> {
             phase: Phase::Login,
             actor: 0,
             view: Default::default(),
+            chat_budget: 2,
+            messages: None,
         }
     }
     pub fn ready(&self) -> bool {
@@ -173,8 +189,26 @@ impl<'a> Session<'a> {
     pub fn start_game(&self) -> Packet {
         world::start_game(&self.game.settings, self.actor)
     }
+    pub fn initial(&self) -> [Packet; 3] {
+        let op = self
+            .player
+            .as_ref()
+            .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()));
+        player::initial(self.actor, &self.game.settings.mode, op)
+    }
     pub fn tick(&mut self) -> Vec<Packet> {
-        self.view.tick()
+        self.chat_budget = 2;
+        let mut output = self.view.tick();
+        if let Some(rx) = &mut self.messages {
+            for _ in 0..16 {
+                match rx.try_recv() {
+                    Ok(message) => output.push(chat::raw(&message)),
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+        output
     }
     pub async fn receive(&mut self, frame: &[u8]) -> Result<Vec<Packet>> {
         let batch = wire::decode(frame)?;
@@ -228,7 +262,13 @@ impl<'a> Session<'a> {
                         .get_mut(&player.uuid)
                         .unwrap()
                         .active = true;
+                    self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
+                }
+                9 | 0x4d if self.playing() => {
+                    let name = &self.player.as_ref().unwrap().name;
+                    self.game
+                        .chat(name, id, &mut r, &mut self.chat_budget, &mut output)?;
                 }
                 0x90 if self.playing() => {
                     self.view.movement(r, &mut output)?;

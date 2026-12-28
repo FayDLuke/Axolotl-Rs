@@ -23,9 +23,8 @@ const EYE_HEIGHT: f32 = 1.62;
 fn mode(settings: &Settings) -> i32 {
     match settings.mode {
         GameMode::Survival => 0,
-        GameMode::Creative => 1,
+        GameMode::Creative | GameMode::Spectator => 1,
         GameMode::Adventure => 2,
-        GameMode::Spectator => 6,
     }
 }
 fn position(p: &mut Packet, coords: [i32; 3]) {

@@ -13,7 +13,7 @@ cargo build --release --locked --workspace
 ./target/release/axolotl-rs --config rust/loopback.properties
 ~~~
 
-Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
+Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, `say pesan`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
 Properti yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Konfigurasi tidak ditulis ulang.
 
@@ -45,6 +45,8 @@ transport:
 **Spawn percobaan.** Rust memakai preset flat bawaan Axolotl-PM dengan lapisan bedrock, dua dirt dan grass di Y 0–3. Server mengirim maksimal empat chunk per tick, menghitung ulang area saat pemain berpindah chunk, dan menunggu konfirmasi pemain sebelum memasukkannya ke daftar online. Console, Query dan NetherNet membaca jumlah pemain yang sudah terhubung. Pemeriksaan posisi masih terbatas dan belum mencakup collision.
 
 Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [BedrockData](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) berlisensi CC0. Untuk membuat ulang data dari checkout Git yang memuat revisi tersebut, jalankan `python3 rust/tools/registries.py /path/to/BedrockData`. Build normal dan runtime hanya memakai hasilnya.
+
+**Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
 
 **Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memeriksa versi, memproses batch DEFLATE atau tanpa kompresi, Login, ClientCacheStatus, NetworkStackLatency dan negosiasi resource pack kosong. Setelah itu server mengirim StartGame dan data registri. Tes LAN mencakup sampai konfirmasi spawn dan balasan latency setelah spawn. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
 

@@ -197,6 +197,9 @@ impl Service {
         })?;
         Ok(Self { hub, runtime })
     }
+    pub fn announce(&self, message: String) {
+        self.hub.game.announce(message)
+    }
     pub fn names(&self) -> Vec<String> {
         self.hub.game.names()
     }

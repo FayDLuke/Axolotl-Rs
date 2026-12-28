@@ -16,6 +16,8 @@ pub struct QueryInfo {
     pub name: String,
     pub world: String,
     pub players: i64,
+    #[serde(skip)]
+    pub names: Vec<String>,
     pub max_players: i64,
     pub list_plugins: bool,
 }
@@ -25,6 +27,7 @@ impl QueryInfo {
             name: s.motd.clone(),
             world: s.world.clone(),
             players: 0,
+            names: Vec::new(),
             max_players: s.max_players,
             list_plugins: true,
         }
@@ -99,7 +102,12 @@ impl Responses {
             long.extend(value.bytes());
             long.push(0);
         }
-        long.extend(b"\0\x01player_\0\0\0");
+        long.extend(b"\0\x01player_\0\0");
+        for name in &q.names {
+            long.extend(name.bytes());
+            long.push(0);
+        }
+        long.push(0);
         if pong.len() + 9 > 65507 || short.len() + 5 > 65507 || long.len() + 5 > 65507 {
             return Err("response exceeds UDP datagram limit");
         }

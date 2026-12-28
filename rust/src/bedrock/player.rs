@@ -1,0 +1,96 @@
+//! Initial state sent by PreSpawnPacketHandler and NetworkSession.
+use super::wire::Packet;
+use crate::config::GameMode;
+
+fn attributes(actor: u32) -> Packet {
+    let mut p = Packet::new(0x1d);
+    p.uint(actor);
+    let entries = [
+        ("health", 20.0, 20.0),
+        ("follow_range", 2048.0, 16.0),
+        ("knockback_resistance", 1.0, 0.0),
+        ("movement", f32::MAX, 0.1),
+        ("attack_damage", f32::MAX, 1.0),
+        ("absorption", f32::MAX, 0.0),
+        ("player.hunger", 20.0, 20.0),
+        ("player.saturation", 20.0, 20.0),
+        ("player.exhaustion", 5.0, 0.0),
+        ("player.level", 24791.0, 0.0),
+        ("player.experience", 1.0, 0.0),
+    ];
+    p.uint(entries.len() as u32);
+    for (name, max, default) in entries {
+        for value in [0.0, max, default, 0.0, max, default] {
+            p.float(value)
+        }
+        p.string(&format!("minecraft:{name}"));
+        p.uint(0); // modifiers
+    }
+    p.uint(0); // tick
+    p
+}
+
+fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
+    let spectator = *mode == GameMode::Spectator;
+    let mut p = Packet::new(0xbb);
+    p.raw(&i64::from(actor).to_le_bytes());
+    p.raw(&[1 + op as u8, op as u8, 1 + spectator as u8]);
+    p.raw(&1u16.to_le_bytes()); // base layer
+    const ALL: u32 = (1 << 20) - 1;
+    const INTERACT: u32 = (1 << 6) - 1;
+    const OPERATOR: u32 = 1 << 6;
+    const TELEPORT: u32 = 1 << 7;
+    const INVULNERABLE: u32 = 1 << 8;
+    const FLYING: u32 = 1 << 9;
+    const ALLOW_FLIGHT: u32 = 1 << 10;
+    const INFINITE: u32 = 1 << 11;
+    const NO_CLIP: u32 = 1 << 17;
+    let mut enabled = if spectator {
+        FLYING | NO_CLIP
+    } else {
+        INTERACT
+    };
+    if op {
+        enabled |= OPERATOR | TELEPORT;
+    }
+    if spectator || *mode == GameMode::Creative {
+        enabled |= INVULNERABLE | ALLOW_FLIGHT | INFINITE;
+    }
+    p.raw(&ALL.to_le_bytes());
+    p.raw(&enabled.to_le_bytes());
+    p.float(0.05);
+    p.float(1.0);
+    p.float(0.1);
+    if spectator {
+        p.raw(&2u16.to_le_bytes());
+        p.raw(&FLYING.to_le_bytes());
+        p.raw(&FLYING.to_le_bytes());
+        p.raw(&[0; 12]);
+    }
+    p
+}
+pub fn initial(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
+    let mut adventure = Packet::new(0xbc);
+    adventure.raw(&[0, 0, 0, 1, 1]);
+    [attributes(actor), abilities(actor, mode, op), adventure]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bedrock::wire::Reader;
+    #[test]
+    fn spectator_can_fly_but_cannot_build() {
+        let p = abilities(5, &GameMode::Spectator, false);
+        let mut r = Reader(&p.0);
+        assert_eq!(r.uint().unwrap(), 0xbb);
+        assert_eq!(r.take(8).unwrap(), 5i64.to_le_bytes());
+        assert_eq!(r.take(3).unwrap(), [1, 0, 2]);
+        r.take(6).unwrap();
+        let mask = u32::from_le_bytes(r.take(4).unwrap().try_into().unwrap());
+        assert_eq!(mask & 255, 0);
+        assert_ne!(mask & (1 << 9), 0);
+        assert_ne!(mask & (1 << 17), 0);
+        assert_eq!(r.0.len(), 34);
+    }
+}
