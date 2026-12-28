@@ -195,3 +195,30 @@ pub fn verify(encoded: &str, fp: &str) -> Result<[u8; 32]> {
     );
     Ok(sha256(&key.public_key_to_der()?))
 }
+
+#[cfg(test)]
+impl Identity {
+    pub fn test_login(&self) -> crate::bedrock::wire::Packet {
+        let token = |claims: Value| {
+            let h = URL.encode(json!({"alg":"ES384","x5u":self.encoded}).to_string());
+            let input = format!("{h}.{}", URL.encode(claims.to_string()));
+            format!("{input}.{}", self.sign(&input).unwrap())
+        };
+        let jwt = token(
+            json!({"cpk":self.encoded,"aud":"api://auth-minecraft-services/multiplayer","leguuid":"38124625-7f52-4360-a41a-2b986307a2a3","xname":""}),
+        );
+        let info = json!({"AuthenticationType":2,"Token":jwt}).to_string();
+        let client = token(
+            json!({"ThirdPartyName":"Tester","SkinId":"test","SkinData":B64.encode([0;8192])}),
+        );
+        let mut body = Vec::new();
+        for s in [info, client] {
+            body.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            body.extend_from_slice(s.as_bytes());
+        }
+        let mut p = crate::bedrock::wire::Packet::new(1);
+        p.raw(&crate::network::PROTOCOL.to_be_bytes());
+        p.bytes(&body);
+        p
+    }
+}

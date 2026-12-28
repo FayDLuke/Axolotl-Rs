@@ -3,7 +3,10 @@ use super::{
     sdp::{self, Answer, Offer},
     Hub,
 };
-use crate::network::PROTOCOL;
+use crate::{
+    bedrock::{disconnect, wire, Session},
+    network::PROTOCOL,
+};
 use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -218,45 +221,46 @@ impl Peer {
         else {
             return;
         };
+        let ip = slot.1;
         drop(slot);
         drop(lan);
-        // A transport identity is only a binding. It never grants a game login.
-        let mut session = Session {
-            profile: hub.profile,
-            _client_key: self.offer.key,
-        };
+        let session = Session::new(&hub.game, ip, self.offer.key);
         tokio::select! {
             _=self.closed.recv()=>{},
             _=self.channels.recv()=>{},
-            _=timeout(Duration::from_secs(15),session.start(&mut reliable,&mut unreliable))=>{}
+            _=async{while unreliable.recv().await.is_ok(){}}=>{},
+            _=serve(session,hub.profile,&mut reliable)=>{}
         }
     }
 }
 
-struct Session {
-    profile: u8,
-    _client_key: Option<[u8; 32]>,
-}
-impl Session {
-    async fn start(
-        &mut self,
-        reliable: &mut Channel,
-        unreliable: &mut Channel,
-    ) -> anyhow::Result<()> {
-        // Unreliable packets never enter the ordered Bedrock batch stream.
-        let packet = loop {
-            tokio::select! {
-                packet=reliable.recv()=>break packet?,
-                packet=unreliable.recv()=>{packet?;}
-            }
-        };
-        let response = settings_response(&packet, self.profile)
-            .ok_or_else(|| anyhow::anyhow!("expected RequestNetworkSettings"))?;
-        reliable.send(&response).await?;
-        // Login hasn't been ported. Stop at that boundary and never accept a player.
-        let _ = timeout(Duration::from_secs(3), reliable.recv()).await;
-        Ok(())
+async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> anyhow::Result<()> {
+    let request = timeout(Duration::from_secs(10), channel.recv()).await??;
+    let response = settings_response(&request, profile)
+        .ok_or_else(|| anyhow::anyhow!("expected settings request"))?;
+    channel.send(&response).await?;
+    if response[0] == 5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        return Ok(());
     }
+    let handshake = async {
+        while !session.ready() {
+            let frame = channel.recv().await?;
+            let output = session.receive(&frame).await?;
+            if !output.is_empty() {
+                channel.send(&wire::encode(&output)?).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let message = match timeout(Duration::from_secs(30), handshake).await {
+        Ok(Ok(())) => "World loading is not available yet",
+        Ok(Err(_)) => "Login failed",
+        Err(_) => "Login timed out",
+    };
+    channel.send(&wire::encode(&[disconnect(message)])?).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    Ok(())
 }
 
 // Uncompressed Bedrock batch (no RakNet 0xfe prefix). See SessionStartPacketHandler.

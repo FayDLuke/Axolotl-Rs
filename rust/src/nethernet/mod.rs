@@ -44,6 +44,7 @@ struct Hub {
     identity: Identity,
     info: RwLock<Info>,
     online: bool,
+    game: crate::bedrock::Game,
     profile: u8,
     advertised: Vec<IpAddr>,
     capacity: Arc<Semaphore>,
@@ -137,6 +138,7 @@ impl Hub {
             identity,
             profile,
             online: s.online,
+            game: crate::bedrock::Game::new(s)?,
             info: RwLock::new(Info::new(s, q, nonce)),
             advertised: o.advertise_addresses.clone().unwrap_or_default(),
             capacity: Arc::new(Semaphore::new(256)),
@@ -190,7 +192,7 @@ impl Service {
                 .context("NetherNet LAN UDP 7551")?;
             socket.set_broadcast(true)?;
             tokio::spawn(lan::listen(socket, hub.clone()));
-            eprintln!("NetherNet LAN UDP {bind}:7551 (transport and NetworkSettings only)");
+            eprintln!("NetherNet LAN UDP {bind}:7551");
             Ok::<_, anyhow::Error>(hub)
         })?;
         Ok(Self { hub, runtime })

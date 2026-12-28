@@ -2,7 +2,7 @@
 
 Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21) ke Rust. Targetnya mempertahankan perilaku upstream tanpa penambahan mekanik vanilla. Source PHP asli tetap tersedia untuk pembanding. Lisensi LGPL-3.0-or-later mengikuti upstream.
 
-**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai pertukaran NetworkSettings. Pemain belum bisa masuk. Sesi RakNet, login, autentikasi Xbox, world, entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai negosiasi resource pack kosong. Sesi RakNet, world, entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
@@ -39,9 +39,10 @@ transport:
 - Discovery LAN memakai UDP 7551, terpisah dari RakNet dan Query di UDP 19132. LAN menggunakan CONNECTREQUEST, CONNECTRESPONSE dan CANDIDATEADD. Bind loopback juga membatasi discovery LAN ke loopback, berbeda dari default PHP yang memakai semua antarmuka IPv4.
 - ICE memakai port UDP dinamis atau `port-range`. Konfigurasi mendukung STUN, TURN, alamat yang diiklankan ke klien HTTP, UDP mux tanpa TURN serta daftar proxy tepercaya. Lihat [contoh upstream](../resources/pocketmine.yml). MTU divalidasi untuk buffer penerimaan. Batas MTU pengiriman dan timer SCTP internal mengikuti webrtc-rs. Profil recovery dikirim ke klien lewat NetworkSettings.
 - Simpan `nethernet.key` secara privat dan pertahankan saat memindahkan server. File ini dibuat sekali dengan izin 0600 di Unix. Menggantinya mengubah identitas server. Jangan sertakan private key, kredensial TURN atau konfigurasi berisi passphrase dalam commit.
-- Saat `xbox-auth=on`, server mewajibkan assertion klien yang mencakup fingerprint DTLS. Pemeriksaan ini mengikat kunci ke koneksi. Verifikasi akun Xbox masih memerlukan port login Bedrock. Tanpa handler login, sesi ditutup setelah paket berikutnya atau setelah tiga detik menunggu.
+- Saat `xbox-auth=on`, server mewajibkan assertion klien yang mencakup fingerprint DTLS. Pemeriksaan ini mengikat kunci ke koneksi. Token Xbox diperiksa dengan kunci publik dari layanan OpenID Minecraft melalui HTTPS. Login gagal kalau kunci tidak tersedia, issuer atau audience salah, token kedaluwarsa, atau kunci klien berbeda dari kunci transport. Tes RSA memakai kunci lokal. Login Xbox dengan akun sungguhan belum diuji.
+- Login self-signed hanya diizinkan saat `xbox-auth=off`. Mode ini tidak membuktikan kepemilikan nama. Gunakan hanya di lingkungan tepercaya. Saat startup, Rust membaca `white-list.txt`, `ops.txt`, `banned-players.txt` dan `banned-ips.txt` dari direktori kerja. Semua baris ban aktif sampai dihapus dan server dimulai ulang, termasuk ban yang sudah lewat masa berlakunya.
 
-**Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memproses satu batch RequestNetworkSettings dan membalas NetworkSettings atau PlayStatus untuk versi yang tidak cocok. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
+**Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memeriksa versi, memproses batch DEFLATE atau tanpa kompresi, Login, ClientCacheStatus, NetworkStackLatency dan negosiasi resource pack kosong. Server memutus koneksi setelah negosiasi karena pemuatan world belum tersedia. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
 
 ## Plugin yang dipilih secara eksplisit
 

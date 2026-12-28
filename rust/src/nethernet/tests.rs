@@ -1,4 +1,5 @@
 use super::*;
+use crate::bedrock::wire::{self, Packet};
 use bytes::Bytes;
 use std::{env, fs};
 use tokio::{
@@ -66,7 +67,8 @@ async fn post(addr: SocketAddr, body: &str) -> Result<(u16, String)> {
 
 async fn exchange(lan: bool) -> Result<()> {
     let key = TempKey::new();
-    let s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
+    let mut s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
+    s.online = !lan;
     let o = Options {
         key_file: Some(key.0.clone()),
         ..Default::default()
@@ -109,7 +111,9 @@ async fn exchange(lan: bool) -> Result<()> {
         raw.push_str("a=max-message-size:262144\r\n")
     }
     assert!(raw.contains("a=candidate:"));
-    assert_eq!(post(address, &raw).await?, (500, "37".into()));
+    if s.online {
+        assert_eq!(post(address, &raw).await?, (500, "37".into()));
+    }
     let own = TempKey::new();
     let signer = Identity::load(&own.0, "client".into())?;
     let offer = sdp::answer(&raw, &signer, lan, &[]).unwrap();
@@ -158,6 +162,30 @@ async fn exchange(lan: bool) -> Result<()> {
         &response[..],
         &[0, 13, 0x8f, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
     );
+    let frame = |p: Packet| -> Result<Bytes> {
+        let mut frame = vec![0];
+        frame.extend(wire::encode(&[p])?);
+        Ok(Bytes::from(frame))
+    };
+    reliable.send(&frame(signer.test_login())?).await?;
+    let reply = rx.recv().await.context("login response")?;
+    let data = wire::decode(&reply[1..])?;
+    if lan {
+        assert_eq!(&data[..6], &[5, 2, 0, 0, 0, 0]);
+        assert_eq!(wire::split(&data)?[1].0, 6);
+        let mut have = Packet::new(8);
+        have.uint(2);
+        have.string("downloadingfinished");
+        reliable.send(&frame(have)?).await?;
+        let reply = rx.recv().await.context("pack stack")?;
+        assert_eq!(wire::split(&wire::decode(&reply[1..])?)?[0].0, 7);
+        let mut done = Packet::new(8);
+        done.uint(3);
+        done.string("resourcepackstackfinished");
+        reliable.send(&frame(done)?).await?;
+    } else {
+        assert_eq!(wire::split(&data)?[0].0, 5);
+    }
     client.close().await?;
     hub.stop.send_replace(true);
     Ok(())
@@ -221,4 +249,42 @@ fn php_net_compatibility() {
     assert!(sdp::Offer::parse(&offer, true).unwrap().key.is_some());
     let reply = sdp::answer(&raw, &server, true, &[]).unwrap();
     assert_eq!(php("verify", reply.sdp.as_bytes()), b"ok");
+}
+
+#[tokio::test]
+async fn login_binding_and_cleanup() -> Result<()> {
+    use crate::bedrock::{Game, Session};
+    let path = TempKey::new();
+    let signer = Identity::load(&path.0, "test".into())?;
+    let fp = format!("sha-256 {}", ["aa"; 32].join(":"));
+    let key = identity::verify(&signer.issue(&fp)?, &fp)?;
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let game = Game::new(&settings)?;
+    let ip = "127.0.0.1".parse()?;
+    let frame = wire::encode(&[signer.test_login()])?;
+    assert!(Session::new(&game, ip, Some([0; 32]))
+        .receive(&frame)
+        .await
+        .is_err());
+    let mut bad = signer.test_login();
+    let i = bad.0.len() - 4;
+    bad.0[i] = if bad.0[i] == b'a' { b'b' } else { b'a' };
+    assert!(Session::new(&game, ip, Some(key))
+        .receive(&wire::encode(&[bad])?)
+        .await
+        .is_err());
+    let mut first = Session::new(&game, ip, Some(key));
+    assert_eq!(first.receive(&frame).await?.len(), 2);
+    assert!(Session::new(&game, ip, Some(key))
+        .receive(&frame)
+        .await
+        .is_err());
+    drop(first);
+    let mut next = Session::new(&game, ip, Some(key));
+    next.receive(&frame).await?;
+    let mut skipped = Packet::new(8);
+    skipped.uint(3);
+    skipped.string("resourcepackstackfinished");
+    assert!(next.receive(&wire::encode(&[skipped])?).await.is_err());
+    Ok(())
 }

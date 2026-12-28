@@ -1,3 +1,4 @@
+mod bedrock;
 mod config;
 mod nethernet;
 mod network;
@@ -109,7 +110,7 @@ fn main() -> Result<()> {
                 args.next().ok_or("missing trusted plugin path")?,
             )),
             Some("--help" | "-h") => {
-                println!("axolotl-rs [--config server.properties] [--plugin TRUSTED_PATH]...\nBedrock discovery, Query and NetherNet signaling. No player sessions yet.");
+                println!("axolotl-rs [--config server.properties] [--plugin TRUSTED_PATH]...\nBedrock discovery, Query and experimental NetherNet sessions.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg:?}").into()),

@@ -2,7 +2,7 @@
 
 Port Rust eksperimental dari Axolotl-PM. [Panduan build, plugin, dan pengujian](rust/README.md).
 
-**Status port Rust** — Daftar server Bedrock dan Query UDP berfungsi. [NetherNet](rust/README.md#nethernet) sudah bisa membuka koneksi WebRTC dan bertukar paket NetworkSettings. Pemain belum bisa login atau masuk ke world. Dokumentasi di bawah ini milik upstream PHP.
+**Status port Rust** — Daftar server Bedrock dan Query UDP berfungsi. [NetherNet](rust/README.md#nethernet) sudah menangani WebRTC, login dan negosiasi resource pack kosong. Pemain belum bisa masuk ke world. Dokumentasi di bawah ini milik upstream PHP.
 
 ---
 
