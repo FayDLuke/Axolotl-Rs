@@ -7,6 +7,8 @@ use std::net::IpAddr;
 const MAGIC: [u8; 16] = [
     0, 255, 255, 0, 254, 254, 254, 254, 253, 253, 253, 253, 18, 52, 86, 120,
 ];
+pub const PROTOCOL: u32 = 2259;
+pub const NETWORK_VERSION: &str = "1.26.70";
 pub const ENGINE: &str = "Axolotl-PM 5.53.1+dev";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,7 +53,7 @@ impl Responses {
         // QueryInfo::setServerName affects Query only. RakNet uses the network MOTD.
         let motd = s.motd.replace(';', r"\;").trim_end_matches('\\').to_owned();
         let data = format!(
-            "MCPE;{motd};2259;1.26.70;{};{};{id};Axolotl-PM;{mode};1;{};{};0;{};{};",
+            "MCPE;{motd};{PROTOCOL};{NETWORK_VERSION};{};{};{id};Axolotl-PM;{mode};1;{};{};0;{};{};",
             q.players,
             q.max_players,
             s.port,

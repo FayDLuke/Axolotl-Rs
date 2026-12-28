@@ -2,20 +2,46 @@
 
 Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21) ke Rust. Targetnya mempertahankan perilaku upstream tanpa penambahan mekanik vanilla. Source PHP asli tetap tersedia untuk pembanding. Lisensi LGPL-3.0-or-later mengikuti upstream.
 
-**Status percobaan.** Daftar server Bedrock dan Query sudah bisa menerima paket UDP. Pemain belum bisa masuk. Sesi RakNet, login, autentikasi Xbox, world, entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai pertukaran NetworkSettings. Pemain belum bisa masuk. Sesi RakNet, login, autentikasi Xbox, world, entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
-Jalankan dari root repo dengan Rust stable. Kalau memakai arsip Linux x86-64, binary dan plugin contoh sudah tersedia di lokasi yang sama dengan hasil build. Lewati perintah build.
+Jalankan dari root repo dengan Rust stable, pkg-config dan header OpenSSL (libssl-dev pada Debian). Binary Linux memakai libssl dan libcrypto versi 3. Kalau memakai arsip Linux x86-64, binary dan plugin contoh sudah tersedia di lokasi yang sama dengan hasil build. Lewati perintah build.
 
 ~~~sh
 cargo build --release --locked --workspace
 ./target/release/axolotl-rs --config rust/loopback.properties
 ~~~
 
-Konfigurasi contoh hanya mendengarkan di 127.0.0.1 port UDP 19132. Ketik `version`, `list`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka pada UDP 19132 dan 19133. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
+Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
-Konfigurasi yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Untuk saat ini white-list dan xbox-auth hanya memengaruhi respons informasi. Nilai level-name dipakai sebagai nama world tanpa memuat world. Konfigurasi tidak ditulis ulang.
+Properti yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name tanpa memuat world. Konfigurasi tidak ditulis ulang.
+
+## NetherNet
+
+Acuan implementasi adalah [NetherNet 0.4.0 dari Axolotl Team](https://github.com/axolotl-pm/NetherNet/tree/6ca84f6c1d3f7207d1ecdb03992c41eb21f028d4) sesuai composer.lock, berlisensi LGPL-3.0-or-later. Rust menjalankan signaling dan sesi WebRTC tanpa proses PHP. OpenSSL menangani identitas P-384, TLS dan format discovery LAN.
+
+Default `transport.name` adalah `nethernet,raknet`. Untuk membatasi transport, buat `pocketmine.yml` di direktori kerja. Pengaturan ini terpisah dari `--config` yang menentukan lokasi server.properties.
+
+~~~yaml
+transport:
+  name: nethernet,raknet
+  nethernet:
+    key-file: nethernet.key
+    sctp-recovery-profile: fast
+    builtin-signaling:
+      enabled: true
+      port: 0
+~~~
+
+- `GET` atau `HEAD /v1/join` memakai TCP sesuai server-port (19132 secara default) ketika port signaling bernilai 0. Coba `curl http://127.0.0.1:19132/v1/join`. Status mengikuti QueryRegenerateEvent, termasuk slot yang diubah plugin.
+- `POST /v1/join/{networkId}` menerima SDP dengan Content-Type application/sdp dan ID desimal u64. Server membalas dengan SDP bertanda tangan dan kandidat ICE. Konfigurasi TLS memakai pasangan certificate dan key, dengan passphrase opsional. HTTP dialihkan ke HTTPS dengan status 308 saat TLS aktif.
+- Discovery LAN memakai UDP 7551, terpisah dari RakNet dan Query di UDP 19132. LAN menggunakan CONNECTREQUEST, CONNECTRESPONSE dan CANDIDATEADD. Bind loopback juga membatasi discovery LAN ke loopback, berbeda dari default PHP yang memakai semua antarmuka IPv4.
+- ICE memakai port UDP dinamis atau `port-range`. Konfigurasi mendukung STUN, TURN, alamat yang diiklankan ke klien HTTP, UDP mux tanpa TURN serta daftar proxy tepercaya. Lihat [contoh upstream](../resources/pocketmine.yml). MTU divalidasi untuk buffer penerimaan. Batas MTU pengiriman dan timer SCTP internal mengikuti webrtc-rs. Profil recovery dikirim ke klien lewat NetworkSettings.
+- Simpan `nethernet.key` secara privat dan pertahankan saat memindahkan server. File ini dibuat sekali dengan izin 0600 di Unix. Menggantinya mengubah identitas server. Jangan sertakan private key, kredensial TURN atau konfigurasi berisi passphrase dalam commit.
+- Saat `xbox-auth=on`, server mewajibkan assertion klien yang mencakup fingerprint DTLS. Pemeriksaan ini mengikat kunci ke koneksi. Verifikasi akun Xbox masih memerlukan port login Bedrock. Tanpa handler login, sesi ditutup setelah paket berikutnya atau setelah tiga detik menunggu.
+
+**Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memproses satu batch RequestNetworkSettings dan membalas NetworkSettings atau PlayStatus untuk versi yang tidak cocok. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
 
 ## Plugin yang dipilih secara eksplisit
 
@@ -47,9 +73,19 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --workspace --locked
+cargo test --locked signed_webrtc_exchange -- --ignored
+python3 rust/tests/nethernet.py -v
 python3 rust/tests/udp.py -v
 ~~~
 
 Pengujian UDP memerlukan PHP CLI dengan Phar dan yaml, Python 3, serta socket loopback. Skrip menjalankan binary release di port dinamis. Tes membandingkan payload Pong, Query pendek, dan Query panjang untuk empat gamemode dengan serializer PHP asli di src/network melalui rust/tests/reference.php. Harness menyediakan objek Server minimal dan konstanta dari BedrockProtocol b524414 yang dikunci di composer.lock. Ini menguji format paket tanpa menjalankan seluruh server PHP. Versi network 1.26.70 dan protokol 2259 mengikuti commit itu.
 
 Tes lain mencakup token Query salah, IPv6, kedua plugin sekaligus, dan listener PHP yang gagal. Unit test Rust mencakup konfigurasi, paket terpotong, Query nonaktif, dan penjadwalan tugas. Seluruh tes dijalankan secara lokal tanpa klien Minecraft.
+
+Tes NetherNet membuka dua peer WebRTC lokal melalui HTTP dan LAN. Keduanya mengirim permintaan Bedrock dalam dua fragmen. Tes Python NetherNet untuk Linux membutuhkan OpenSSL CLI dan port loopback UDP 7551 yang kosong. Tes ini memeriksa status GET/HEAD, TLS, redirect, penolakan rute yang tidak valid, persistensi identitas dan integrasi plugin native.
+
+Untuk membandingkan JSON, datagram LAN dan tanda tangan dua arah dengan PHP upstream, gunakan PHP dengan openssl dan ctype. Sesuaikan lokasi source NetherNet 0.4.0 jika tidak memakai vendor Composer.
+
+~~~sh
+NETHERNET_PHP_SRC="$PWD/vendor/axolotl-pm/nethernet/src" cargo test --locked php_net_compatibility -- --ignored
+~~~

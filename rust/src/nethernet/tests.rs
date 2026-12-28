@@ -1,0 +1,224 @@
+use super::*;
+use bytes::Bytes;
+use std::{env, fs};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    time::timeout,
+};
+use webrtc::{
+    data_channel::data_channel_init::RTCDataChannelInit,
+    peer_connection::sdp::session_description::RTCSessionDescription as Sdp,
+};
+
+struct TempKey(std::path::PathBuf);
+impl TempKey {
+    fn new() -> Self {
+        Self(env::temp_dir().join(format!("axolotl-{}.key", getrandom::u64().unwrap())))
+    }
+}
+impl Drop for TempKey {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn identity_persists_and_covers_the_fingerprint() {
+    let path = TempKey::new();
+    let a = Identity::load(&path.0, "test".into()).unwrap();
+    let b = Identity::load(&path.0, "test".into()).unwrap();
+    assert_eq!(a.id, b.id);
+    assert_eq!(a.id & 1, 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path.0).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let fp = format!("sha-256 {}01", "AB:".repeat(31));
+    let assertion = a.issue(&fp).unwrap();
+    assert!(identity::verify(&assertion, &fp).is_ok());
+    assert!(identity::verify(&assertion, &fp.replace("01", "02")).is_err());
+    fs::write(&path.0, "bad key").unwrap();
+    assert!(Identity::load(&path.0, "test".into()).is_err());
+    assert_eq!(fs::read_to_string(&path.0).unwrap(), "bad key");
+}
+
+async fn post(addr: SocketAddr, body: &str) -> Result<(u16, String)> {
+    let mut conn = TcpStream::connect(addr).await?;
+    let header=format!("POST /v1/join/18446744073709551615 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",body.len());
+    conn.write_all(header.as_bytes()).await?;
+    conn.write_all(body.as_bytes()).await?;
+    let mut bytes = String::new();
+    conn.read_to_string(&mut bytes).await?;
+    let (head, body) = bytes
+        .split_once("\r\n\r\n")
+        .context("invalid HTTP response")?;
+    Ok((
+        head.split_whitespace().nth(1).unwrap().parse()?,
+        body.to_owned(),
+    ))
+}
+
+async fn exchange(lan: bool) -> Result<()> {
+    let key = TempKey::new();
+    let s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
+    let o = Options {
+        key_file: Some(key.0.clone()),
+        ..Default::default()
+    };
+    let hub = Hub::new(&s, &QueryInfo::new(&s), &o).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(http::listen(
+        listener,
+        hub.clone(),
+        http::Config::new(&o.builtin_signaling)?,
+    ));
+    let mut se = SettingEngine::default();
+    se.set_include_loopback_candidate(true);
+    se.set_ip_filter(Box::new(|addr| addr.is_loopback()));
+    let api = APIBuilder::new().with_setting_engine(se).build();
+    let client = api.new_peer_connection(Default::default()).await?;
+    let reliable = client.create_data_channel(channel::RELIABLE, None).await?;
+    let _unreliable = client
+        .create_data_channel(
+            channel::UNRELIABLE,
+            Some(RTCDataChannelInit {
+                ordered: Some(false),
+                max_retransmits: Some(0),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    let (tx, mut rx) = mpsc::channel(2);
+    reliable.on_message(Box::new(move |msg| {
+        let _ = tx.try_send(msg.data);
+        Box::pin(async {})
+    }));
+    let offer = client.create_offer(None).await?;
+    let mut gathered = client.gathering_complete_promise().await;
+    client.set_local_description(offer).await?;
+    gathered.recv().await;
+    let mut raw = client.local_description().await.unwrap().sdp;
+    if !raw.contains("a=max-message-size:") {
+        raw.push_str("a=max-message-size:262144\r\n")
+    }
+    assert!(raw.contains("a=candidate:"));
+    assert_eq!(post(address, &raw).await?, (500, "37".into()));
+    let own = TempKey::new();
+    let signer = Identity::load(&own.0, "client".into())?;
+    let offer = sdp::answer(&raw, &signer, lan, &[]).unwrap();
+    let answer = if lan {
+        lan::test_exchange(hub.clone(), offer).await?
+    } else {
+        let (code, answer) = post(address, &offer.sdp).await?;
+        assert_eq!(code, 200, "{answer}");
+        sdp::Answer {
+            sdp: answer,
+            trickle: vec![],
+        }
+    };
+    let parsed = sdp::Offer::parse(&answer.sdp, true).expect("verify server signature");
+    assert!(parsed.key.is_some());
+    client
+        .set_remote_description(Sdp::answer(parsed.sdp)?)
+        .await?;
+    for candidate in answer.trickle {
+        client
+            .add_ice_candidate(webrtc::ice_transport::ice_candidate::RTCIceCandidateInit {
+                candidate,
+                ..Default::default()
+            })
+            .await?;
+    }
+    let (opened, ready) = tokio::sync::oneshot::channel();
+    reliable.on_open(Box::new(move || {
+        Box::pin(async move {
+            let _ = opened.send(());
+        })
+    }));
+    timeout(Duration::from_secs(6), ready)
+        .await
+        .context("open data channels")??;
+    // The first Bedrock batch spans two countdown segments.
+    reliable.send(&Bytes::from_static(&[1, 6, 0xc1, 1])).await?;
+    reliable
+        .send(&Bytes::from_static(&[0, 0, 0, 8, 211]))
+        .await?;
+    let response = timeout(Duration::from_secs(4), rx.recv())
+        .await
+        .context("NetworkSettings response")?
+        .unwrap();
+    assert_eq!(
+        &response[..],
+        &[0, 13, 0x8f, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    );
+    client.close().await?;
+    hub.stop.send_replace(true);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires loopback TCP and UDP"]
+async fn http_signed_webrtc_exchange() {
+    timeout(Duration::from_secs(18), exchange(false))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires loopback TCP and UDP"]
+async fn lan_signed_webrtc_exchange() {
+    timeout(Duration::from_secs(18), exchange(true))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn php(mode: &str, bytes: &[u8]) -> Vec<u8> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new("php")
+        .args(["tests/nethernet-reference.php", mode])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "PHP reference failed: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    result.stdout
+}
+
+#[test]
+#[ignore = "requires PHP with OpenSSL, ctype and NETHERNET_PHP_SRC"]
+fn php_net_compatibility() {
+    let s = Settings::parse("").unwrap();
+    let info = Info::new(&s, &QueryInfo::new(&s), 42);
+    assert_eq!(
+        php("status", b"000000000000002a"),
+        serde_json::to_vec(&info).unwrap()
+    );
+    let wire = php("seal", b"test LAN payload");
+    assert_eq!(lan::open(&wire).unwrap(), b"test LAN payload");
+    let key = TempKey::new();
+    let server = Identity::load(&key.0, "test".into()).unwrap();
+    let fp = format!("sha-256 {}01", "AB:".repeat(31));
+    let raw=format!("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:abcd\r\na=ice-pwd:0123456789abcdef\r\na=fingerprint:{fp}\r\na=setup:active\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n");
+    let offer = String::from_utf8(php("sign", raw.as_bytes())).unwrap();
+    assert!(sdp::Offer::parse(&offer, true).unwrap().key.is_some());
+    let reply = sdp::answer(&raw, &server, true, &[]).unwrap();
+    assert_eq!(php("verify", reply.sdp.as_bytes()), b"ok");
+}

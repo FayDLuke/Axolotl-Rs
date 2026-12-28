@@ -28,10 +28,11 @@ def server(tmp, plugins=(), mode="survival", online=True, ipv6=False):
         f"enable-ipv6={ipv6}\nserver-ipv6=::1\nserver-portv6=0\n",
         encoding="utf8",
     )
+    (tmp / "pocketmine.yml").write_text("transport:\n  name: raknet\n")
     args = [SERVER, "--config", path]
     for plugin in plugins:
         args.extend(["--plugin", plugin])
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    with subprocess.Popen(args, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
         try:
             ports = []
             for _ in range(2 if ipv6 else 1):

@@ -1,0 +1,111 @@
+"""Black-box tests for the release binary, TCP signaling and TLS on loopback."""
+import contextlib
+import http.client
+import json
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = ROOT / "target/release"
+SERVER = BUILD / "axolotl-rs"
+
+
+@contextlib.contextmanager
+def running(tmp, extra="", plugins=()):
+    (tmp / "server.properties").write_text(
+        "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=false\n"
+        "motd=§aPlay; test\ngamemode=adventure\nhardcore=yes\nxbox-auth=off\n",
+        encoding="utf8",
+    )
+    (tmp / "pocketmine.yml").write_text(
+        "transport:\n  name: nethernet,raknet\n  nethernet:\n"
+        "    builtin-signaling:\n      enabled: true\n" + extra,
+        encoding="utf8",
+    )
+    args = [SERVER]
+    for plugin in plugins:
+        args += ["--plugin", plugin]
+    with subprocess.Popen(args, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        try:
+            message = child.stdout.readline()
+            if not message.startswith("Listening on "):
+                raise RuntimeError("No ready message from server")
+            yield int(message.split()[2].rsplit(":", 1)[1])
+        finally:
+            if child.poll() is None:
+                try:
+                    child.communicate("stop\n", timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+            if child.wait() != 0:
+                raise RuntimeError("Server exited with error")
+
+
+def query(port, path="/v1/join", method="GET", headers=None, body=None, context=None):
+    if context:
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=3, context=context)
+    else:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    with contextlib.closing(conn):
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        return resp.status, resp.headers, resp.read()
+
+
+class NetherNet(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_probe_and_persistence(self):
+        with running(self.tmp) as port:
+            status, headers, data = query(port)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "application/json")
+            info = json.loads(data)
+            self.assertEqual(info["gameType"], 2)
+            self.assertEqual(info["name"], "§aPlay; test")
+            self.assertTrue(info["hardcore"] and info["selfSignedAuth"])
+            self.assertFalse(info["onlineAuth"])
+            self.assertRegex(info["nonce"], "^[a-f0-9]{16}$")
+            self.assertEqual(json.loads(query(port, "/v1/join/?q=1")[2]), info)
+            code, head, payload = query(port, method="HEAD")
+            self.assertEqual((code, int(head["Content-Length"]), payload), (200, len(data), b""))
+            key = (self.tmp / "nethernet.key").read_bytes()
+        with running(self.tmp, plugins=[BUILD / "libslots.so"]) as port:
+            self.assertEqual((self.tmp / "nethernet.key").read_bytes(), key)
+            again = json.loads(query(port)[2])
+            self.assertNotEqual(info["nonce"], again["nonce"])
+            self.assertEqual(again["maxPlayers"], 19)
+
+    def test_route_validation(self):
+        with running(self.tmp) as port:
+            sdp = {"Content-Type": "application/sdp; charset=utf-8"}
+            self.assertEqual(query(port, "/unknown")[0], 404)
+            self.assertEqual(query(port, "/v1/join/7")[0], 405)
+            self.assertEqual(query(port, "/v1/join/7", "POST")[0], 415)
+            self.assertEqual(query(port, "/v1/join/18446744073709551616", "POST", sdp)[0], 400)
+            status, _, data = query(port, "/v1/join/7", "POST", sdp, b"invalid offer")
+            self.assertEqual((status, data), (500, b"13"))
+
+    def test_tls_redirect(self):
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-keyout", "test.key", "-out", "test.pem",
+        ], cwd=self.tmp, check=True, capture_output=True)
+        ctx = ssl.create_default_context(cafile=str(self.tmp / "test.pem"))
+        with running(self.tmp, "      tls:\n        certificate: test.pem\n        key: test.key\n") as port:
+            code, headers, _ = query(port)
+            self.assertEqual(code, 308)
+            self.assertEqual(headers["Location"], f"https://127.0.0.1:{port}/v1/join")
+            self.assertEqual(query(port, context=ctx)[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

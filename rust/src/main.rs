@@ -1,4 +1,5 @@
 mod config;
+mod nethernet;
 mod network;
 mod plugins;
 mod scheduler;
@@ -27,6 +28,7 @@ const TICK: Duration = Duration::from_millis(50);
 
 struct Server {
     settings: Settings,
+    nethernet: Option<nethernet::Service>,
     plugins: Plugins,
     id: u64,
     cache: Cache,
@@ -35,6 +37,9 @@ struct Server {
 impl Server {
     fn regenerate(&mut self) {
         let (query, names) = self.plugins.regenerate(&self.settings);
+        if let Some(n) = &self.nethernet {
+            n.update(&query);
+        }
         match Responses::build(&self.settings, &query, &names, self.id) {
             Ok(next) => *self.cache.write().unwrap() = next,
             Err(e) => eprintln!("Keeping previous responses: {e}"),
@@ -55,6 +60,7 @@ fn bind(address: SocketAddr) -> io::Result<UdpSocket> {
 fn listen(
     socket: UdpSocket,
     cache: Cache,
+    raknet: bool,
     secret: [u8; 16],
     running: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
@@ -63,6 +69,9 @@ fn listen(
         while running.load(Ordering::Relaxed) {
             match socket.recv_from(&mut buf) {
                 Ok((size, peer)) => {
+                    if !raknet && !buf[..size].starts_with(b"\xfe\xfd") {
+                        continue;
+                    }
                     let reply = cache
                         .read()
                         .unwrap()
@@ -100,7 +109,7 @@ fn main() -> Result<()> {
                 args.next().ok_or("missing trusted plugin path")?,
             )),
             Some("--help" | "-h") => {
-                println!("axolotl-rs [--config server.properties] [--plugin TRUSTED_PATH]...\nBedrock discovery and Query only. No player sessions yet.");
+                println!("axolotl-rs [--config server.properties] [--plugin TRUSTED_PATH]...\nBedrock discovery, Query and NetherNet signaling. No player sessions yet.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg:?}").into()),
@@ -114,13 +123,22 @@ fn main() -> Result<()> {
         },
     };
     let mut s = Settings::parse(&data)?;
-    let ipv4 = bind((s.ip, s.port).into())?;
-    s.port = ipv4.local_addr()?.port();
-    let mut sockets = vec![ipv4];
-    if s.ipv6 {
-        let ipv6 = bind((s.ip6, s.port6).into())?;
-        s.port6 = ipv6.local_addr()?.port();
-        sockets.push(ipv6);
+    let transport = nethernet::Transport::read()?;
+    let raknet = transport.enabled("raknet");
+    let nn = transport.enabled("nethernet");
+    if !nn && !raknet {
+        return Err("No supported transport in pocketmine.yml".into());
+    }
+    let mut sockets = Vec::new();
+    if raknet || s.query {
+        let ipv4 = bind((s.ip, s.port).into())?;
+        s.port = ipv4.local_addr()?.port();
+        sockets.push(ipv4);
+        if s.ipv6 {
+            let ipv6 = bind((s.ip6, s.port6).into())?;
+            s.port6 = ipv6.local_addr()?.port();
+            sockets.push(ipv6);
+        }
     }
     let id = getrandom::u64().map_err(|e| e.to_string())? >> 1;
     let mut secret = [0; 16];
@@ -133,18 +151,36 @@ fn main() -> Result<()> {
     }
     let (q, names) = plugins.regenerate(&s);
     let cache = Arc::new(RwLock::new(Responses::build(&s, &q, &names, id)?));
+    let nethernet = if nn
+        && transport
+            .nethernet
+            .builtin_signaling
+            .enabled
+            .unwrap_or(true)
+    {
+        Some(nethernet::Service::start(&s, &q, &transport.nethernet)?)
+    } else {
+        None
+    };
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
     let mut workers = Vec::new();
     for socket in sockets {
         let addr = socket.local_addr()?;
-        workers.push(listen(socket, cache.clone(), secret, running.clone()));
-        println!("Listening on {addr} (discovery and Query only, login unavailable)");
+        workers.push(listen(
+            socket,
+            cache.clone(),
+            raknet,
+            secret,
+            running.clone(),
+        ));
+        println!("Listening on {addr} (UDP, player login unavailable)");
     }
     io::stdout().flush()?;
     let mut server = Server {
         settings: s,
+        nethernet,
         plugins,
         id,
         cache,
@@ -189,6 +225,9 @@ fn main() -> Result<()> {
     }
     tasks.cancel(query_task);
     tasks.shutdown();
+    if let Some(service) = server.nethernet.take() {
+        service.shutdown();
+    }
     for worker in workers {
         worker.join().map_err(|_| "network worker panicked")?
     }
