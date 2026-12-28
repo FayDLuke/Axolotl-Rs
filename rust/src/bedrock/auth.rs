@@ -31,6 +31,8 @@ const FALLBACK: &str = "https://authorization.franchise.minecraft-services.net";
 pub struct Player {
     pub name: String,
     pub uuid: Uuid,
+    pub xuid: String,
+    pub skin: Vec<u8>,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -278,19 +280,85 @@ impl Auth {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_')),
             "invalid username"
         );
-        ensure!(
-            !field(&client.claims, "SkinId")?.is_empty()
-                && matches!(
-                    B64.decode(field(&client.claims, "SkinData")?)?.len(),
-                    8192 | 16384 | 65536
-                ),
-            "invalid skin"
-        );
         Ok(Player {
             name: name.into(),
+            xuid: if full {
+                field(claims, "xid")?.into()
+            } else {
+                String::new()
+            },
+            skin: legacy_skin(&client.claims)?,
             uuid,
         })
     }
+}
+
+// Encode the validated legacy skin once, matching LegacySkinAdapter. Ignore
+// client trust flags and use the server's own full skin identifier.
+fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
+    use super::wire::Packet;
+    let mut p = Packet::default();
+    let id = field(claims, "SkinId")?;
+    ensure!((1..=32767).contains(&id.len()), "invalid skin ID");
+    let data = B64.decode(field(claims, "SkinData")?)?;
+    let (width, height): (u32, u32) = match data.len() {
+        8192 => (64, 32),
+        16384 => (64, 64),
+        65536 => (128, 128),
+        _ => bail!("invalid skin size"),
+    };
+    let mut geometry_name = "geometry.humanoid.custom".to_owned();
+    if let Some(encoded) = claims["SkinResourcePatch"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
+        let patch: Value = serde_json::from_slice(&B64.decode(encoded)?)?;
+        geometry_name = field(&patch["geometry"], "default")?.to_owned();
+        ensure!(geometry_name.len() <= 1024, "oversized geometry name");
+    }
+    p.string(id);
+    p.string(&serde_json::json!({"geometry":{"default":geometry_name}}).to_string());
+    p.raw(&width.to_le_bytes());
+    p.raw(&height.to_le_bytes());
+    p.bytes(&data);
+    p.uint(0); // animations
+    let cape = if claims["CapeOnClassicSkin"] == true {
+        Vec::new()
+    } else {
+        B64.decode(claims["CapeData"].as_str().unwrap_or_default())?
+    };
+    match cape.len() {
+        0 => p.raw(&[0; 8]),
+        8192 => {
+            p.raw(&64u32.to_le_bytes());
+            p.raw(&32u32.to_le_bytes())
+        }
+        _ => bail!("invalid cape"),
+    }
+    p.bytes(&cape);
+    let geometry = B64.decode(claims["SkinGeometryData"].as_str().unwrap_or_default())?;
+    if geometry.is_empty() {
+        p.string("{}")
+    } else {
+        ensure!(geometry.len() <= 256 * 1024, "oversized geometry");
+        let _: Value = serde_json::from_slice(&geometry)?;
+        p.bytes(&geometry);
+    }
+    p.string(NETWORK_VERSION);
+    p.string("");
+    p.string("");
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    p.string(
+        &uuid::Builder::from_random_bytes(random)
+            .into_uuid()
+            .to_string(),
+    );
+    p.raw(&[1, 0, 0, 0, 0]); // wide arms, default colour
+    p.raw(&[0, 0, 0, 0, 0, 1, 1]); // persona lists, premium, persona, cape, primary, override
+    p.string("true");
+    p.string("");
+    Ok(p.0)
 }
 
 #[cfg(test)]

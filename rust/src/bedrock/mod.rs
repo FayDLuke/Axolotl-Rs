@@ -1,7 +1,13 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod chat;
+mod peers;
 mod player;
+use peers::{Peers, Pose};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
 use tokio::sync::broadcast;
 pub mod wire;
 pub mod world;
@@ -18,8 +24,10 @@ use std::{
 use uuid::Uuid;
 use wire::Packet;
 
+#[derive(Clone)]
 struct Slot {
-    name: String,
+    player: Arc<Player>,
+    pose: Pose,
     actor: u32,
     active: bool,
 }
@@ -27,6 +35,7 @@ pub struct Game {
     auth: Auth,
     settings: Settings,
     players: Mutex<HashMap<Uuid, Slot>>,
+    next_actor: AtomicU32,
     messages: broadcast::Sender<String>,
     operators: HashSet<String>,
     allowed: HashSet<String>,
@@ -54,6 +63,7 @@ impl Game {
             auth: Auth::default(),
             settings: settings.clone(),
             players: Mutex::default(),
+            next_actor: AtomicU32::new(1),
             allowed,
             operators,
             messages: broadcast::channel(128).0,
@@ -74,12 +84,12 @@ impl Game {
         let mut names: Vec<_> = players
             .values()
             .filter(|s| s.active)
-            .map(|s| s.name.clone())
+            .map(|s| s.player.name.clone())
             .collect();
         names.sort_unstable();
         names
     }
-    fn reserve(&self, player: &Player, ip: IpAddr) -> Result<u32> {
+    fn reserve(&self, player: &Arc<Player>, ip: IpAddr) -> Result<u32> {
         let name = player.name.to_ascii_lowercase();
         ensure!(
             !self.settings.whitelist || self.allowed.contains(&name),
@@ -96,16 +106,18 @@ impl Game {
         );
         ensure!(
             !players.contains_key(&player.uuid)
-                && !players.values().any(|v| v.name.eq_ignore_ascii_case(&name)),
+                && !players
+                    .values()
+                    .any(|v| v.player.name.eq_ignore_ascii_case(&name)),
             "duplicate login"
         );
-        let actor = (1..=players.len() as u32 + 1)
-            .find(|id| !players.values().any(|s| s.actor == *id))
-            .unwrap();
+        let actor = self.next_actor.fetch_add(1, Ordering::Relaxed);
+        ensure!(actor <= i32::MAX as u32, "actor range exhausted");
         players.insert(
             player.uuid,
             Slot {
-                name: player.name.clone(),
+                player: player.clone(),
+                pose: Pose::default(),
                 actor,
                 active: false,
             },
@@ -125,7 +137,8 @@ pub struct Session<'a> {
     game: &'a Game,
     ip: IpAddr,
     binding: Option<[u8; 32]>,
-    player: Option<Player>,
+    player: Option<Arc<Player>>,
+    peers: Peers,
     phase: Phase,
     actor: u32,
     view: world::View,
@@ -173,6 +186,7 @@ impl<'a> Session<'a> {
             ip,
             binding,
             player: None,
+            peers: Default::default(),
             phase: Phase::Login,
             actor: 0,
             view: Default::default(),
@@ -199,6 +213,25 @@ impl<'a> Session<'a> {
     pub fn tick(&mut self) -> Vec<Packet> {
         self.chat_budget = 2;
         let mut output = self.view.tick();
+        if self.playing() {
+            let slots: Vec<_> = self
+                .game
+                .players
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.active)
+                .cloned()
+                .collect();
+            self.peers.update(
+                &slots,
+                self.actor,
+                &self.view,
+                &self.game.settings.mode,
+                &self.game.operators,
+                &mut output,
+            );
+        }
         if let Some(rx) = &mut self.messages {
             for _ in 0..16 {
                 match rx.try_recv() {
@@ -221,6 +254,7 @@ impl<'a> Session<'a> {
                         .auth
                         .login(r, self.game.settings.online, self.binding)
                         .await?;
+                    let player = Arc::new(player);
                     self.actor = self.game.reserve(&player, self.ip)?;
                     self.player = Some(player);
                     self.phase = Phase::Packs;
@@ -271,7 +305,12 @@ impl<'a> Session<'a> {
                         .chat(name, id, &mut r, &mut self.chat_budget, &mut output)?;
                 }
                 0x90 if self.playing() => {
-                    self.view.movement(r, &mut output)?;
+                    let pose = Pose::read(r)?;
+                    if self.view.contains(pose.block()) {
+                        let id = self.player.as_ref().unwrap().uuid;
+                        self.game.players.lock().unwrap().get_mut(&id).unwrap().pose = pose;
+                        self.view.movement(pose.block(), &mut output);
+                    }
                     continue;
                 }
                 0x138 if self.player.is_some() => {

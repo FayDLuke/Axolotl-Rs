@@ -257,6 +257,13 @@ async fn exchange(lan: bool) -> Result<()> {
         let mut ack = Packet::new(0x71);
         ack.uint(actor);
         reliable.send(&frame(ack)?).await?;
+        let list = batch(&mut rx).await?;
+        let (packet_id, mut entry) = wire::split(&list)?.pop().unwrap();
+        assert_eq!(packet_id, 0x3f);
+        assert_eq!(entry.take(3)?, [1, 1, 0]);
+        entry.take(16)?;
+        assert_eq!(entry.int()?, actor as i32);
+        assert_eq!(entry.string()?, "Tester");
         let mut ping = Packet::new(0x73);
         ping.raw(&[1; 9]);
         reliable.send(&frame(ping)?).await?;
@@ -389,5 +396,62 @@ async fn login_binding_and_cleanup() -> Result<()> {
     skipped.uint(3);
     skipped.string("resourcepackstackfinished");
     assert!(next.receive(&wire::encode(&[skipped])?).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_player_visibility_and_disconnect() -> Result<()> {
+    use crate::bedrock::{Game, Session};
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let game = Game::new(&settings)?;
+    let mut sessions = Vec::new();
+    for (name, id, actor) in [("Alice", "a1", 1), ("Bob", "b2", 2)] {
+        let key = TempKey::new();
+        let signer = Identity::load(&key.0, "test".into())?;
+        let mut session = Session::new(&game, "127.0.0.1".parse()?, None);
+        let login = signer.login_as(name, &format!("38124625-7f52-4360-a41a-2b986307a2{id}"));
+        session.receive(&wire::encode(&[login])?).await?;
+        for (code, label) in [(2, "downloadingfinished"), (3, "resourcepackstackfinished")] {
+            let mut response = Packet::new(8);
+            response.uint(code);
+            response.string(label);
+            session.receive(&wire::encode(&[response])?).await?;
+        }
+        let mut request = Packet::new(0x45);
+        request.int(2);
+        request.raw(&[2]);
+        session.receive(&wire::encode(&[request])?).await?;
+        for _ in 0..4 {
+            session.tick();
+        }
+        let mut ack = Packet::new(0x71);
+        ack.uint(actor);
+        session.receive(&wire::encode(&[ack])?).await?;
+        sessions.push(session);
+    }
+    let mut bob = sessions.pop().unwrap();
+    let mut alice = sessions.pop().unwrap();
+    assert_eq!(game.names(), ["Alice", "Bob"]);
+    for session in [&mut alice, &mut bob] {
+        let packets = session.tick();
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x3f).count(), 2);
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0c).count(), 1);
+        assert!(session.tick().is_empty());
+    }
+    let mut input = Packet::new(0x90);
+    for value in [10.0, 20.0, 1.5, 5.62, 1.0, 0.0, 0.0, 20.0] {
+        input.float(value)
+    }
+    input.raw(&[0; 58]);
+    bob.receive(&wire::encode(&[input])?).await?;
+    let update = alice.tick();
+    assert_eq!(update.len(), 1);
+    assert_eq!(&update[0].0[..2], &[0x13, 2]);
+    assert!(alice.tick().is_empty());
+    drop(bob);
+    let removed = alice.tick();
+    assert_eq!(removed[0].0, [0x0e, 4]);
+    assert_eq!(&removed[1].0[..4], &[0x3f, 1, 0, 1]);
+    assert_eq!(game.names(), ["Alice"]);
     Ok(())
 }

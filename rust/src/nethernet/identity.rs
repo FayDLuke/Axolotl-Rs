@@ -199,18 +199,20 @@ pub fn verify(encoded: &str, fp: &str) -> Result<[u8; 32]> {
 #[cfg(test)]
 impl Identity {
     pub fn test_login(&self) -> crate::bedrock::wire::Packet {
+        self.login_as("Tester", "38124625-7f52-4360-a41a-2b986307a2a3")
+    }
+    pub fn login_as(&self, name: &str, id: &str) -> crate::bedrock::wire::Packet {
         let token = |claims: Value| {
             let h = URL.encode(json!({"alg":"ES384","x5u":self.encoded}).to_string());
             let input = format!("{h}.{}", URL.encode(claims.to_string()));
             format!("{input}.{}", self.sign(&input).unwrap())
         };
         let jwt = token(
-            json!({"cpk":self.encoded,"aud":"api://auth-minecraft-services/multiplayer","leguuid":"38124625-7f52-4360-a41a-2b986307a2a3","xname":""}),
+            json!({"cpk":self.encoded,"aud":"api://auth-minecraft-services/multiplayer","leguuid":id,"xname":""}),
         );
         let info = json!({"AuthenticationType":2,"Token":jwt}).to_string();
-        let client = token(
-            json!({"ThirdPartyName":"Tester","SkinId":"test","SkinData":B64.encode([0;8192])}),
-        );
+        let client =
+            token(json!({"ThirdPartyName":name,"SkinId":"test","SkinData":B64.encode([0;8192])}));
         let mut body = Vec::new();
         for s in [info, client] {
             body.extend_from_slice(&(s.len() as u32).to_le_bytes());

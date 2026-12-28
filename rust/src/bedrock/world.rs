@@ -7,7 +7,7 @@ use crate::{
     config::{GameMode, Settings},
     network::{ENGINE, NETWORK_VERSION},
 };
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use std::{
     collections::{HashSet, VecDeque},
     sync::OnceLock,
@@ -18,10 +18,13 @@ pub const BEFORE: &[u8] = include_bytes!("../../protocol/2259/before.batch");
 pub const AFTER: &[u8] = include_bytes!("../../protocol/2259/after.batch");
 const BLOCKS: &[u8] = include_bytes!("../../protocol/2259/blocks.bin");
 const SPAWN: [i32; 3] = [0, 4, 0];
-const EYE_HEIGHT: f32 = 1.62;
+pub const EYE_HEIGHT: f32 = 1.62;
 
-fn mode(settings: &Settings) -> i32 {
-    match settings.mode {
+pub fn spawn_position() -> [f32; 3] {
+    [0.5, SPAWN[1] as f32 + EYE_HEIGHT, 0.5]
+}
+pub fn mode(mode: &GameMode) -> i32 {
+    match mode {
         GameMode::Survival => 0,
         GameMode::Creative | GameMode::Spectator => 1,
         GameMode::Adventure => 2,
@@ -37,7 +40,7 @@ fn level_settings(p: &mut Packet, s: &Settings) {
     p.raw(&(-1i64).to_le_bytes());
     p.raw(&[0; 4]); // default biome, empty biome name, overworld
     p.int(1);
-    p.int(mode(s));
+    p.int(mode(&s.mode));
     p.raw(&[s.hardcore as u8]);
     p.int(2);
     position(p, SPAWN);
@@ -68,8 +71,8 @@ pub fn start_game(s: &Settings, actor: u32) -> Packet {
     let mut p = Packet::new(0x0b);
     p.int(actor as i32);
     p.uint(actor);
-    p.int(mode(s));
-    for f in [0.5, SPAWN[1] as f32 + EYE_HEIGHT, 0.5, 0.0, 0.0] {
+    p.int(mode(&s.mode));
+    for f in spawn_position().into_iter().chain([0.0, 0.0]) {
         p.float(f)
     }
     level_settings(&mut p, s);
@@ -177,19 +180,13 @@ impl View {
         p.raw(&[0; 4]);
         p
     }
-    pub fn movement(&mut self, mut r: Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
-        let (_pitch, _yaw) = (r.float()?, r.float()?);
-        let [x, y, z] = [r.float()?, r.float()? - EYE_HEIGHT, r.float()?];
-        ensure!(
-            x.abs() <= 30_000_000.0 && z.abs() <= 30_000_000.0 && y.abs() <= 4096.0,
-            "outside world"
-        );
-        let pos = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
-        let next = (pos[0] >> 4, pos[2] >> 4);
-        if next != self.center && self.sent.contains(&next) {
+    pub fn contains(&self, pos: [i32; 3]) -> bool {
+        self.sent.contains(&(pos[0] >> 4, pos[2] >> 4))
+    }
+    pub fn movement(&mut self, pos: [i32; 3], out: &mut Vec<Packet>) {
+        if (pos[0] >> 4, pos[2] >> 4) != self.center {
             out.push(self.recenter(pos));
         }
-        Ok(())
     }
     pub fn tick(&mut self) -> Vec<Packet> {
         let mut packets = Vec::new();

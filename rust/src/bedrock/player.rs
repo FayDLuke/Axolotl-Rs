@@ -31,8 +31,12 @@ fn attributes(actor: u32) -> Packet {
 }
 
 fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
-    let spectator = *mode == GameMode::Spectator;
     let mut p = Packet::new(0xbb);
+    write_abilities(&mut p, actor, mode, op);
+    p
+}
+pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: bool) {
+    let spectator = *mode == GameMode::Spectator;
     p.raw(&i64::from(actor).to_le_bytes());
     p.raw(&[1 + op as u8, op as u8, 1 + spectator as u8]);
     p.raw(&1u16.to_le_bytes()); // base layer
@@ -67,7 +71,6 @@ fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
         p.raw(&FLYING.to_le_bytes());
         p.raw(&[0; 12]);
     }
-    p
 }
 pub fn initial(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
     let mut adventure = Packet::new(0xbc);
