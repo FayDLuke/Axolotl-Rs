@@ -1,0 +1,13 @@
+[workspace]
+members = ["rust", "rust/sdk", "rust/examples/slots"]
+default-members = ["rust"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "LGPL-3.0-or-later"
+
+[profile.release]
+strip = true
+lto = "thin"

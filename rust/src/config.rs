@@ -1,0 +1,100 @@
+//! Supported subset of Config::parseProperties and ServerConfigGroup.
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GameMode {
+    Survival,
+    Creative,
+    Adventure,
+    Spectator,
+}
+
+#[derive(Debug)]
+pub struct Settings {
+    pub motd: String,
+    pub max_players: i64,
+    pub mode: GameMode,
+    pub ip: Ipv4Addr,
+    pub ip6: Ipv6Addr,
+    pub port: u16,
+    pub port6: u16,
+    pub ipv6: bool,
+    pub online: bool,
+    pub query: bool,
+    pub whitelist: bool,
+    pub world: String,
+}
+
+impl Settings {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let mut props = HashMap::new();
+        for line in input.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let value = v.trim();
+                let value = match value.to_ascii_lowercase().as_str() {
+                    "yes" | "true" | "on" => "1",
+                    "no" | "false" | "off" => "",
+                    _ => value,
+                };
+                props.insert(k.trim(), value);
+            }
+        }
+        let get = |key, default| props.get(key).copied().unwrap_or(default);
+        let flag = |key, default| {
+            props
+                .get(key)
+                .map_or(default, |v| v.parse::<i64>().unwrap_or(0) != 0)
+        };
+        let address = |key, default| match get(key, "") {
+            "" => default,
+            v => v,
+        };
+        let port = |key, default| {
+            get(key, default)
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port in {key}"))
+        };
+        Ok(Self {
+            motd: get("motd", "Axolotl-PM Server").into(),
+            max_players: get("max-players", "20")
+                .parse()
+                .map_err(|_| "invalid max-players")?,
+            mode: match get("gamemode", "survival").to_ascii_lowercase().as_str() {
+                "1" | "c" | "creative" => GameMode::Creative,
+                "2" | "a" | "adventure" => GameMode::Adventure,
+                "3" | "v" | "view" | "spectator" => GameMode::Spectator,
+                _ => GameMode::Survival,
+            },
+            ip: address("server-ip", "0.0.0.0")
+                .parse()
+                .map_err(|_| "invalid server-ip")?,
+            ip6: address("server-ipv6", "::")
+                .parse()
+                .map_err(|_| "invalid server-ipv6")?,
+            port: port("server-port", "19132")?,
+            port6: port("server-portv6", "19133")?,
+            ipv6: flag("enable-ipv6", true),
+            online: flag("xbox-auth", true),
+            query: flag("enable-query", true),
+            whitelist: flag("white-list", false),
+            world: get("level-name", "world").into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_aliases_and_overrides() {
+        let s = Settings::parse("# motd=skip\r\nmotd=a\n motd = x=y \r\nxbox-auth=OfF\ngamemode=V\nserver-ip=\nwhite-list=YES").unwrap();
+        assert_eq!(s.motd, "x=y");
+        assert_eq!(s.mode, GameMode::Spectator);
+        assert!(!s.online && s.whitelist && s.query && s.ipv6);
+        assert_eq!(s.ip, Ipv4Addr::UNSPECIFIED);
+        assert!(Settings::parse("server-port=65536").is_err());
+    }
+}

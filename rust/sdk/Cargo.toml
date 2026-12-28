@@ -1,0 +1,5 @@
+[package]
+name = "axolotl-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

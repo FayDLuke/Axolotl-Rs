@@ -1,3 +1,11 @@
+# Axolotl-RS
+
+Port Rust eksperimental dari Axolotl-PM. [Panduan build, plugin, dan pengujian](rust/README.md).
+
+**Status 0.1.0** — Daftar server Bedrock dan Query UDP berfungsi. Login dan gameplay belum tersedia. Dokumentasi di bawah ini milik upstream PHP.
+
+---
+
 <p align="center">
 	<a href="https://axolotl-pm.org">
 		<!--[if IE]>
