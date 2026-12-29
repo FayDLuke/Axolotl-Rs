@@ -1,0 +1,271 @@
+//! Targeted commands use a bounded mailbox for the destination session.
+// Keep the final packet separate so a full chat queue cannot block a kick.
+use super::{chat, disconnect, wire::Packet, Game, Slot};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub(super) struct Inbox {
+    messages: VecDeque<Packet>,
+    closing: bool,
+    last: Option<Packet>,
+}
+impl Inbox {
+    pub fn drain(&mut self, output: &mut Vec<Packet>) {
+        output.extend(self.messages.drain(..self.messages.len().min(16)));
+    }
+    pub fn take_final(&mut self) -> Option<Packet> {
+        self.last.take()
+    }
+    fn deliver(&mut self, packet: Packet, close: bool) -> Result<(), &'static str> {
+        if self.closing {
+            return Err("Player disconnected");
+        }
+        if close {
+            self.last = Some(packet);
+            self.closing = true;
+        } else if self.messages.len() >= 64 {
+            return Err("Player message queue full");
+        } else {
+            self.messages.push_back(packet);
+        }
+        Ok(())
+    }
+}
+
+fn argument(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_start();
+    let (arg, rest) = if let Some(quoted) = line.strip_prefix('"') {
+        let (arg, rest) = quoted.split_once('"')?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        (arg, rest)
+    } else {
+        line.split_once(char::is_whitespace).unwrap_or((line, ""))
+    };
+    (!arg.is_empty()).then_some((arg, rest.trim_start()))
+}
+
+fn title(args: &str) -> Option<Packet> {
+    let (action, text) = argument(args)?;
+    let mut times = [0; 3];
+    let (kind, text) = match action {
+        "clear" => (0, ""),
+        "reset" => (1, ""),
+        "title" if !text.is_empty() => (2, text),
+        "subtitle" if !text.is_empty() => (3, text),
+        "actionbar" if !text.is_empty() => (4, text),
+        "times" => {
+            let mut args = text.split_whitespace();
+            for time in &mut times {
+                *time = args.next()?.parse().ok()?;
+                if *time < 0 {
+                    return None;
+                }
+            }
+            if args.next().is_some() {
+                return None;
+            }
+            (5, "")
+        }
+        _ => return None,
+    };
+    let mut packet = Packet::new(0x58);
+    packet.int(kind);
+    packet.string(text);
+    for time in times {
+        packet.int(time)
+    }
+    packet.raw(&[0; 3]);
+    Some(packet)
+}
+fn transfer(args: &str) -> Option<Packet> {
+    let mut args = args.split_whitespace();
+    let address = args.next()?;
+    let port = args.next().unwrap_or("19132").parse::<u16>().ok()?;
+    if port == 0 || address.len() > 255 || args.next().is_some() {
+        return None;
+    }
+    let mut packet = Packet::new(0x55);
+    packet.string(address);
+    packet.raw(&port.to_le_bytes());
+    packet.raw(&[0; 3]);
+    Some(packet)
+}
+
+pub fn targeted(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "gamemode" | "tell" | "msg" | "w" | "title" | "kick" | "transferserver"
+    )
+}
+
+impl Game {
+    // Match Server::getPlayerByPrefix, breaking equal length ties by join order.
+    fn destination(&self, prefix: &str) -> Option<Slot> {
+        let prefix = prefix.to_ascii_lowercase();
+        self.players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.active && p.player.name.to_ascii_lowercase().starts_with(&prefix))
+            .min_by_key(|p| (p.player.name.len(), p.actor))
+            .cloned()
+    }
+    pub fn targeted(&self, sender: Option<&str>, cmd: &str, args: &str) -> String {
+        self.dispatch(sender, cmd, args.trim())
+            .unwrap_or_else(str::to_owned)
+    }
+    fn dispatch(
+        &self,
+        sender: Option<&str>,
+        cmd: &str,
+        args: &str,
+    ) -> Result<String, &'static str> {
+        if args.len() > 2048 || args.chars().any(char::is_control) {
+            return Err("Invalid command arguments");
+        }
+        if cmd == "gamemode" {
+            return Ok(self.gamemode(sender, args));
+        }
+        let whisper = matches!(cmd, "tell" | "msg" | "w");
+        if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
+            return Err("You do not have permission to use this command");
+        }
+        if cmd == "transferserver" {
+            let sender = sender.ok_or("This command requires a player")?;
+            let packet = transfer(args).ok_or("Usage: /transferserver <address> [port]")?;
+            let slot = self.destination(sender).ok_or("Player not found")?;
+            slot.inbox.lock().unwrap().deliver(packet, true)?;
+            return Ok(String::new());
+        }
+        let (name, rest) = argument(args).ok_or("Specify a player")?;
+        let slot = self.destination(name).ok_or("Player not found")?;
+        let name = &slot.player.name;
+        let (packet, close, result) = match cmd {
+            "tell" | "msg" | "w" => {
+                if rest.is_empty() {
+                    return Err("Usage: /tell <player> <message>");
+                }
+                if sender.is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+                    return Err("Cannot send a message to yourself");
+                }
+                let from = sender.unwrap_or("CONSOLE");
+                (
+                    chat::raw(&format!("§7§o{from} whispers to you: {rest}")),
+                    false,
+                    format!("§7§oYou whisper to {name}: {rest}"),
+                )
+            }
+            "title" => (
+                title(rest).ok_or(
+                    "Usage: /title <player> <clear|reset|title|subtitle|actionbar|times> [value]",
+                )?,
+                false,
+                format!("Title sent to {name}"),
+            ),
+            "kick" => {
+                let message = if rest.is_empty() {
+                    "Kicked by an operator".to_owned()
+                } else {
+                    format!("Kicked by an operator: {rest}")
+                };
+                (disconnect(&message), true, format!("Kicked {name}"))
+            }
+            _ => return Err("Unknown command"),
+        };
+        slot.inbox.lock().unwrap().deliver(packet, close)?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bedrock::wire::Reader, config::Settings};
+    #[test]
+    fn title_and_transfer_packets() -> anyhow::Result<()> {
+        for (kind, action) in [
+            "clear",
+            "reset",
+            "title hi",
+            "subtitle hi",
+            "actionbar hi",
+            "times 4 40 8",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let p = title(action).unwrap();
+            let mut r = Reader(&p.0);
+            assert_eq!(r.uint()?, 0x58);
+            assert_eq!(r.int()?, kind as i32);
+            assert_eq!(r.string()?, if (2..=4).contains(&kind) { "hi" } else { "" });
+            assert_eq!(
+                [r.int()?, r.int()?, r.int()?],
+                if kind == 5 { [4, 40, 8] } else { [0; 3] }
+            );
+            assert_eq!(r.take(3)?, [0; 3]);
+            r.end()?;
+        }
+        for bad in ["title", "times 1 3", "times 5 -1 0", "message x"] {
+            assert!(title(bad).is_none())
+        }
+        for bad in ["", "test 0", "test 65536", "test 12 13"] {
+            assert!(transfer(bad).is_none())
+        }
+        assert_eq!(
+            transfer("host").unwrap().0,
+            b"\x55\x04host\xbc\x4a\x00\x00\x00"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn operator_transfer_is_self_only() -> anyhow::Result<()> {
+        use super::super::Player;
+        let mut game = Game::new(&Settings::parse("").unwrap())?;
+        let player = std::sync::Arc::new(Player {
+            name: "Player One".into(),
+            skin: vec![],
+            uuid: uuid::Uuid::nil(),
+            xuid: String::new(),
+        });
+        game.operators.clear();
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
+        game.players
+            .lock()
+            .unwrap()
+            .get_mut(&player.uuid)
+            .unwrap()
+            .active = true;
+        assert!(game.dispatch(None, "transferserver", "host").is_err());
+        assert!(game
+            .dispatch(Some("Player One"), "transferserver", "host")
+            .is_err());
+        game.operators.insert("player one".into());
+        assert!(game
+            .dispatch(Some("Player One"), "transferserver", "host 25565")
+            .is_ok());
+        let player = game.destination("player").unwrap();
+        let mut inbox = player.inbox.lock().unwrap();
+        assert_eq!(
+            inbox.take_final().unwrap().0,
+            b"\x55\x04host\xdd\x63\x00\x00\x00"
+        );
+        assert!(inbox.take_final().is_none());
+        assert!(inbox.deliver(chat::raw("late"), false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn kick_bypasses_full_message_queue() {
+        let mut inbox = Inbox::default();
+        for _ in 0..64 {
+            inbox.deliver(chat::raw("test"), false).unwrap()
+        }
+        assert!(inbox.deliver(chat::raw("overflow"), false).is_err());
+        inbox.deliver(disconnect("done"), true).unwrap();
+        assert_eq!(inbox.take_final().unwrap().0, disconnect("done").0);
+    }
+}

@@ -207,8 +207,8 @@ impl Service {
         })?;
         Ok(Self { hub, runtime })
     }
-    pub fn gamemode(&self, args: &str) -> String {
-        self.hub.game.gamemode(None, args)
+    pub fn targeted(&self, cmd: &str, args: &str) -> String {
+        self.hub.game.targeted(None, cmd, args)
     }
     pub fn announce(&self, message: String) {
         self.hub.game.announce(message)

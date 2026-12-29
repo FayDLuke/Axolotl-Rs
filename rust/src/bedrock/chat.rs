@@ -81,7 +81,7 @@ impl Game {
     fn command(&self, sender: &str, line: &str) -> Option<Packet> {
         let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
         let result = match cmd.to_ascii_lowercase().as_str() {
-            "gamemode" => self.gamemode(Some(sender), args),
+            cmd if super::targeted(cmd) => self.targeted(Some(sender), cmd, args),
             "list" => list(&self.names(), self.settings.max_players),
             "version" | "ver" | "about" => format!(
                 "Axolotl-RS {} targeting {ENGINE}",
@@ -100,7 +100,7 @@ impl Game {
             }
             _ => "Unknown command".to_owned(),
         };
-        Some(raw(&result))
+        (!result.is_empty()).then(|| raw(&result))
     }
     pub fn chat(
         &self,
@@ -167,7 +167,7 @@ mod tests {
             xuid: String::new(),
             skin: vec![],
         });
-        game.reserve(&player, "127.0.0.1".parse()?)?;
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
         assert_eq!(
             game.gamemode(None, "creative Test User"),
             "Player not found"

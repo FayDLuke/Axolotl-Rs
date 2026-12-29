@@ -351,6 +351,23 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
         let (_, mut text) = wire::split(&reply)?.pop().unwrap();
         text.take(3)?;
         assert_eq!(text.string()?, "There are 1/20 players online: Tester");
+        assert_eq!(
+            hub.game.targeted(None, "kick", "Tester test complete"),
+            "Kicked Tester"
+        );
+        let data = batch(&mut rx).await?;
+        let (id, mut body) = wire::split(&data)?.pop().unwrap();
+        assert_eq!(id, 5);
+        assert_eq!(body.take(2)?, [0, 0]);
+        assert!(body.string()?.contains("test complete"));
+        assert_eq!(body.string()?, "");
+        body.end()?;
+        timeout(Duration::from_secs(2), async {
+            while !hub.game.names().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
     } else {
         assert_eq!(wire::split(&data)?[0].0, 5);
     }
@@ -513,6 +530,53 @@ async fn spawn_player<'a>(
     ack.uint(actor);
     session.receive(&wire::encode(&[ack])?).await?;
     Ok(session)
+}
+
+#[tokio::test]
+async fn private_commands_use_only_target_inbox() -> Result<()> {
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let game = crate::bedrock::Game::new(&settings)?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut bob = spawn_player(&game, "Bob Two", "b2", 2).await?;
+    let mut bobby = spawn_player(&game, "Bobby Two", "b3", 3).await?;
+    for s in [&mut alice, &mut bob, &mut bobby] {
+        s.tick();
+        s.tick();
+    }
+    let mut msg = Packet::new(9);
+    msg.raw(&[0, 1, 1]);
+    msg.string("Fake");
+    msg.string("/w Bob hello");
+    msg.raw(&[0; 3]);
+    let reply = alice.receive(&wire::encode(&[msg])?).await?;
+    assert_eq!(
+        reply[0].0,
+        crate::bedrock::chat::raw("§7§oYou whisper to Bob Two: hello").0
+    );
+    assert_eq!(
+        bob.tick()[0].0,
+        crate::bedrock::chat::raw("§7§oAlice whispers to you: hello").0
+    );
+    assert!(bobby.tick().is_empty());
+    assert!(alice.tick().is_empty());
+    assert!(game
+        .targeted(Some("Alice"), "msg", "Alice test")
+        .contains("yourself"));
+    assert!(game
+        .targeted(Some("Alice"), "kick", "Bob")
+        .contains("permission"));
+    assert!(game
+        .targeted(Some("Alice"), "title", "Bob title hi")
+        .contains("permission"));
+    assert!(bob.take_final().is_none());
+    assert!(game
+        .targeted(None, "title", "\"Bob Two\" actionbar hello")
+        .contains("Bob Two"));
+    let title = bob.tick();
+    assert_eq!(title[0].0, b"\x58\x08\x05hello\0\0\0\0\0\0");
+    assert!(bobby.tick().is_empty());
+    assert!(alice.tick().is_empty());
+    Ok(())
 }
 
 #[tokio::test]

@@ -1,6 +1,9 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod chat;
+mod commands;
+pub use commands::targeted;
+use commands::Inbox;
 mod interaction;
 mod inventory;
 mod terrain;
@@ -40,6 +43,7 @@ struct Slot {
     pose: Pose,
     mode: GameMode,
     inventory: Arc<Inventory>,
+    inbox: Arc<Mutex<Inbox>>,
     profile: Option<Arc<profiles::Profile>>,
     actor: u32,
     active: bool,
@@ -128,7 +132,7 @@ impl Game {
         names.sort_unstable();
         names
     }
-    fn reserve(&self, player: &Arc<Player>, ip: IpAddr) -> Result<u32> {
+    fn reserve(&self, player: &Arc<Player>, ip: IpAddr, inbox: Arc<Mutex<Inbox>>) -> Result<u32> {
         let name = player.name.to_ascii_lowercase();
         ensure!(
             !self.settings.whitelist || self.allowed.contains(&name),
@@ -159,6 +163,7 @@ impl Game {
                 pose: Pose::default(),
                 mode: self.settings.mode,
                 inventory: Arc::default(),
+                inbox,
                 profile: None,
                 actor,
                 active: false,
@@ -182,6 +187,7 @@ pub struct Session<'a> {
     player: Option<Arc<Player>>,
     peers: Peers,
     inventory: Arc<Inventory>,
+    inbox: Arc<Mutex<Inbox>>,
     updates: broadcast::Receiver<Pos>,
     edits: usize,
     download: packs::Download,
@@ -224,6 +230,7 @@ impl<'a> Session<'a> {
             player: None,
             peers: Default::default(),
             inventory: Default::default(),
+            inbox: Default::default(),
             updates: game.terrain.subscribe(),
             edits: 0,
             download: Default::default(),
@@ -273,6 +280,9 @@ impl<'a> Session<'a> {
         self.inventory.initial(self.actor, &mut packets);
         packets
     }
+    pub fn take_final(&self) -> Option<Packet> {
+        self.inbox.lock().unwrap().take_final()
+    }
     pub fn tick(&mut self) -> Vec<Packet> {
         self.chat_budget = 2;
         self.edits = 0;
@@ -292,6 +302,7 @@ impl<'a> Session<'a> {
         }
         output.extend(self.view.tick(terrain));
         if self.playing() {
+            self.inbox.lock().unwrap().drain(&mut output);
             let slots: Vec<_> = self
                 .game
                 .players
@@ -344,7 +355,7 @@ impl<'a> Session<'a> {
                         .login(r, self.game.settings.online, self.binding)
                         .await?;
                     let player = Arc::new(player);
-                    self.actor = self.game.reserve(&player, self.ip)?;
+                    self.actor = self.game.reserve(&player, self.ip, self.inbox.clone())?;
                     self.player = Some(player.clone());
                     if let Some(store) = &self.game.profiles {
                         let (profile, pose, inventory) =

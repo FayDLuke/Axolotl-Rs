@@ -303,6 +303,11 @@ async fn play(mut session: Session<'_>, channel: &mut Channel) -> anyhow::Result
                 packets
             }
         };
+        if let Some(last) = session.take_final() {
+            let data = wire::encode(&[last])?;
+            timeout(Duration::from_secs(1), channel.send_with_receipt(&data)).await??;
+            break;
+        }
         if !output.is_empty() {
             channel.send(&wire::encode(&output)?).await?;
         }

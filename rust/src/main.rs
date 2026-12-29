@@ -238,9 +238,10 @@ fn main() -> Result<()> {
                     "{}",
                     bedrock::chat::list(&server.names(), server.settings.max_players)
                 ),
-                command if command == "gamemode" || command.starts_with("gamemode ") => {
+                command if bedrock::targeted(command.split(' ').next().unwrap()) => {
+                    let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
                     if let Some(n) = &server.nethernet {
-                        println!("{}", n.gamemode(&line[8..]));
+                        println!("{}", n.targeted(&cmd.to_ascii_lowercase(), args));
                     } else {
                         eprintln!("No players online");
                     }
