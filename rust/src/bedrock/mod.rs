@@ -3,6 +3,7 @@ mod access;
 mod auth;
 mod catalog;
 pub mod chat;
+mod combat;
 mod commands;
 pub mod connection;
 mod effects;
@@ -108,6 +109,8 @@ struct Slot {
     damage: Damage,
     effects: Effects,
     xp_cooldown: u8,
+    fall_distance: f32,
+    swings: u64,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
     inbox: Arc<Mutex<Inbox>>,
@@ -246,6 +249,8 @@ impl Game {
                 damage: Default::default(),
                 effects: Default::default(),
                 xp_cooldown: 0,
+                fall_distance: 0.,
+                swings: 0,
                 inventory: Arc::default(),
                 inventory_dirty: false,
                 inbox,

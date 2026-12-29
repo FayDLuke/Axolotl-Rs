@@ -51,7 +51,7 @@ impl Mining {
         65535 / (i32::from(self.ticks) * if self.grounded { 1 } else { 5 })
     }
 }
-fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
+pub(super) fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
     let [x, y, z] = pose.position;
     terrain.get([
         x.floor() as i32,
@@ -123,6 +123,9 @@ impl Session<'_> {
             }),
             _ => false,
         };
+        if changed && slot.finite() {
+            slot.vitals.exhaust(0.005);
+        }
         if !changed {
             out.push(terrain.update(pos))
         }

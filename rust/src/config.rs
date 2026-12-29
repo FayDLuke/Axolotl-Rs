@@ -46,6 +46,7 @@ pub struct Settings {
     pub ipv6: bool,
     pub online: bool,
     pub hardcore: bool,
+    pub pvp: bool,
     pub difficulty: u8,
     pub query: bool,
     pub whitelist: bool,
@@ -131,6 +132,7 @@ impl Settings {
             ipv6: flag("enable-ipv6", true),
             online: flag("xbox-auth", true),
             hardcore,
+            pvp: flag("pvp", true),
             difficulty: if hardcore {
                 3
             } else {

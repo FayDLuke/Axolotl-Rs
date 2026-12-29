@@ -48,7 +48,7 @@ struct Placement {
     slot: i32,
     item: i16,
 }
-fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
+fn predicted_changes(r: &mut Reader<'_>) -> Result<()> {
     let actions = r.uint()?;
     ensure!(actions <= 100, "too many predicted changes");
     // Predictions are not inventory mutations.
@@ -64,6 +64,10 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
         wrapper(r)?;
         wrapper(r)?;
     }
+    Ok(())
+}
+fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
+    predicted_changes(r)?;
     let action = r.int()?;
     ensure!(r.byte()? <= 2, "invalid trigger");
     let pos = position(r)?;
@@ -206,7 +210,22 @@ impl Session<'_> {
     }
     pub(super) fn transaction(&mut self, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
         header(r)?;
-        if r.uint()? != 2 {
+        let kind = r.uint()?;
+        if kind == 3 {
+            predicted_changes(r)?;
+            let actor = r.uint()?;
+            let action = r.int()?;
+            let selected = r.int()?;
+            let hand = r.byte()?;
+            let item = wrapper(r)?;
+            floats(r, 6)?;
+            r.end()?;
+            if action == 1 && hand == 0 {
+                self.attack(actor, selected, item);
+            }
+            return Ok(());
+        }
+        if kind != 2 {
             // Other transaction types have their own payloads.
             r.take(r.0.len())?;
             return Ok(());
@@ -245,7 +264,13 @@ impl Session<'_> {
             }
             self.awaiting_move = false;
             if self.view.contains(pos) {
-                slot.pose = input.pose;
+                slot.move_to(input.pose, &self.game.terrain);
+                if slot.vitals.health <= 0. {
+                    if self.game.die(slot).is_err() {
+                        slot.vitals.health = 1.;
+                    }
+                    return Ok(());
+                }
                 drop(players);
                 self.view.movement(pos, out);
             }

@@ -76,6 +76,7 @@ impl Game {
             return format!("{} is already in {mode:?} mode", target.player.name);
         }
         target.mode = mode;
+        target.fall_distance = 0.;
         target.mining = None;
         format!("Set {}'s game mode to {mode:?}", target.player.name)
     }

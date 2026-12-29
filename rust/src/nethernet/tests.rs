@@ -1596,3 +1596,84 @@ async fn hunger_absorption_resistance_and_regeneration() -> Result<()> {
     assert_eq!(current_attribute(&state, "player.hunger"), Some(20.));
     Ok(())
 }
+
+#[tokio::test]
+async fn melee_respects_pvp_range_cooldown_and_hand() -> Result<()> {
+    for pvp in ["off", "on"] {
+        let game = crate::bedrock::Game::new(
+            &Settings::parse(&format!("xbox-auth=off\npvp={pvp}")).unwrap(),
+        )?;
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+        game.targeted(None, "tp", "Bob 0.5 4 3.5");
+        alice.tick();
+        bob.tick();
+        let hit = |actor, slot| {
+            let mut p = Packet::new(0x1e);
+            p.raw(&[0, 0, 3, 0]); // no request, UseItemOnEntity, no predicted changes
+            p.uint(actor);
+            p.int(1);
+            p.int(slot);
+            p.raw(&[0; 33]); // main hand, empty wrapper, positions
+            wire::encode(&[p])
+        };
+        alice.receive(&hit(2, 1)?).await?;
+        alice.receive(&hit(1, 0)?).await?;
+        assert!(bob.tick().is_empty());
+        alice.receive(&hit(2, 0)?).await?;
+        let reply = bob.tick();
+        if pvp == "off" {
+            assert!(reply.is_empty());
+            continue;
+        }
+        assert_eq!(current_attribute(&reply, "health"), Some(19.));
+        assert!(reply.iter().any(|p| p.0[0] == 0x28));
+        assert!(reply.iter().any(|p| p.0.starts_with(&[0x2c, 1, 1])));
+        alice.receive(&hit(2, 0)?).await?;
+        assert_eq!(current_attribute(&bob.tick(), "health"), None);
+        for _ in 0..10 {
+            game.tick_entities();
+        }
+        alice.receive(&hit(2, 0)?).await?;
+        assert_eq!(current_attribute(&bob.tick(), "health"), Some(18.));
+        game.targeted(None, "tp", "Bob 0.5 4 10");
+        for _ in 0..10 {
+            game.tick_entities();
+        }
+        alice.receive(&hit(2, 0)?).await?;
+        assert_eq!(current_attribute(&bob.tick(), "health"), None);
+        game.targeted(None, "gamemode", "creative Bob");
+        game.targeted(None, "tp", "Bob 0.5 4 3");
+        alice.receive(&hit(2, 0)?).await?;
+        assert_eq!(current_attribute(&bob.tick(), "health"), None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn fall_damage_uses_landing_and_jump_boost() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    let movement = |y| {
+        let mut p = Packet::new(0x90);
+        for value in [0.0, 0.0, 0.5, y, 0.5, 0.0, 0.0, 0.0] {
+            p.float(value);
+        }
+        p.raw(&[0; 58]);
+        wire::encode(&[p])
+    };
+    for (effect, expected) in [(false, 17.), (true, 16.)] {
+        if effect {
+            game.targeted(None, "effect", "Alice jump_boost 10 1");
+        }
+        alice.receive(&movement(11.62)?).await?;
+        alice.receive(&movement(7.62)?).await?;
+        assert_eq!(current_attribute(&alice.tick(), "health"), None);
+        alice.receive(&movement(5.62)?).await?;
+        assert_eq!(current_attribute(&alice.tick(), "health"), Some(expected));
+        for _ in 0..10 {
+            game.tick_entities();
+        }
+    }
+    Ok(())
+}

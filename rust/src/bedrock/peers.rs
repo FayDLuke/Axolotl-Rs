@@ -164,6 +164,7 @@ pub struct Peers {
     dead: HashSet<u32>,
     invisible: HashSet<u32>,
     hits: HashMap<u32, u64>,
+    swings: HashMap<u32, u64>,
     visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
 }
 impl Peers {
@@ -195,6 +196,7 @@ impl Peers {
         });
         self.dead.retain(|actor| active.contains(actor));
         self.invisible.retain(|actor| active.contains(actor));
+        self.swings.retain(|actor, _| active.contains(actor));
         self.hits.retain(|actor, _| active.contains(actor));
         let mut additions = 0;
         for slot in slots {
@@ -214,10 +216,18 @@ impl Peers {
                 self.dead.remove(&actor);
                 self.invisible.remove(&actor);
                 self.hits.remove(&actor);
+                self.swings.remove(&actor);
                 if self.visible.remove(&actor).is_some() {
                     output.push(despawn(actor));
                 }
                 continue;
+            }
+            if self
+                .swings
+                .insert(actor, slot.swings)
+                .is_some_and(|v| v != slot.swings)
+            {
+                output.push(super::combat::swing(actor));
             }
             if self
                 .hits
