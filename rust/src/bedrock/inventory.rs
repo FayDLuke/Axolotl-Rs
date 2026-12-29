@@ -230,6 +230,16 @@ impl Inventory {
             .expect("validated placement requires a held item");
         stack.request = 0;
     }
+    pub(super) fn take_on_death(&mut self) -> Vec<Stack> {
+        self.selected = 0;
+        // Empty the cursor as well and keep next_id monotonic across respawns.
+        self.slots
+            .iter_mut()
+            .filter(|s| s.count != 0)
+            .map(std::mem::take)
+            .collect()
+    }
+
     pub fn hand(&self) -> Hand {
         Hand {
             slot: self.selected,

@@ -113,6 +113,33 @@ impl Entity {
 }
 
 impl Game {
+    pub(super) fn drop_inventory(&self, slot: &mut super::Slot) -> Result<(), &'static str> {
+        // Hold the players lock before the drops lock, like ordinary stack
+        // transactions. Do not clear an inventory if all drops cannot fit.
+        let mut inventory = (*slot.inventory).clone();
+        let items = inventory.take_on_death();
+        if matches!(slot.mode, GameMode::Survival | GameMode::Adventure) {
+            let mut drops = self.drops.0.lock().unwrap();
+            if drops.len() + items.len() > MAX_DROPS {
+                return Err("Item entity limit reached");
+            }
+            let mut pos = slot.pose.position;
+            pos[1] -= EYE_HEIGHT;
+            for stack in items {
+                let actor = self.next_actor.fetch_add(1, Ordering::Relaxed);
+                let offset = getrandom::u32().unwrap_or(0x80008000);
+                let motion = |v: u16| f32::from(v) / 65535.0 * 0.2 - 0.1;
+                let velocity = [motion(offset as u16), 0.2, motion((offset >> 16) as u16)];
+                drops.insert(
+                    actor,
+                    Entity::new(Stack::loose(stack.item, stack.count), pos, velocity, 10),
+                );
+            }
+        }
+        slot.inventory = Arc::new(inventory);
+        Ok(())
+    }
+
     pub(super) fn harvest(
         &self,
         pos: super::Pos,
@@ -169,7 +196,7 @@ impl Game {
             }
             for s in players
                 .values_mut()
-                .filter(|s| s.active && s.mode != GameMode::Spectator)
+                .filter(|s| s.active && !s.dead && s.mode != GameMode::Spectator)
             {
                 if !e.nearby(s.pose) {
                     continue;
@@ -203,12 +230,12 @@ impl Session<'_> {
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         let mut drops = self.game.drops.0.lock().unwrap();
-        let capacity = if self.playing() && slot.mode != GameMode::Spectator {
+        let capacity = if self.playing() && !slot.dead && slot.mode != GameMode::Spectator {
             (MAX_DROPS - drops.len()).min(32 - self.edits)
         } else {
             0
         };
-        let creative = self.playing() && slot.mode == GameMode::Creative;
+        let creative = self.playing() && !slot.dead && slot.mode == GameMode::Creative;
         let (packet, thrown) =
             Arc::make_mut(&mut slot.inventory).batch(requests, creative, capacity);
         self.edits += thrown.len();

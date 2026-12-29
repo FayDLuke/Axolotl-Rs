@@ -96,7 +96,10 @@ fn transfer(args: &str) -> Option<Packet> {
 pub fn targeted(cmd: &str) -> bool {
     matches!(
         cmd,
-        "tp" | "teleport"
+        "kill"
+            | "suicide"
+            | "tp"
+            | "teleport"
             | "setworldspawn"
             | "spawnpoint"
             | "time"
@@ -140,6 +143,9 @@ impl Game {
     ) -> Result<String, &'static str> {
         if args.len() > 2048 || args.chars().any(char::is_control) {
             return Err("Invalid command arguments");
+        }
+        if matches!(cmd, "kill" | "suicide") {
+            return self.kill(sender, args);
         }
         if cmd == "gamemode" {
             return Ok(self.gamemode(sender, args));

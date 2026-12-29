@@ -1292,3 +1292,98 @@ async fn spawn_points_sync_and_persist_without_moving_existing_players() -> Resu
     fs::remove_dir_all(&profiles.0)?;
     Ok(())
 }
+
+fn respawn_action(actor: u32) -> Result<Vec<u8>> {
+    let mut p = Packet::new(0x24);
+    p.uint(actor);
+    p.int(7);
+    p.raw(&[0; 7]);
+    wire::encode(&[p])
+}
+
+#[tokio::test]
+async fn death_drops_once_then_respawns_at_personal_safe_spawn() -> Result<()> {
+    let game =
+        crate::bedrock::Game::new(&Settings::parse("xbox-auth=off\ngamemode=survival").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    assert!(game
+        .targeted(Some("Bob"), "kill", "Alice")
+        .contains("permission"));
+    assert!(game
+        .targeted(None, "give", "Alice dirt 65")
+        .contains("Gave 65"));
+    assert!(game
+        .targeted(None, "spawnpoint", "Alice 8 20 3")
+        .contains("Set spawn"));
+    assert_eq!(game.targeted(Some("Alice"), "suicide", ""), "Killed Alice");
+    assert_eq!(game.targeted(None, "kill", "Alice"), "Player already dead");
+    let packets = a.tick();
+    assert_eq!(packets.iter().filter(|p| p.0[0] == 0xf).count(), 2);
+    assert!(packets.iter().any(|p| p.0.starts_with(&[0xbd, 1])));
+    assert!(packets
+        .iter()
+        .any(|p| p.0[0] == 0x2d && p.0.ends_with(&[0, 1])));
+    assert!(b.tick().iter().any(|p| p.0 == [0x1b, 1, 3, 0, 0]));
+    assert!(a.tick().iter().all(|p| p.0[0] != 0x2d));
+    for _ in 0..15 {
+        game.tick_entities();
+    }
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 0"));
+    assert!(game
+        .targeted(None, "clear", "Bob dirt 0")
+        .contains("Found 65"));
+    let mut ready = Packet::new(0x2d);
+    ready.raw(&[0; 12]);
+    ready.raw(&[2, 1]);
+    let response = a.receive(&wire::encode(&[ready])?).await?;
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0].0[0], 0x2d);
+    assert!(response[0].0.ends_with(&[1, 1]));
+    assert!(a.receive(&respawn_action(2)?).await.is_err());
+    a.receive(&respawn_action(1)?).await?;
+    let packets = a.tick();
+    assert!(packets.iter().any(|p| p.0 == [0x1b, 1, 18, 0, 0]));
+    assert!(b.tick().iter().any(|p| p.0 == [0x1b, 1, 18, 0, 0]));
+    let movement = packets.iter().find(|p| p.0[0] == 0x13).unwrap();
+    let mut pose = wire::Reader(&movement.0[2..]);
+    assert_eq!(
+        [pose.float()?, pose.float()?, pose.float()?],
+        [8.5, 5.62, 3.5]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn death_creative_clears_without_drops_and_rejoin_respawns() -> Result<()> {
+    let settings = Settings::parse("xbox-auth=off\ngamemode=creative").unwrap();
+    let dir = TempKey::new();
+    let mut game = crate::bedrock::Game::new(&settings)?;
+    game.open_profiles(&dir.0, Default::default())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    assert!(game
+        .targeted(None, "give", "Alice dirt 2")
+        .contains("Gave 2"));
+    game.targeted(None, "spawnpoint", "Alice 13 8 -5");
+    assert_eq!(game.targeted(None, "kill", "Alice"), "Killed Alice");
+    assert!(a.tick().iter().all(|p| p.0[0] != 0x0f));
+    drop(a);
+    let mut a = spawn_player(&game, "Alice", "a1", 2).await?;
+    let start = a.start_game();
+    let mut pose = wire::Reader(&start.0[4..]);
+    assert_eq!(
+        [pose.float()?, pose.float()?, pose.float()?],
+        [13.5, 5.62, -4.5]
+    );
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 0"));
+    assert!(a.tick().iter().all(|p| p.0[0] != 0x2d));
+    drop(a);
+    fs::remove_dir_all(&dir.0)?;
+    Ok(())
+}

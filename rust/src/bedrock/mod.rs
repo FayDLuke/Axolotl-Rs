@@ -10,6 +10,7 @@ use commands::Inbox;
 #[cfg(test)]
 pub(crate) use encryption::Encryption as TestCipher;
 use environment::Environment;
+mod death;
 mod drops;
 mod interaction;
 mod inventory;
@@ -86,6 +87,7 @@ struct Slot {
     profile: Option<Arc<profiles::Profile>>,
     actor: u32,
     active: bool,
+    dead: bool,
 }
 pub struct Game {
     auth: Auth,
@@ -100,7 +102,8 @@ pub struct Game {
     messages: broadcast::Sender<String>,
     operators: HashSet<String>,
     allowed: HashSet<String>,
-    banned: HashSet<String>,
+    banned: Mutex<HashSet<String>>,
+    ban_path: std::path::PathBuf,
     banned_ips: HashSet<String>,
 }
 fn entries(path: &str) -> Result<HashSet<String>> {
@@ -141,6 +144,13 @@ impl Game {
         Ok(())
     }
     pub fn new(settings: &Settings) -> Result<Self> {
+        let ban_path = if std::path::Path::new("banned.txt").exists()
+            && !std::path::Path::new("banned-players.txt").exists()
+        {
+            "banned.txt"
+        } else {
+            "banned-players.txt"
+        };
         let mut allowed = entries("white-list.txt")?;
         let operators = entries("ops.txt")?;
         allowed.extend(operators.iter().cloned());
@@ -159,11 +169,8 @@ impl Game {
             allowed,
             operators,
             messages: broadcast::channel(128).0,
-            banned: entries(if std::path::Path::new("banned-players.txt").exists() {
-                "banned-players.txt"
-            } else {
-                "banned.txt"
-            })?,
+            banned: Mutex::new(entries(ban_path)?),
+            ban_path: ban_path.into(),
             banned_ips: entries("banned-ips.txt")?,
         })
     }
@@ -197,7 +204,8 @@ impl Game {
             "not whitelisted"
         );
         ensure!(
-            !self.banned.contains(&name) && !self.banned_ips.contains(&ip.to_string()),
+            !self.banned.lock().unwrap().contains(&name)
+                && !self.banned_ips.contains(&ip.to_string()),
             "banned"
         );
         let mut players = self.players.lock().unwrap();
@@ -231,6 +239,7 @@ impl Game {
                 profile: None,
                 actor,
                 active: false,
+                dead: false,
             },
         );
         Ok(actor)
@@ -266,6 +275,7 @@ pub struct Session<'a> {
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
     awaiting_move: bool,
+    death_screen: bool,
     actor: u32,
     view: world::View,
     chat_budget: usize,
@@ -317,6 +327,7 @@ impl<'a> Session<'a> {
             sent_spawn: None,
             sent_teleport: 0,
             awaiting_move: false,
+            death_screen: false,
             actor: 0,
             view: Default::default(),
             chat_budget: 2,
@@ -346,6 +357,12 @@ impl<'a> Session<'a> {
                 self.sent_mode = slot.mode;
             }
             slot.spawn = profile.spawn;
+            // Player::doFirstSpawn forces respawn after logout on the death screen.
+            let pose = if profile.dead {
+                Some(self.game.respawn_pose(slot))
+            } else {
+                pose
+            };
             slot.profile = Some(Arc::new(profile));
             if let Some(pose) = pose {
                 slot.pose = pose;
@@ -436,6 +453,7 @@ impl<'a> Session<'a> {
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
+                self.sync_death(slot, &mut output);
                 if self.sent_spawn != slot.spawn {
                     self.sent_spawn = slot.spawn;
                     if let Some(pos) = slot.spawn {
@@ -493,6 +511,14 @@ impl<'a> Session<'a> {
         for (id, mut r) in packets {
             if !self.ready() {
                 self.login_packet = Some(id);
+            }
+            if self.playing()
+                && !matches!(id, 0x73 | 0x138 | 0x81)
+                && (self.death_screen
+                    || self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid].dead)
+            {
+                self.death_input(id, &mut r, &mut output)?;
+                continue;
             }
             match id {
                 1 if self.phase == Phase::Login => {

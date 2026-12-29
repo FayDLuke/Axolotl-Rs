@@ -53,7 +53,7 @@ impl Pose {
 }
 
 impl Slot {
-    fn teleport(&mut self, pose: Pose) {
+    pub(super) fn teleport(&mut self, pose: Pose) {
         self.pose = pose;
         self.teleport_id = self.teleport_id.wrapping_add(1);
         self.mining = None;

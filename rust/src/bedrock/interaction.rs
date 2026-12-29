@@ -178,15 +178,16 @@ impl Session<'_> {
         }
         let terrain = &self.game.terrain;
         let mut players = self.game.players.lock().unwrap();
-        let occupied = players
-            .values()
-            .any(|s| s.active && s.mode != GameMode::Spectator && s.pose.intersects(target));
+        let occupied = players.values().any(|s| {
+            s.active && !s.dead && s.mode != GameMode::Spectator && s.pose.intersects(target)
+        });
         let player = players
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         let hand = player.inventory.hand();
         let block = hand.placement(slot, item);
-        if matches!(player.mode, GameMode::Creative | GameMode::Survival)
+        if !player.dead
+            && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied
             && terrain.get(pos) != AIR
             && block.is_some_and(|block| terrain.change(target, AIR, block))
@@ -236,7 +237,8 @@ impl Session<'_> {
             let slot = players.get_mut(&uuid).unwrap();
             // Ignore frames queued before the command and those still reporting
             // the old location until the client is within a block of the target.
-            if slot.teleport_id != self.sent_teleport
+            if slot.dead
+                || slot.teleport_id != self.sent_teleport
                 || (self.awaiting_move && !input.pose.acknowledges(slot.pose))
             {
                 return Ok(());

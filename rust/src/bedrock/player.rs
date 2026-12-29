@@ -23,7 +23,7 @@ pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
     p
 }
 
-fn attributes(actor: u32) -> Packet {
+pub(super) fn attributes(actor: u32, health: f32) -> Packet {
     let mut p = Packet::new(0x1d);
     p.uint(actor);
     let entries = [
@@ -41,7 +41,8 @@ fn attributes(actor: u32) -> Packet {
     ];
     p.uint(entries.len() as u32);
     for (name, max, default) in entries {
-        for value in [0.0, max, default, 0.0, max, default] {
+        let current = if name == "health" { health } else { default };
+        for value in [0.0, max, current, 0.0, max, default] {
             p.float(value)
         }
         p.string(&format!("minecraft:{name}"));
@@ -95,7 +96,7 @@ pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: b
 }
 pub fn initial(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
     [
-        attributes(actor),
+        attributes(actor, 20.0),
         abilities(actor, mode, op),
         adventure_settings(),
     ]

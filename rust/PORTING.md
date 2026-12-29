@@ -23,7 +23,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/mod.rs` memuat ops, whitelist dan daftar ban | attachment, inheritance, wildcard, izin per plugin dan pembaruan runtime |
-| player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` menangani login, mode, profil, gerakan dan interaksi dasar | kesehatan dinamis, mati, respawn, hunger, XP, validasi gerak penuh |
+| player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` dan `bedrock/death.rs` menangani login, mode, profil, gerakan, interaksi dasar, kematian dan respawn | sumber damage, hunger, XP, validasi gerak penuh |
 | plugin | 22 | `plugins.rs`, SDK C ABI dan bridge PHAR untuk plugin terpilih | dependensi, API Rust tambahan dan adapter PHAR yang dipilih sesuai kebutuhan |
 | promise | 3 | Tokio dan future Rust untuk operasi async | integrasi dengan lifecycle plugin |
 | resourcepacks | 9 | `bedrock/packs.rs` membaca arsip lokal dan menyajikan chunk dengan receipt | provider lain dan perubahan stack oleh plugin |
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Clear, Difficulty, Gamemode, Give, Kick, List, Me, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version |
-| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Kill, Op, Pardon, PardonIp, Particle, Plugins, Seed, Timings, Whitelist, Xp |
+| Parsial | Clear, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version |
+| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Op, Pardon, PardonIp, Particle, Plugins, Seed, Timings, Whitelist, Xp |
 
 ## NetherNet
 

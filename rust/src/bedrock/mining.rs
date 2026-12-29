@@ -63,6 +63,7 @@ impl Slot {
     pub(super) fn advance_mining(&mut self, terrain: &Terrain) {
         if let Some(m) = &mut self.mining {
             if !self.active
+                || self.dead
                 || self.mode != GameMode::Survival
                 || !self.pose.reaches(m.pos, 7.0)
                 || terrain.get(m.pos) != m.original
@@ -97,6 +98,9 @@ impl Session<'_> {
         self.edits += 1;
         let mut players = self.game.players.lock().unwrap();
         let slot = players.get_mut(&uuid).unwrap();
+        if slot.dead {
+            return;
+        }
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
         if action != 26 {

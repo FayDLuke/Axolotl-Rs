@@ -161,6 +161,7 @@ fn despawn(actor: u32) -> Packet {
 #[derive(Default)]
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
+    dead: HashSet<u32>,
     visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
 }
 impl Peers {
@@ -190,6 +191,7 @@ impl Peers {
             output.push(removal(*id));
             false
         });
+        self.dead.retain(|actor| active.contains(actor));
         let mut additions = 0;
         for slot in slots {
             let actor = slot.actor;
@@ -205,10 +207,20 @@ impl Peers {
                 continue;
             }
             if slot.mode == GameMode::Spectator || !view.contains(slot.pose.block()) {
+                self.dead.remove(&actor);
                 if self.visible.remove(&actor).is_some() {
                     output.push(despawn(actor));
                 }
                 continue;
+            }
+            if slot.dead {
+                if self.visible.contains_key(&actor) && self.dead.insert(actor) {
+                    output.push(super::death::animation(actor, true));
+                }
+                continue;
+            }
+            if self.dead.remove(&actor) {
+                output.push(super::death::animation(actor, false));
             }
             match self.visible.insert(
                 actor,

@@ -127,6 +127,7 @@ pub(super) struct Profile {
     first: i64,
     pub mode: Option<GameMode>,
     pub spawn: Option<super::Pos>,
+    pub dead: bool,
     revision: Mutex<Option<[u8; 32]>>,
 }
 impl Store {
@@ -150,6 +151,7 @@ impl Store {
             first: now(),
             mode: None,
             spawn: None,
+            dead: false,
             revision: Mutex::new(None),
         };
         let Some(raw) = read(&profile.path)? else {
@@ -158,6 +160,8 @@ impl Store {
         let data = decode(&raw, &player.xuid, self.verify)?;
         let pose = data.pose(world)?;
         profile.spawn = data.spawn(world)?;
+        ensure!(data.health.is_finite(), "invalid health");
+        profile.dead = data.health <= 0.0;
         let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
         profile.first = data.first;
         profile.mode = GameMode::from_id(data.mode);
@@ -222,7 +226,7 @@ impl Slot {
             pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),
             motion: [0.0; 3],
             rotation: [yaw, pitch],
-            health: 20.0,
+            health: if self.dead { 0.0 } else { 20.0 },
             selected_inventory_slot,
             inventory,
         };
