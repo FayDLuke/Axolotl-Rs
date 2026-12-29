@@ -388,9 +388,9 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let ids: Vec<_> = wire::split(&state)?.iter().map(|p| p.0).collect();
         assert_eq!(
             ids,
-            [0x1d, 0xbb, 0xbc, 0x27, 0x31, 0x31, 0x31, 0x1f, 0x91, 0x3f]
+            [0x1d, 0x4c, 0xbb, 0xbc, 0x27, 0x31, 0x31, 0x31, 0x1f, 0x91, 0x3f]
         );
-        let mut metadata = wire::split(&state)?.remove(3).1;
+        let mut metadata = wire::split(&state)?.remove(4).1;
         assert_eq!(metadata.uint()?, actor);
         assert_eq!(metadata.take(4)?, [1, 0, 7, 7]);
         let flags = metadata.ulong()? >> 1;
@@ -472,7 +472,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(text.take(3)?, [0, 0, 0]);
         assert_eq!(text.string()?, "<Tester> Hello");
         let mut cmd = Packet::new(0x4d);
-        cmd.string("/list");
+        cmd.string("/help msg");
         cmd.string("player");
         cmd.raw(&[0; 16]);
         cmd.string("");
@@ -484,7 +484,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         text.take(3)?;
         assert_eq!(
             text.string()?,
-            format!("There are 1/{} players online: Tester", s.max_players)
+            "Send a private message\n/tell <player> <message>\nAliases: w, msg"
         );
         assert_eq!(
             hub.game.targeted(None, "kick", "Tester test complete"),

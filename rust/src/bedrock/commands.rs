@@ -1,7 +1,7 @@
 //! Targeted commands use a bounded mailbox for the destination session.
 // Keep the final packet separate so a full chat queue cannot block a kick.
-use super::{chat, disconnect, wire::Packet, Game, Slot};
-use std::collections::VecDeque;
+use super::{catalog, chat, disconnect, wire::Packet, Game, Slot};
+use std::{collections::VecDeque, sync::atomic::Ordering};
 
 #[derive(Default)]
 pub(super) struct Inbox {
@@ -93,30 +93,6 @@ fn transfer(args: &str) -> Option<Packet> {
     Some(packet)
 }
 
-pub fn targeted(cmd: &str) -> bool {
-    super::access::handles(cmd)
-        || matches!(
-            cmd,
-            "xp" | "kill"
-                | "suicide"
-                | "tp"
-                | "teleport"
-                | "setworldspawn"
-                | "spawnpoint"
-                | "time"
-                | "difficulty"
-                | "give"
-                | "clear"
-                | "gamemode"
-                | "tell"
-                | "msg"
-                | "w"
-                | "title"
-                | "kick"
-                | "transferserver"
-        )
-}
-
 // Match Server::getPlayerByPrefix, breaking equal length ties by join order.
 pub(super) fn by_prefix<'a>(
     slots: impl Iterator<Item = &'a Slot>,
@@ -145,18 +121,66 @@ impl Game {
         if args.len() > 2048 || args.chars().any(char::is_control) {
             return Err("Invalid command arguments");
         }
-        if matches!(cmd, "kill" | "suicide") {
-            return self.kill(sender, args);
-        }
-        if cmd == "gamemode" {
-            return Ok(self.gamemode(sender, args));
-        }
-        let whisper = matches!(cmd, "tell" | "msg" | "w");
-        if !whisper && sender.is_some_and(|s| !self.is_op(s)) {
+        let command = catalog::lookup(cmd).ok_or("Unknown command")?;
+        let op = sender.is_none_or(|s| self.is_op(s));
+        if !command.public && !op {
             return Err("You do not have permission to use this command");
         }
-        if cmd == "xp" {
-            return self.xp(sender, args);
+        let cmd = command.name;
+        match cmd {
+            "help" => return Ok(catalog::help(args, op, sender.is_none())),
+            "status" => return Ok(self.status()),
+            "list" => return Ok(chat::list(&self.names(), self.settings.max_players)),
+            "version" => {
+                return Ok(format!(
+                    "Axolotl-RS {} targeting {}",
+                    env!("CARGO_PKG_VERSION"),
+                    crate::network::ENGINE
+                ))
+            }
+            "seed" => {
+                return Ok(format!(
+                    "Seed: {}",
+                    self.terrain.environment.lock().unwrap().seed
+                ))
+            }
+            "plugins" => {
+                let names = self.plugin_names.read().unwrap();
+                return Ok(format!("Plugins ({}): {}", names.len(), names.join(", ")));
+            }
+            "say" | "me" => {
+                if args.is_empty() {
+                    return Err("Specify a message");
+                }
+                self.announce(if cmd == "say" {
+                    format!("[{}] {args}", sender.unwrap_or("Server"))
+                } else {
+                    format!("* {} {args}", sender.unwrap_or("CONSOLE"))
+                });
+                return Ok(String::new());
+            }
+            "save-all" => {
+                return self
+                    .save()
+                    .map(|count| format!("Saved {count} changed chunks"))
+                    .map_err(|e| {
+                        eprintln!("World save failed: {e:#}");
+                        "World save failed"
+                    });
+            }
+            "save-on" | "save-off" => {
+                let enable = cmd == "save-on";
+                self.autosave.store(enable, Ordering::Relaxed);
+                return Ok(format!("World autosave enabled: {enable}"));
+            }
+            "stop" => {
+                self.stop_requested.store(true, Ordering::Relaxed);
+                return Ok("Stopping server".into());
+            }
+            "kill" => return self.kill(sender, args),
+            "gamemode" => return Ok(self.gamemode(sender, args)),
+            "xp" => return self.xp(sender, args),
+            _ => {}
         }
         if super::access::handles(cmd) {
             return self.access_command(sender, cmd, args);
@@ -164,7 +188,7 @@ impl Game {
         if matches!(cmd, "setworldspawn" | "spawnpoint") {
             return self.spawn_command(sender, cmd, args);
         }
-        if matches!(cmd, "tp" | "teleport" | "setworldspawn" | "spawnpoint") {
+        if cmd == "tp" {
             return self.teleport(sender, args);
         }
         if cmd == "time" {
@@ -180,12 +204,16 @@ impl Game {
         }
         if matches!(cmd, "give" | "clear") {
             let (name, items) = match argument(args) {
+                Some(("@s", items)) => (sender.ok_or("Specify a player")?, items),
                 Some(target) => target,
                 None if args.is_empty() && cmd == "clear" => {
                     (sender.ok_or("Specify a player")?, "")
                 }
                 None => return Err("Specify a player"),
             };
+            if !op && sender.is_none_or(|s| !s.eq_ignore_ascii_case(name)) {
+                return Err("You do not have permission to use this command");
+            }
             let change = super::inventory::Change::parse(cmd, items)?;
             let mut players = self.players.lock().unwrap();
             let slot = players
@@ -212,7 +240,7 @@ impl Game {
         let slot = self.destination(name).ok_or("Player not found")?;
         let name = &slot.player.name;
         let (packet, close, result) = match cmd {
-            "tell" | "msg" | "w" => {
+            "tell" => {
                 if rest.is_empty() {
                     return Err("Usage: /tell <player> <message>");
                 }

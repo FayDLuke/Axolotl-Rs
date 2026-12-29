@@ -17,7 +17,7 @@ cargo build --release --locked --workspace
 
 Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, `say pesan`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
-Properti yang dibaca meliputi motd, gamemode, force-gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Perintah `whitelist on|off` dan `defaultgamemode` menyimpan properti terkait ke file yang dipakai saat startup, termasuk jika memakai `--config`.
+Properti yang dibaca meliputi motd, gamemode, force-gamemode, max-players, level-name, level-seed, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Perintah `whitelist on|off` dan `defaultgamemode` menyimpan properti terkait ke file yang dipakai saat startup, termasuk jika memakai `--config`.
 
 ## RakNet
 
@@ -95,7 +95,7 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 - `ban <nama> [alasan]`, `ban-ip <IP atau pemain online> [alasan]`, `banlist [players|ips]`, `pardon <nama>` dan `pardon-ip <IP>` mengubah daftar ban. Ban IP berlaku ke semua pemain di IP itu pada tahap login. Alias pencabutan adalah `unban` dan `unban-ip`.
 - `defaultgamemode <mode>` mengubah mode bawaan untuk login berikutnya dan info server. Mode pemain online tetap sama. Profil lama tetap berlaku kecuali `force-gamemode=on`.
 
-**Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Operator bisa memakai `/gamemode <mode> [pemain]`. Dari console gunakan `gamemode <mode> <pemain>`. Nama pemain harus lengkap. Perubahan mode mengatur izin dan visibilitas spectator. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
+**Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Pemain biasa bisa menggunakan `/help`, `/?`, `/version`, `/me`, `/tell`, `/kill` dan `/clear` untuk diri sendiri. `/list`, `/plugins` (alias `/pl`), `/say`, `/seed`, `/stop` dan perintah penyimpanan memerlukan operator. Server mengirim saran perintah dan alias ke klien saat masuk dan ketika izin operator berubah. Lihat `/help <perintah>` untuk sintaks atau `/help <halaman>` untuk melihat perintah sesuai izin. Operator bisa memakai `/gamemode <mode> [pemain]`. Dari console gunakan `gamemode <mode> <pemain>`. Nama pemain harus lengkap. Perubahan mode mengatur izin dan visibilitas spectator. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
 
 **Status server.** Perintah `status` di console dan `/status` untuk operator menampilkan uptime, TPS, bandwidth NetherNet, world dan jumlah pemain. Server mengambil selisih penghitung byte koneksi WebRTC setiap detik dan saat sesi berakhir. Rata-rata memakai lima periode 20 tick, termasuk sampel nol saat baru aktif. Angka ini tidak termasuk UDP Query dan signaling HTTP.
 
@@ -114,6 +114,8 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 Dalam mode hardcore, permintaan respawn memutus sesi dan menambahkan nama ke daftar ban permanen. Implementasi awal ini belum mencakup seluruh penyebab damage, aturan keep-inventory dari plugin atau respawn anchor.
 
 **Waktu dan tingkat kesulitan.** Operator dan console bisa memakai `/time query`, `/time set <tick>`, `/time add <tick>`, `/time stop`, dan `/time start`. Pilihan waktu bernama meliputi `day`, `noon`, `sunset`, `night`, `midnight` dan `sunrise`. Server mengirim waktu saat masuk, setelah perubahan dan setiap 200 tick. Jam kembali berjalan setelah restart.
+
+World baru menyimpan `level-seed` dari angka atau teks. Nilai kosong menghasilkan seed acak. `seed` menampilkan nilai dari world aktif. Generator flat tetap menghasilkan lapisan blok yang sama untuk setiap seed.
 
 World baru memakai `difficulty` dari `server.properties` (default 2). Gunakan `/difficulty <peaceful|easy|normal|hard>` atau angka 0 sampai 3. Hardcore selalu memakai hard. Waktu dan difficulty tersimpan di `level.dat` pada setiap penyimpanan world. Perintah tidak menulis ulang `server.properties`. Pengaruh difficulty pada mekanik survival belum lengkap.
 

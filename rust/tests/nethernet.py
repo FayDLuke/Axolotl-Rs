@@ -111,6 +111,18 @@ class NetherNet(unittest.TestCase):
             self.assertNotEqual(info["nonce"], again["nonce"])
             self.assertEqual(again["maxPlayers"], 19)
 
+    def test_console_catalog_and_world_seed(self):
+        path = self.tmp / "server.properties"
+        options = "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=off\nlevel-seed="
+        for seed in ("abc", "-12"):
+            path.write_text(options + seed)
+            result = subprocess.run([SERVER, "--plugin", BUILD / "libslots.so"], cwd=self.tmp,
+                                    input="help pl\nplugins\nseed\nstop\n", timeout=8,
+                                    text=True, check=True, capture_output=True)
+            self.assertIn("List loaded plugins", result.stdout)
+            self.assertIn("Plugins (1): libslots v1", result.stdout)
+            self.assertIn("Seed: 96354", result.stdout)
+
     def test_world_storage_and_stop(self):
         with running(self.tmp, hardcore="no"):
             world = self.tmp / "worlds" / "world"

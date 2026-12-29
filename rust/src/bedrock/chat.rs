@@ -3,7 +3,7 @@ use super::{
     wire::{Packet, Reader},
     Game,
 };
-use crate::network::ENGINE;
+
 use anyhow::{ensure, Result};
 
 pub fn raw(message: &str) -> Packet {
@@ -81,24 +81,7 @@ impl Game {
     }
     fn command(&self, sender: &str, line: &str) -> Option<Packet> {
         let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
-        let result = match cmd.to_ascii_lowercase().as_str() {
-            cmd if super::targeted(cmd) => self.targeted(Some(sender), cmd, args),
-            "status" if self.is_op(sender) => self.status(),
-            "list" => list(&self.names(), self.settings.max_players),
-            "version" | "ver" | "about" => format!(
-                "Axolotl-RS {} targeting {ENGINE}",
-                env!("CARGO_PKG_VERSION")
-            ),
-            "me" if !args.trim().is_empty() => {
-                self.announce(format!("* {sender} {args}"));
-                return None;
-            }
-            "say" if self.is_op(sender) && !args.trim().is_empty() => {
-                self.announce(format!("[{sender}] {args}"));
-                return None;
-            }
-            _ => "Unknown command".to_owned(),
-        };
+        let result = self.targeted(Some(sender), &cmd.to_ascii_lowercase(), args);
         (!result.is_empty()).then(|| raw(&result))
     }
     pub fn chat(
@@ -153,7 +136,10 @@ mod tests {
         game.chat("Tester", 9, &mut Reader(&chat.0), &mut 2, &mut replies)?;
         assert_eq!(listener.try_recv()?, "<Tester> hi");
         assert!(listener.try_recv().is_err());
-        assert_eq!(replies[0].0, raw("Unknown command").0);
+        assert_eq!(
+            replies[0].0,
+            raw("You do not have permission to use this command").0
+        );
         Ok(())
     }
     #[test]

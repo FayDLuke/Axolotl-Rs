@@ -4,6 +4,7 @@ use crate::config::difficulty;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Environment {
+    pub seed: i64,
     pub spawn: super::Pos,
     pub time: i64,
     pub difficulty: u8,
@@ -15,6 +16,7 @@ pub(super) struct Environment {
 impl Environment {
     pub fn new(time: i64, difficulty: u8) -> Self {
         Self {
+            seed: -1,
             spawn: super::world::SPAWN,
             time,
             difficulty,

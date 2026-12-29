@@ -164,12 +164,14 @@ impl Service {
         q: &QueryInfo,
         options: Option<&Options>,
         player: crate::bedrock::PlayerOptions,
+        plugins: &[String],
     ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
         let mut game = crate::bedrock::Game::new(s)?;
+        game.set_plugins(plugins);
         game.open_world()?;
         game.open_profiles(std::path::Path::new("players"), player)?;
         let game = Arc::new(game);
@@ -243,8 +245,10 @@ impl Service {
     pub fn targeted(&self, cmd: &str, args: &str) -> String {
         self.game.targeted(None, cmd, args)
     }
-    pub fn announce(&self, message: String) {
-        self.game.announce(message)
+    pub fn stop_requested(&self) -> bool {
+        self.game
+            .stop_requested
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn names(&self) -> Vec<String> {
         self.game.names()
@@ -252,13 +256,11 @@ impl Service {
     pub fn tick_entities(&self) {
         self.game.tick_entities()
     }
-    pub fn status(&self) -> String {
-        self.game.status()
-    }
     pub fn refresh_settings(&self, settings: &mut Settings) {
         self.game.refresh_settings(settings);
     }
-    pub fn update(&self, q: &QueryInfo, settings: &Settings) {
+    pub fn update(&self, q: &QueryInfo, settings: &Settings, plugins: &[String]) {
+        self.game.set_plugins(plugins);
         self.game.metrics.rotate();
         let Some(hub) = &self.hub else { return };
         let mut info = hub.info.write().unwrap();
@@ -266,10 +268,14 @@ impl Service {
         info.players = q.players as i32;
         info.max_players = q.max_players as i32;
     }
-    pub fn save(&self) -> Result<usize> {
-        self.game.save()
-    }
     pub fn autosave(&self) {
+        if !self
+            .game
+            .autosave
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         let game = self.game.clone();
         self.runtime.spawn_blocking(move || {
             if let Err(error) = game.save() {

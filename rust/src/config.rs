@@ -50,6 +50,7 @@ pub struct Settings {
     pub query: bool,
     pub whitelist: bool,
     pub world: String,
+    pub seed: Option<i64>,
     pub view_distance: i32,
 }
 
@@ -63,6 +64,24 @@ pub fn difficulty(value: &str) -> Option<u8> {
     }
 }
 
+// Generator::convertSeed and Utils::javaStringHash use signed UTF-8 bytes.
+fn seed(value: &str) -> Option<i64> {
+    if value.is_empty() {
+        return None;
+    }
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(value.parse().unwrap_or(if value.starts_with('-') {
+            i64::MIN
+        } else {
+            i64::MAX
+        }));
+    }
+    let hash = value.bytes().fold(0u32, |h, b| {
+        h.wrapping_mul(31).wrapping_add_signed(i32::from(b as i8))
+    });
+    Some(i64::from(hash))
+}
 impl Settings {
     pub fn parse(input: &str) -> Result<Self, String> {
         let mut props = HashMap::new();
@@ -123,6 +142,7 @@ impl Settings {
                 .parse::<i32>()
                 .map_err(|_| "invalid view-distance")?
                 .clamp(2, 32),
+            seed: seed(get("level-seed", "")),
             world: get("level-name", "world").into(),
         })
     }

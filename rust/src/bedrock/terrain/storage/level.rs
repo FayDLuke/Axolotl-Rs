@@ -75,6 +75,7 @@ impl Level {
                     env.spawn[axis] = i32::from_le_bytes(value.try_into()?);
                     spawn[axis] = Some(offset);
                 }
+                b"RandomSeed" if width == 8 => env.seed = i64::from_le_bytes(value.try_into()?),
                 b"Time" => {
                     env.time = i64::from_le_bytes(value.try_into()?);
                     time = Some(offset);
@@ -176,7 +177,7 @@ fn level_dat(name: &str, env: Environment) -> Result<Vec<u8>> {
     let now = now()?;
     for (k, v) in [
         ("LastPlayed", now),
-        ("RandomSeed", u64::MAX),
+        ("RandomSeed", env.seed as u64),
         ("Time", env.time as u64),
         ("PMMPDataVersion", 1),
     ] {

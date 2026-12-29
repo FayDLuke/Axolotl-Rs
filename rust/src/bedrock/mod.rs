@@ -1,13 +1,14 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod access;
 mod auth;
+mod catalog;
 pub mod chat;
 mod commands;
 pub mod connection;
 mod encryption;
 mod environment;
 mod experience;
-pub use commands::targeted;
+
 use commands::Inbox;
 #[cfg(test)]
 pub(crate) use encryption::Encryption as TestCipher;
@@ -32,7 +33,7 @@ mod profiles;
 use peers::{Peers, Pose};
 pub use profiles::Options as PlayerOptions;
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
 use tokio::sync::broadcast;
@@ -109,6 +110,9 @@ struct Slot {
 }
 pub struct Game {
     auth: Auth,
+    plugin_names: RwLock<Vec<String>>,
+    pub stop_requested: AtomicBool,
+    pub autosave: AtomicBool,
     pub metrics: metrics::Metrics,
     settings: Settings,
     terrain: Terrain,
@@ -126,6 +130,10 @@ impl Game {
         Ok(())
     }
     pub fn open_world(&mut self) -> Result<()> {
+        self.terrain.environment.get_mut().unwrap().seed = match self.settings.seed {
+            Some(seed) => seed,
+            None => getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))? as i64,
+        };
         self.terrain
             .attach(std::path::Path::new("worlds"), &self.settings.world)?;
         if self.settings.hardcore {
@@ -150,6 +158,9 @@ impl Game {
         terrain.environment.get_mut().unwrap().difficulty = settings.difficulty;
         Ok(Self {
             auth: Auth::default(),
+            plugin_names: Default::default(),
+            stop_requested: AtomicBool::new(false),
+            autosave: AtomicBool::new(true),
             metrics: Default::default(),
             settings: settings.clone(),
             terrain,
@@ -161,6 +172,11 @@ impl Game {
             access: RwLock::new(access::Access::open(std::path::Path::new("."), settings)?),
             messages: broadcast::channel(128).0,
         })
+    }
+    pub fn set_plugins(&self, plugins: &[String]) {
+        let mut names = plugins.to_vec();
+        names.sort_unstable();
+        *self.plugin_names.write().unwrap() = names;
     }
     pub fn status(&self) -> String {
         format!(
@@ -415,6 +431,7 @@ impl<'a> Session<'a> {
             self.sent_operator,
             self.sent_xp,
         ));
+        packets.insert(1, catalog::available(self.sent_operator));
         packets.push(player::metadata(self.actor, true));
         inventory.initial(self.actor, &mut packets);
         self.peers.list_self(self.actor, player, &mut packets);
@@ -481,6 +498,7 @@ impl<'a> Session<'a> {
                 let op = self.operator();
                 if op != self.sent_operator {
                     self.sent_operator = op;
+                    output.push(catalog::available(op));
                     if slot.mode == self.sent_mode {
                         output.push(player::abilities(self.actor, &slot.mode, op));
                     }

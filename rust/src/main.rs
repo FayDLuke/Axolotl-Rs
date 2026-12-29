@@ -7,7 +7,7 @@ mod raknet;
 mod scheduler;
 
 use config::Settings;
-use network::{Responses, ENGINE};
+use network::Responses;
 use plugins::Plugins;
 use scheduler::Scheduler;
 use socket2::{Domain, Socket, Type};
@@ -45,7 +45,7 @@ impl Server {
         let players = self.names();
         let (mut query, names) = self.plugins.regenerate(&self.settings, players.len());
         query.names = players;
-        self.service.update(&query, &self.settings);
+        self.service.update(&query, &self.settings, &names);
         match Responses::build(&self.settings, &query, &names, self.id) {
             Ok(next) => *self.cache.write().unwrap() = next,
             Err(e) => eprintln!("Keeping previous responses: {e}"),
@@ -139,7 +139,7 @@ fn main() -> Result<()> {
     if !raknet && signaling.is_none() {
         return Err("No enabled built-in transport".into());
     }
-    let service = nethernet::Service::start(&s, &q, signaling, player)?;
+    let service = nethernet::Service::start(&s, &q, signaling, player, &names)?;
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
@@ -166,7 +166,7 @@ fn main() -> Result<()> {
     };
     let mut tasks = Scheduler::default();
     let query_task = tasks.schedule(20, 20, Server::regenerate);
-    let mut autosave = true;
+
     let (tx, rx) = mpsc::sync_channel(16);
     thread::spawn(move || {
         for line in io::stdin()
@@ -184,43 +184,26 @@ fn main() -> Result<()> {
     while running.load(Ordering::Relaxed) {
         for line in rx.try_iter().take(16) {
             let line = line.trim().trim_start_matches('/');
-            match line.to_ascii_lowercase().as_str() {
-                "save-on" | "save-off" => {
-                    autosave = line.eq_ignore_ascii_case("save-on");
-                    println!("World autosave enabled: {autosave}");
-                }
-                "save-all" => match server.service.save() {
-                    Ok(count) => println!("Saved {count} changed chunks"),
-                    Err(error) => eprintln!("World save failed: {error:#}"),
-                },
-                "stop" => running.store(false, Ordering::Relaxed),
-                "version" | "ver" | "about" => println!(
-                    "Axolotl-RS {} targeting {ENGINE}",
-                    env!("CARGO_PKG_VERSION")
-                ),
-                "status" => println!("{}", server.service.status()),
-                "list" => println!(
-                    "{}",
-                    bedrock::chat::list(&server.names(), server.settings.max_players)
-                ),
-                command if bedrock::targeted(command.split(' ').next().unwrap()) => {
-                    let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
-                    println!(
-                        "{}",
-                        server.service.targeted(&cmd.to_ascii_lowercase(), args)
-                    );
-                }
-                command if command.starts_with("say ") => {
-                    server.service.announce(format!("[Server] {}", &line[4..]));
-                }
-                "" => {}
-                _ => eprintln!("Unsupported command: {line}"),
+            if line.is_empty() {
+                continue;
             }
+            let (cmd, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let result = server.service.targeted(&cmd.to_ascii_lowercase(), args);
+            if !result.is_empty() {
+                println!("{result}");
+            }
+            if server.service.stop_requested() {
+                break;
+            }
+        }
+        if server.service.stop_requested() {
+            running.store(false, Ordering::Relaxed);
+            break;
         }
         tick += 1;
         tasks.heartbeat(tick, &mut server);
         server.service.tick_entities();
-        if autosave && tick % 6000 == 0 {
+        if tick % 6000 == 0 {
             server.service.autosave();
         }
         next = (next + TICK).max(Instant::now());

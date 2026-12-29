@@ -412,7 +412,11 @@ mod tests {
         assert!(!dir.0.join("ops.txt").exists());
         game.targeted(None, "op", "ALIce");
         let abilities = player::abilities(1, &GameMode::Survival, true);
-        assert!(alice.tick().iter().any(|p| p.0 == abilities.0));
+        let packets = alice.tick();
+        assert!(packets.iter().any(|p| p.0 == abilities.0));
+        assert!(packets
+            .iter()
+            .any(|p| p.0 == crate::bedrock::catalog::available(true).0));
         game.targeted(Some("Alice"), "whitelist", "add \"Bob Two\"");
         game.targeted(Some("Alice"), "whitelist", "on");
         assert_eq!(game.targeted(None, "whitelist", "list"), "1: bob two");
@@ -440,7 +444,11 @@ mod tests {
         game.targeted(None, "whitelist", "off");
         game.targeted(Some("Alice"), "deop", "alice");
         let abilities = player::abilities(1, &GameMode::Survival, false);
-        assert!(alice.tick().iter().any(|p| p.0 == abilities.0));
+        let packets = alice.tick();
+        assert!(packets.iter().any(|p| p.0 == abilities.0));
+        assert!(packets
+            .iter()
+            .any(|p| p.0 == crate::bedrock::catalog::available(false).0));
         assert!(game
             .targeted(Some("Alice"), "ban", "New")
             .contains("permission"));

@@ -10,7 +10,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 |---|---:|---|---|
 | root | 11 | `main.rs`, `config.rs` menjalankan loop 20 TPS, startup, shutdown dan sebagian konfigurasi | reload, pengelolaan memori, opsi server lainnya |
 | block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat dan sebagian katalog | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
-| command | 53 | `bedrock/chat.rs`, `bedrock/commands.rs` dan console | command map yang dapat diperluas, saran klien, izin dan perintah di bawah |
+| command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
 | crafting | 25 | Belum tersedia | resep, pencocokan bahan, furnace, brewing, crafting grid |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Op, Pardon, PardonIp, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist, Xp |
-| Belum | DumpMemory, Effect, Enchant, GarbageCollector, Help, Particle, Plugins, Seed, Timings |
+| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Gamemode, Give, Help, Kick, Kill, List, Me, Op, Pardon, PardonIp, Plugins, Save, SaveOff, SaveOn, Say, Seed, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist, Xp |
+| Belum | DumpMemory, Effect, Enchant, GarbageCollector, Particle, Timings |
 
 ## NetherNet
 
