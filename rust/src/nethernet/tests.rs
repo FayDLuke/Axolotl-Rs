@@ -1009,3 +1009,74 @@ async fn world_clock_and_difficulty_follow_global_ticks() -> Result<()> {
     assert_eq!(game.targeted(None, "time", "query"), "Time is 13005");
     Ok(())
 }
+
+#[tokio::test]
+async fn teleports_update_viewers_and_discard_old_movement() -> Result<()> {
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let game = crate::bedrock::Game::new(&settings)?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut bob = spawn_player(&game, "Bob Two", "b2", 2).await?;
+    alice.tick();
+    bob.tick();
+
+    assert!(game
+        .targeted(Some("Alice"), "tp", "Bob")
+        .contains("permission"));
+    for args in [
+        "Bob",
+        "Bob 1 nan 2",
+        "Bob -inf ~ ~",
+        "Bob absent",
+        "Bob 1 2 3 4 5 6",
+    ] {
+        assert!(!game.targeted(None, "tp", args).starts_with("Teleported"));
+    }
+    assert!(bob.tick().is_empty());
+    let movement = |x, y, z| {
+        let mut p = Packet::new(0x90);
+        for value in [0.0, 0.0, x, y, z, 0.0, 0.0, 0.0] {
+            p.float(value)
+        }
+        p.raw(&[0; 58]);
+        wire::encode(&[p])
+    };
+    assert!(game
+        .targeted(None, "teleport", r#""Bob Two" ~5 ~1 ~-0.5 60 -30"#)
+        .starts_with("Teleported Bob Two"));
+    let old = movement(0.5, 5.62, 0.5)?;
+    bob.receive(&old).await?;
+    for packets in [bob.tick(), alice.tick()] {
+        assert_eq!(packets.len(), 1);
+        let mut r = wire::Reader(&packets[0].0);
+        assert_eq!(r.take(2)?, [0x13, 2]);
+        for value in [5.5, 6.62, 0.0, -30.0, 60.0, 60.0] {
+            assert!((r.float()? - value).abs() < 0.0001);
+        }
+        assert_eq!(r.take(4)?, [2, 0, 0, 1]);
+        assert_eq!(r.take(9)?, [0; 9]);
+        r.end()?;
+    }
+    bob.receive(&old).await?;
+    assert!(alice.tick().is_empty());
+    bob.receive(&movement(6.0, 6.62, 0.0)?).await?;
+    assert_eq!(alice.tick()[0].0[26], 0);
+    bob.receive(&old).await?;
+    assert_eq!(alice.tick()[0].0[26], 0);
+
+    for x in ["30000000", "-30000000"] {
+        assert!(game
+            .targeted(None, "tp", &format!("bo {x} 4 10"))
+            .starts_with("Teleported"));
+        let packets = bob.tick();
+        assert_eq!(packets[0].0[0], 0x79);
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x3a).count(), 4);
+    }
+    assert_eq!(alice.tick()[0].0[0], 0x0e);
+    assert_eq!(
+        game.targeted(None, "tp", "bo al"),
+        "Teleported Bob Two to Alice"
+    );
+    assert_eq!(bob.tick()[0].0[0], 0x79);
+    assert_eq!(alice.tick()[0].0[0], 0x0c);
+    Ok(())
+}

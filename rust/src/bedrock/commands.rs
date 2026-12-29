@@ -32,7 +32,7 @@ impl Inbox {
     }
 }
 
-fn argument(line: &str) -> Option<(&str, &str)> {
+pub(super) fn argument(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start();
     let (arg, rest) = if let Some(quoted) = line.strip_prefix('"') {
         let (arg, rest) = quoted.split_once('"')?;
@@ -96,7 +96,8 @@ fn transfer(args: &str) -> Option<Packet> {
 pub fn targeted(cmd: &str) -> bool {
     matches!(
         cmd,
-        "time"
+        "tp" | "teleport"
+            | "time"
             | "difficulty"
             | "give"
             | "clear"
@@ -110,17 +111,20 @@ pub fn targeted(cmd: &str) -> bool {
     )
 }
 
+// Match Server::getPlayerByPrefix, breaking equal length ties by join order.
+pub(super) fn by_prefix<'a>(
+    slots: impl Iterator<Item = &'a Slot>,
+    prefix: &str,
+) -> Option<&'a Slot> {
+    let prefix = prefix.to_ascii_lowercase();
+    slots
+        .filter(|p| p.active && p.player.name.to_ascii_lowercase().starts_with(&prefix))
+        .min_by_key(|p| (p.player.name.len(), p.actor))
+}
+
 impl Game {
-    // Match Server::getPlayerByPrefix, breaking equal length ties by join order.
     fn destination(&self, prefix: &str) -> Option<Slot> {
-        let prefix = prefix.to_ascii_lowercase();
-        self.players
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|p| p.active && p.player.name.to_ascii_lowercase().starts_with(&prefix))
-            .min_by_key(|p| (p.player.name.len(), p.actor))
-            .cloned()
+        by_prefix(self.players.lock().unwrap().values(), prefix).cloned()
     }
     pub fn targeted(&self, sender: Option<&str>, cmd: &str, args: &str) -> String {
         self.dispatch(sender, cmd, args.trim())
@@ -141,6 +145,9 @@ impl Game {
         let whisper = matches!(cmd, "tell" | "msg" | "w");
         if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
             return Err("You do not have permission to use this command");
+        }
+        if matches!(cmd, "tp" | "teleport") {
+            return self.teleport(sender, args);
         }
         if cmd == "time" {
             return self.terrain.environment.lock().unwrap().time_command(args);

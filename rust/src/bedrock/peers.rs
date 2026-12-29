@@ -88,11 +88,20 @@ impl Pose {
             p.float(value)
         }
     }
-    fn movement(&self, actor: u32) -> Packet {
+    pub(super) fn movement(&self, actor: u32, teleport: bool) -> Packet {
         let mut p = Packet::new(0x13);
         p.uint(actor);
         self.write(&mut p, false);
-        p.raw(&[0, (self.block()[1] == 4) as u8, 0, 0, 0]); // normal, ground, vehicle, telemetry, tick
+        p.raw(&[
+            if teleport { 2 } else { 0 },
+            (self.block()[1] == 4) as u8,
+            0,
+            teleport as u8,
+        ]);
+        if teleport {
+            p.raw(&[0; 8]); // unknown cause, no source actor
+        }
+        p.uint(0); // tick
         p
     }
 }
@@ -152,7 +161,7 @@ fn despawn(actor: u32) -> Packet {
 #[derive(Default)]
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
-    visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode)>,
+    visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
 }
 impl Peers {
     pub fn update(
@@ -194,15 +203,20 @@ impl Peers {
                 }
                 continue;
             }
-            match self
-                .visible
-                .insert(actor, (slot.pose, slot.inventory.hand(), slot.mode))
-            {
+            match self.visible.insert(
+                actor,
+                (
+                    slot.pose,
+                    slot.inventory.hand(),
+                    slot.mode,
+                    slot.teleport_id,
+                ),
+            ) {
                 None => output.push(spawn(
                     slot,
                     ops.contains(&slot.player.name.to_ascii_lowercase()),
                 )),
-                Some((pose, hand, mode)) => {
+                Some((pose, hand, mode, teleport_id)) => {
                     if mode != slot.mode {
                         let mut update = Packet::new(0x97);
                         update.int(world::mode(&slot.mode));
@@ -210,8 +224,8 @@ impl Peers {
                         update.uint(0);
                         output.push(update);
                     }
-                    if pose != slot.pose {
-                        output.push(slot.pose.movement(actor));
+                    if pose != slot.pose || slot.teleport_id != teleport_id {
+                        output.push(slot.pose.movement(actor, slot.teleport_id != teleport_id));
                     }
                     if hand != slot.inventory.hand() {
                         output.push(slot.inventory.hand().equipment(actor));

@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Clear, Difficulty, Gamemode, Give, Kick, List, Me, Save, SaveOff, SaveOn, Say, Status, Stop, Tell, Time, Title, TransferServer, Version |
-| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Kill, Op, Pardon, PardonIp, Particle, Plugins, Seed, SetWorldSpawn, Spawnpoint, Teleport, Timings, Whitelist, Xp |
+| Parsial | Clear, Difficulty, Gamemode, Give, Kick, List, Me, Save, SaveOff, SaveOn, Say, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version |
+| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Kill, Op, Pardon, PardonIp, Particle, Plugins, Seed, SetWorldSpawn, Spawnpoint, Timings, Whitelist, Xp |
 
 ## NetherNet
 

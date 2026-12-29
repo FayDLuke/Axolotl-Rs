@@ -165,7 +165,9 @@ impl View {
         let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
         self.center = (cx, cz);
         let radius = self.radius;
-        let inside = |x: i32, z: i32| x * x + z * z <= radius * radius;
+        // A teleport may move several million chunks in one tick.
+        let inside =
+            |x: i32, z: i32| i64::from(x).pow(2) + i64::from(z).pow(2) <= i64::from(radius).pow(2);
         self.sent.retain(|&(x, z)| inside(x - cx, z - cz));
         let mut needed = Vec::new();
         for x in -radius..=radius {

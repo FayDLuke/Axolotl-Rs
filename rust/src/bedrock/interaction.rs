@@ -231,15 +231,22 @@ impl Session<'_> {
         let input = Input::read(r)?;
         let pos = input.pose.block();
         let uuid = self.player.as_ref().unwrap().uuid;
-        if self.view.contains(pos) {
-            self.game
-                .players
-                .lock()
-                .unwrap()
-                .get_mut(&uuid)
-                .unwrap()
-                .pose = input.pose;
-            self.view.movement(pos, out);
+        {
+            let mut players = self.game.players.lock().unwrap();
+            let slot = players.get_mut(&uuid).unwrap();
+            // Ignore frames queued before the command and those still reporting
+            // the old location until the client is within a block of the target.
+            if slot.teleport_id != self.sent_teleport
+                || (self.awaiting_move && !input.pose.acknowledges(slot.pose))
+            {
+                return Ok(());
+            }
+            self.awaiting_move = false;
+            if self.view.contains(pos) {
+                slot.pose = input.pose;
+                drop(players);
+                self.view.movement(pos, out);
+            }
         }
         if let Some(placement) = input.placement {
             self.place(placement, out)

@@ -15,6 +15,7 @@ mod interaction;
 mod inventory;
 pub mod metrics;
 mod mining;
+mod teleport;
 mod terrain;
 use terrain::{Pos, Terrain};
 mod packs;
@@ -75,6 +76,7 @@ fn atomic_write(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
 struct Slot {
     player: Arc<Player>,
     pose: Pose,
+    teleport_id: u64,
     mining: Option<mining::Mining>,
     mode: GameMode,
     inventory: Arc<Inventory>,
@@ -216,6 +218,7 @@ impl Game {
             Slot {
                 player: player.clone(),
                 pose: Pose::default(),
+                teleport_id: 0,
                 mining: None,
                 mode: self.settings.mode,
                 inventory: Arc::default(),
@@ -255,6 +258,8 @@ pub struct Session<'a> {
     phase: Phase,
     environment: Environment,
     sent_mode: GameMode,
+    sent_teleport: u64,
+    awaiting_move: bool,
     actor: u32,
     view: world::View,
     chat_budget: usize,
@@ -302,6 +307,8 @@ impl<'a> Session<'a> {
             phase: Phase::Login,
             environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
+            sent_teleport: 0,
+            awaiting_move: false,
             actor: 0,
             view: Default::default(),
             chat_budget: 2,
@@ -401,7 +408,6 @@ impl<'a> Session<'a> {
                 Err(_) => break,
             }
         }
-        output.extend(self.view.tick(terrain));
         if self.playing() {
             self.inbox.lock().unwrap().drain(&mut output);
             let slots: Vec<_> = {
@@ -413,24 +419,27 @@ impl<'a> Session<'a> {
                     .inventory_dirty = false;
                 slots
             };
-            if let Some(slot) = slots
-                .iter()
-                .find(|s| s.actor == self.actor && s.inventory_dirty)
-            {
-                slot.inventory.sync(self.actor, &mut output);
+            if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
+                if self.sent_teleport != slot.teleport_id {
+                    self.sent_teleport = slot.teleport_id;
+                    self.awaiting_move = true;
+                    self.view.movement(slot.pose.block(), &mut output);
+                    output.push(slot.pose.movement(self.actor, true));
+                }
+                if slot.inventory_dirty {
+                    slot.inventory.sync(self.actor, &mut output);
+                }
+                if slot.mode != self.sent_mode {
+                    self.sent_mode = slot.mode;
+                    output.extend(player::mode_change(self.actor, &slot.mode, self.operator()));
+                    output.push(Inventory::creative_catalog());
+                    output.push(chat::raw(&format!(
+                        "Your game mode has been updated to {:?}",
+                        slot.mode
+                    )));
+                }
             }
-            if let Some(slot) = slots
-                .iter()
-                .find(|s| s.actor == self.actor && s.mode != self.sent_mode)
-            {
-                self.sent_mode = slot.mode;
-                output.extend(player::mode_change(self.actor, &slot.mode, self.operator()));
-                output.push(Inventory::creative_catalog());
-                output.push(chat::raw(&format!(
-                    "Your game mode has been updated to {:?}",
-                    slot.mode
-                )));
-            }
+            output.extend(self.view.tick(terrain));
             self.cracks.update(&slots, &self.view, &mut output);
             self.items.update(&self.game.drops, &self.view, &mut output);
             self.peers.update(
@@ -440,6 +449,8 @@ impl<'a> Session<'a> {
                 &self.game.operators,
                 &mut output,
             );
+        } else {
+            output.extend(self.view.tick(terrain));
         }
         if let Some(rx) = &mut self.messages {
             for _ in 0..16 {
