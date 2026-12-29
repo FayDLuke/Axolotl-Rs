@@ -4,7 +4,7 @@ use crate::config::GameMode;
 
 // NetworkSession disables client prediction until the terrain is ready and
 // the local player acknowledges spawn. FLAGS is replaced as a whole.
-pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
+pub(super) fn metadata(actor: u32, waiting: bool, invisible: bool) -> Packet {
     const CAN_SHOW_NAMETAG: u64 = 1 << 14;
     const NO_AI: u64 = 1 << 16;
     const CAN_CLIMB: u64 = 1 << 19;
@@ -12,6 +12,9 @@ pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
     const HAS_COLLISION: u64 = 1 << 48;
     const AFFECTED_BY_GRAVITY: u64 = 1 << 49;
     let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
+    if invisible {
+        flags = (flags & !CAN_SHOW_NAMETAG) | (1 << 5);
+    }
     if waiting {
         flags |= NO_AI;
     }
@@ -23,11 +26,17 @@ pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
     p
 }
 
-pub(super) fn attributes(actor: u32, health: f32, xp: Experience) -> Packet {
+pub(super) fn hurt(actor: u32) -> Packet {
+    let mut p = Packet::new(0x1b);
+    p.uint(actor);
+    p.raw(&[2, 0, 0]);
+    p
+}
+pub(super) fn attributes(actor: u32, v: super::Vitals, xp: Experience) -> Packet {
     let mut p = Packet::new(0x1d);
     p.uint(actor);
     let entries = [
-        ("health", 20.0, 20.0),
+        ("health", v.max_health, 20.0),
         ("follow_range", 2048.0, 16.0),
         ("knockback_resistance", 1.0, 0.0),
         ("movement", f32::MAX, 0.1),
@@ -42,7 +51,12 @@ pub(super) fn attributes(actor: u32, health: f32, xp: Experience) -> Packet {
     p.uint(entries.len() as u32);
     for (name, max, default) in entries {
         let current = match name {
-            "health" => health,
+            "health" => v.health,
+            "movement" => v.speed,
+            "absorption" => v.absorption,
+            "player.hunger" => v.food_level as f32,
+            "player.saturation" => v.food_saturation_level,
+            "player.exhaustion" => v.food_exhaustion_level,
             "player.level" => xp.level as f32,
             "player.experience" => xp.progress,
             _ => default,
@@ -99,9 +113,15 @@ pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: b
         p.raw(&[0; 12]);
     }
 }
-pub(super) fn initial(actor: u32, mode: &GameMode, op: bool, xp: Experience) -> [Packet; 3] {
+pub(super) fn initial(
+    actor: u32,
+    mode: &GameMode,
+    op: bool,
+    xp: Experience,
+    vitals: super::Vitals,
+) -> [Packet; 3] {
     [
-        attributes(actor, 20.0, xp),
+        attributes(actor, vitals, xp),
         abilities(actor, mode, op),
         adventure_settings(),
     ]

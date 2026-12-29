@@ -55,16 +55,21 @@ impl Game {
         if slot.dead {
             return Err("Player already dead");
         }
+        self.die(slot)?;
+        Ok(format!("Killed {}", slot.player.name))
+    }
+    pub(super) fn die(&self, slot: &mut Slot) -> Result<(), &'static str> {
         self.drop_inventory(slot)?;
+        slot.vitals.health = 0.0;
+        slot.clear_effects(None);
         slot.xp.level = 0;
         slot.xp.progress = 0.0;
         slot.dead = true;
         slot.mining = None;
         slot.inventory_dirty = true;
         let name = slot.player.name.clone();
-        drop(players);
         self.announce(format!("{name} died"));
-        Ok(format!("Killed {name}"))
+        Ok(())
     }
 }
 
@@ -76,7 +81,7 @@ impl Session<'_> {
         self.death_screen = slot.dead;
         output.push(animation(self.actor, slot.dead));
         if slot.dead {
-            output.push(player::attributes(self.actor, 0.0, slot.xp));
+            output.push(player::attributes(self.actor, slot.vitals, slot.xp));
             output.push(respawn(self.actor, self.game.spawn_for(slot), 0));
             let mut info = Packet::new(0xbd);
             info.string("death.attack.generic");
@@ -89,6 +94,7 @@ impl Session<'_> {
                 &slot.mode,
                 self.operator(),
                 slot.xp,
+                slot.vitals,
             ));
         }
     }
@@ -143,6 +149,12 @@ impl Session<'_> {
                 if slot.dead {
                     slot.teleport(self.game.respawn_pose(slot));
                     slot.dead = false;
+                    slot.vitals = Default::default();
+                    slot.damage = super::Damage {
+                        protection: 60,
+                        hits: slot.damage.hits,
+                        ..Default::default()
+                    };
                     slot.inventory_dirty = true;
                 }
             }

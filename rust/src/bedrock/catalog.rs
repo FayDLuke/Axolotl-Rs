@@ -38,6 +38,12 @@ const COMMANDS: &[Command] = &[
     ),
     command!("deop", " <player>", "Remove operator privileges", false),
     command!(
+        "effect",
+        " <player> <effect|clear> [seconds|infinite] [amplifier] [hideParticles]",
+        "Manage status effects",
+        false
+    ),
+    command!(
         "difficulty",
         " <difficulty>",
         "Set the world difficulty",

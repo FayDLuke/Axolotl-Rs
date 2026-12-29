@@ -144,6 +144,7 @@ impl Game {
                     self.terrain.environment.lock().unwrap().seed
                 ))
             }
+            "effect" => return self.effect(sender, args),
             "particle" => return self.particle(sender, args),
             "plugins" => {
                 let names = self.plugin_names.read().unwrap();

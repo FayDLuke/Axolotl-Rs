@@ -1482,3 +1482,117 @@ async fn particles_respect_known_chunks_and_command_limits() -> Result<()> {
     }
     Ok(())
 }
+
+fn current_attribute(packets: &[Packet], name: &str) -> Option<f32> {
+    let key = format!("minecraft:{name}");
+    let p = &packets.iter().find(|p| p.0[0] == 0x1d)?.0;
+    let i = p.windows(key.len()).position(|w| w == key.as_bytes())?;
+    Some(f32::from_le_bytes(p[i - 17..i - 13].try_into().ok()?))
+}
+
+#[tokio::test]
+async fn effects_persist_sync_expire_and_respect_visibility() -> Result<()> {
+    let mut game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let dir = TempKey::new();
+    game.open_profiles(&dir.0, Default::default())?;
+    {
+        let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+        let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+        a.tick();
+        b.tick();
+        assert!(game
+            .targeted(Some("Alice"), "effect", "@s speed")
+            .contains("permission"));
+        for args in [
+            "Alice speed -1",
+            "Alice speed 3 256",
+            "Alice speed 107374183",
+            "Alice invalid",
+        ] {
+            assert!(!game.targeted(None, "effect", args).contains("Applied"));
+        }
+        game.targeted(None, "effect", "Alice speed 1 1 true");
+        let add = a.tick();
+        assert!(add.iter().any(|p| p.0 == [0x1c, 1, 1, 2, 2, 0, 40, 0, 0]));
+        assert!((current_attribute(&add, "movement").unwrap() - 0.14).abs() < 1e-5);
+        assert!(game
+            .targeted(None, "effect", "Alice speed 4")
+            .contains("stronger"));
+        game.targeted(None, "effect", "Alice speed 1 2");
+        assert!(a
+            .tick()
+            .iter()
+            .any(|p| p.0 == [0x1c, 1, 2, 2, 4, 1, 40, 0, 0]));
+        for _ in 0..19 {
+            game.tick_entities();
+        }
+        assert!(a.tick().iter().all(|p| p.0[0] != 0x1c));
+        game.tick_entities();
+        assert!(a
+            .tick()
+            .iter()
+            .any(|p| p.0 == [0x1c, 1, 3, 2, 0, 0, 0, 0, 0]));
+        game.targeted(None, "effect", "Alice invisibility infinite");
+        assert!(b.tick().iter().any(|p| p.0[0] == 0x27));
+        game.targeted(None, "effect", "Alice instant_damage");
+        game.tick_entities();
+        assert_eq!(current_attribute(&a.tick(), "health"), Some(14.));
+        assert!(b.tick().iter().any(|p| p.0 == [0x1b, 1, 2, 0, 0]));
+    }
+    {
+        let mut a = spawn_player(&game, "Alice", "a1", 3).await?;
+        let initial = a.initial();
+        assert_eq!(current_attribute(&initial, "health"), Some(14.));
+        assert!(initial
+            .iter()
+            .any(|p| p.0 == [0x1c, 3, 1, 28, 0, 1, 1, 0, 0]));
+        game.targeted(None, "effect", "Alice clear");
+        game.targeted(None, "effect", "Alice instant_health");
+        game.tick_entities();
+        let output = a.tick();
+        assert!(output.iter().any(|p| p.0[0] == 0x1c && p.0[2] == 3));
+        assert_eq!(current_attribute(&output, "health"), Some(18.));
+        game.targeted(None, "effect", "Alice instant_damage 1 2");
+        for _ in 0..10 {
+            game.tick_entities();
+        }
+        assert!(a.tick().iter().any(|p| p.0[0] == 0x2d));
+    }
+    fs::remove_dir_all(&dir.0)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hunger_absorption_resistance_and_regeneration() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    game.targeted(None, "effect", "Alice absorption");
+    game.targeted(None, "effect", "Alice instant_damage");
+    game.tick_entities();
+    let state = a.tick();
+    assert_eq!(current_attribute(&state, "health"), Some(18.));
+    assert_eq!(current_attribute(&state, "absorption"), Some(0.));
+    for _ in 0..79 {
+        game.tick_entities();
+    }
+    let state = a.tick();
+    assert_eq!(current_attribute(&state, "health"), Some(19.));
+    assert_eq!(current_attribute(&state, "player.saturation"), Some(19.));
+    game.targeted(None, "effect", "Alice resistance 2 4");
+    game.targeted(None, "effect", "Alice instant_damage");
+    game.targeted(None, "effect", "Alice hunger 1 255");
+    for _ in 0..4 {
+        game.tick_entities();
+    }
+    let state = a.tick();
+    assert_eq!(current_attribute(&state, "health"), Some(19.));
+    assert!(current_attribute(&state, "player.hunger").unwrap() < 20.);
+    game.targeted(None, "effect", "Alice clear");
+    game.targeted(None, "effect", "Alice saturation 1 255");
+    game.targeted(None, "effect", "Alice regeneration");
+    game.tick_entities();
+    let state = a.tick();
+    assert_eq!(current_attribute(&state, "health"), Some(20.));
+    assert_eq!(current_attribute(&state, "player.hunger"), Some(20.));
+    Ok(())
+}

@@ -54,6 +54,18 @@ struct Data {
     rotation: [f32; 2],
     health: f32,
     #[serde(default)]
+    absorption: f32,
+    #[serde(default = "default_food", rename = "foodLevel")]
+    food: i32,
+    #[serde(default = "default_saturation", rename = "foodSaturationLevel")]
+    saturation: f32,
+    #[serde(default, rename = "foodExhaustionLevel")]
+    exhaustion: f32,
+    #[serde(default, rename = "foodTickTimer")]
+    food_timer: i32,
+    #[serde(default)]
+    active_effects: Vec<super::effects::Effect>,
+    #[serde(default)]
     xp_level: i32,
     #[serde(default, rename = "XpP")]
     xp_progress: f32,
@@ -61,6 +73,12 @@ struct Data {
     xp_total: i32,
     selected_inventory_slot: i32,
     inventory: Vec<SavedStack>,
+}
+fn default_food() -> i32 {
+    20
+}
+fn default_saturation() -> f32 {
+    20.
 }
 fn now() -> i64 {
     SystemTime::now()
@@ -135,6 +153,8 @@ pub(super) struct Profile {
     pub spawn: Option<super::Pos>,
     pub dead: bool,
     pub xp: super::Experience,
+    pub vitals: super::Vitals,
+    pub effects: super::Effects,
     revision: Mutex<Option<[u8; 32]>>,
 }
 impl Store {
@@ -160,6 +180,8 @@ impl Store {
             spawn: None,
             dead: false,
             xp: Default::default(),
+            vitals: Default::default(),
+            effects: Default::default(),
             revision: Mutex::new(None),
         };
         let Some(raw) = read(&profile.path)? else {
@@ -168,7 +190,17 @@ impl Store {
         let data = decode(&raw, &player.xuid, self.verify)?;
         let pose = data.pose(world)?;
         profile.spawn = data.spawn(world)?;
-        ensure!(data.health.is_finite(), "invalid health");
+        profile.vitals = super::Vitals {
+            health: data.health,
+            absorption: data.absorption,
+            food_level: data.food,
+            food_saturation_level: data.saturation,
+            food_exhaustion_level: data.exhaustion,
+            food_tick_timer: data.food_timer,
+            ..Default::default()
+        };
+        ensure!(profile.vitals.valid(), "invalid player vitals");
+        profile.effects = super::Effects::load(data.active_effects)?;
         profile.dead = data.health <= 0.0;
         profile.xp = super::Experience {
             level: data.xp_level,
@@ -243,7 +275,13 @@ impl Slot {
             xp_level: self.xp.level,
             xp_progress: self.xp.progress,
             xp_total: self.xp.lifetime,
-            health: if self.dead { 0.0 } else { 20.0 },
+            health: self.vitals.health,
+            absorption: self.vitals.absorption,
+            food: self.vitals.food_level,
+            saturation: self.vitals.food_saturation_level,
+            exhaustion: self.vitals.food_exhaustion_level,
+            food_timer: self.vitals.food_tick_timer,
+            active_effects: self.effects.save(),
             selected_inventory_slot,
             inventory,
         };
@@ -291,6 +329,12 @@ mod tests {
             last: 456,
             mode: 0,
             health: 20.0,
+            absorption: 0.,
+            food: 20,
+            saturation: 20.,
+            exhaustion: 0.,
+            food_timer: 0,
+            active_effects: Vec::new(),
             xp_level: 0,
             xp_progress: 0.0,
             xp_total: 0,

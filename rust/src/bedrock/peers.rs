@@ -162,6 +162,8 @@ fn despawn(actor: u32) -> Packet {
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
     dead: HashSet<u32>,
+    invisible: HashSet<u32>,
+    hits: HashMap<u32, u64>,
     visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
 }
 impl Peers {
@@ -192,6 +194,8 @@ impl Peers {
             false
         });
         self.dead.retain(|actor| active.contains(actor));
+        self.invisible.retain(|actor| active.contains(actor));
+        self.hits.retain(|actor, _| active.contains(actor));
         let mut additions = 0;
         for slot in slots {
             let actor = slot.actor;
@@ -208,10 +212,20 @@ impl Peers {
             }
             if slot.mode == GameMode::Spectator || !view.contains(slot.pose.block()) {
                 self.dead.remove(&actor);
+                self.invisible.remove(&actor);
+                self.hits.remove(&actor);
                 if self.visible.remove(&actor).is_some() {
                     output.push(despawn(actor));
                 }
                 continue;
+            }
+            if self
+                .hits
+                .insert(actor, slot.damage.hits)
+                .is_some_and(|n| n != slot.damage.hits)
+                && !slot.dead
+            {
+                output.push(player::hurt(actor));
             }
             if slot.dead {
                 if self.visible.contains_key(&actor) && self.dead.insert(actor) {
@@ -250,6 +264,14 @@ impl Peers {
                         output.push(slot.inventory.hand().equipment(actor));
                     }
                 }
+            }
+            let invisible = slot.effects.invisible();
+            if if invisible {
+                self.invisible.insert(actor)
+            } else {
+                self.invisible.remove(&actor)
+            } {
+                output.push(player::metadata(actor, false, invisible));
             }
         }
     }
