@@ -16,6 +16,26 @@ impl<'a> Reader<'a> {
     pub fn byte(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
+    pub fn flag(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => bail!("invalid boolean"),
+        }
+    }
+    pub fn ulong(&mut self) -> Result<u64> {
+        let mut value = 0u64;
+        for i in 0..10 {
+            let b = self.byte()?;
+            ensure!(i != 9 || b < 2, "varlong overflow");
+            value |= u64::from(b & 127) << (7 * i);
+            if b < 128 {
+                ensure!(i == 0 || b != 0, "noncanonical varlong");
+                return Ok(value);
+            }
+        }
+        bail!("invalid varlong")
+    }
     pub fn uint(&mut self) -> Result<u32> {
         let mut n = 0;
         for i in 0..5 {

@@ -505,6 +505,44 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     assert_eq!(&change[0].0[..2], &[0x1f, 2]);
     assert_eq!(&change[0].0[4..6], &[32, 0]);
     assert!(alice.tick().is_empty());
+    // Place the selected block next to the players and check both clients.
+    let wrapper = &change[0].0[2..change[0].0.len() - 3];
+    let mut place = Packet::new(0x1e);
+    place.raw(&[0, 0, 2, 0, 0, 1]); // header, use item, empty predicted list, click block
+    for c in [3, 3, 0] {
+        place.int(c)
+    }
+    place.raw(&[1, 0, 0]); // top face, slot zero, main hand
+    place.raw(wrapper);
+    for f in [1.5, 5.62, 1.0, 0.5, 1.0, 0.5] {
+        place.float(f)
+    }
+    place.uint(crate::bedrock::world::GRASS_BLOCK as u32);
+    place.raw(&[1, 0]);
+    assert!(bob.receive(&wire::encode(&[place])?).await?.is_empty());
+    let added = alice.tick();
+    assert_eq!(added.len(), 1);
+    assert_eq!(bob.tick()[0].0, added[0].0);
+    let mut r = wire::Reader(&added[0].0);
+    assert_eq!(r.uint()?, 0x15);
+    assert_eq!([r.int()?, r.int()?, r.int()?], [3, 4, 0]);
+    assert_ne!(r.uint()?, crate::bedrock::world::AIR as u32);
+    // PREDICT_DESTROY_BLOCK embedded in a PlayerAuthInput.
+    let mut destroy = Packet::new(0x90);
+    for value in [0.0, 0.0, 1.5, 5.62, 1.0, 0.0, 0.0, 0.0] {
+        destroy.float(value)
+    }
+    destroy.raw(&[0; 27]); // flags, modes, interaction rotation, tick, delta, no item data or request
+    destroy.raw(&[1, 1]);
+    for value in [26, 3, 4, 0, 1] {
+        destroy.int(value)
+    }
+    destroy.raw(&[0; 30]);
+    bob.receive(&wire::encode(&[destroy])?).await?;
+    let changes = alice.tick();
+    let mut r = wire::Reader(&changes[0].0);
+    assert_eq!(r.take(4)?, [0x15, 6, 8, 0]);
+    assert_eq!(r.uint()?, crate::bedrock::world::AIR as u32);
     drop(bob);
     let removed = alice.tick();
     assert_eq!(removed[0].0, [0x0e, 4]);

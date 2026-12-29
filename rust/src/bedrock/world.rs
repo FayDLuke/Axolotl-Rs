@@ -1,6 +1,7 @@
 //! PreSpawnPacketHandler, flat generator and overworld chunk publisher.
 use super::{
     status,
+    terrain::Terrain,
     wire::{Packet, Reader},
 };
 use crate::{
@@ -95,7 +96,7 @@ pub fn start_game(s: &Settings, actor: u32) -> Packet {
 
 // The default Axolotl flat preset starts at Y=0. A two-bit palette packs one
 // complete vertical column into each little-endian word in X/Z/Y order.
-fn flat_payload() -> &'static [u8] {
+pub(super) fn flat_payload() -> &'static [u8] {
     static FLAT: OnceLock<Vec<u8>> = OnceLock::new();
     FLAT.get_or_init(|| {
         let mut p = Packet::default();
@@ -111,23 +112,15 @@ fn flat_payload() -> &'static [u8] {
         for block in [AIR, BEDROCK, DIRT, GRASS_BLOCK] {
             p.int(block)
         }
-        for _ in -4..20 {
-            p.raw(&[1, 2])
-        } // zero bits, one plains biome ID
-        p.raw(&[0]); // border block count
+        biomes(&mut p);
         p.0
     })
 }
-fn chunk(x: i32, z: i32) -> Packet {
-    let mut p = Packet::new(0x3a);
-    p.int(x);
-    p.int(z);
-    p.int(0);
-    p.uint(5);
-    p.raw(&[0, 0, 0]); // no subchunk request limit, blob cache or hashes
-    p.bytes(flat_payload());
-    p.raw(&[0]);
-    p
+pub(super) fn biomes(p: &mut Packet) {
+    for _ in -4..20 {
+        p.raw(&[1, 2])
+    } // single plains biome
+    p.raw(&[0]); // no border blocks
 }
 
 #[derive(Default)]
@@ -188,14 +181,21 @@ impl View {
             out.push(self.recenter(pos));
         }
     }
-    pub fn tick(&mut self) -> Vec<Packet> {
+    pub fn refresh(&mut self) {
+        if self.radius > 0 {
+            self.sent.clear();
+            let (x, z) = self.center;
+            self.recenter([x * 16, SPAWN[1], z * 16]);
+        }
+    }
+    pub fn tick(&mut self, terrain: &Terrain) -> Vec<Packet> {
         let mut packets = Vec::new();
         for _ in 0..4 {
             let Some((x, z)) = self.pending.pop_front() else {
                 break;
             };
             self.sent.insert((x, z));
-            packets.push(chunk(x, z));
+            packets.push(terrain.chunk(x, z));
         }
         if !self.spawned && self.radius > 0 {
             let threshold = (std::f64::consts::PI * f64::from(self.radius.min(4).pow(2))) as usize;
@@ -252,13 +252,14 @@ mod tests {
             radius: 2,
             ..Default::default()
         };
+        let terrain = Terrain::default();
         v.recenter(SPAWN);
         assert_eq!(v.pending.len(), 13);
-        assert_eq!(v.tick().len(), 4);
-        v.tick();
-        assert_eq!(v.tick().last().unwrap().0, [2, 0, 0, 0, 3]);
-        assert_eq!(v.tick().len(), 1);
-        assert!(v.tick().is_empty());
+        assert_eq!(v.tick(&terrain).len(), 4);
+        v.tick(&terrain);
+        assert_eq!(v.tick(&terrain).last().unwrap().0, [2, 0, 0, 0, 3]);
+        assert_eq!(v.tick(&terrain).len(), 1);
+        assert!(v.tick(&terrain).is_empty());
         v.recenter([-1, 4, 0]);
         assert_eq!(v.center, (-1, 0));
         assert_eq!(v.pending.len(), 5);

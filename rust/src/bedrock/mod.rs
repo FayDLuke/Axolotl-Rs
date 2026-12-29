@@ -1,7 +1,10 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod chat;
+mod interaction;
 mod inventory;
+mod terrain;
+use terrain::{Pos, Terrain};
 mod packs;
 use inventory::{Hand, Inventory};
 #[cfg(test)]
@@ -40,6 +43,7 @@ struct Slot {
 pub struct Game {
     auth: Auth,
     settings: Settings,
+    terrain: Terrain,
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
@@ -74,6 +78,7 @@ impl Game {
         Ok(Self {
             auth: Auth::default(),
             settings: settings.clone(),
+            terrain: Terrain::default(),
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
@@ -154,6 +159,8 @@ pub struct Session<'a> {
     player: Option<Arc<Player>>,
     peers: Peers,
     inventory: Inventory,
+    updates: broadcast::Receiver<Pos>,
+    edits: usize,
     download: packs::Download,
     phase: Phase,
     actor: u32,
@@ -189,6 +196,8 @@ impl<'a> Session<'a> {
             player: None,
             peers: Default::default(),
             inventory: Default::default(),
+            updates: game.terrain.subscribe(),
+            edits: 0,
             download: Default::default(),
             phase: Phase::Login,
             actor: 0,
@@ -217,7 +226,22 @@ impl<'a> Session<'a> {
     }
     pub fn tick(&mut self) -> Vec<Packet> {
         self.chat_budget = 2;
-        let mut output = self.view.tick();
+        self.edits = 0;
+        let terrain = &self.game.terrain;
+        let mut output = Vec::new();
+        for _ in 0..256 {
+            match self.updates.try_recv() {
+                Ok(pos) if self.view.contains(pos) => output.push(terrain.update(pos)),
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    self.view.refresh();
+                    self.updates = terrain.subscribe();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        output.extend(self.view.tick(terrain));
         if self.playing() {
             let slots: Vec<_> = self
                 .game
@@ -326,15 +350,9 @@ impl<'a> Session<'a> {
                     self.game
                         .chat(name, id, &mut r, &mut self.chat_budget, &mut output)?;
                 }
-                0x90 if self.playing() => {
-                    let pose = Pose::read(r)?;
-                    if self.view.contains(pose.block()) {
-                        let id = self.player.as_ref().unwrap().uuid;
-                        self.game.players.lock().unwrap().get_mut(&id).unwrap().pose = pose;
-                        self.view.movement(pose.block(), &mut output);
-                    }
-                    continue;
-                }
+                0x90 if self.playing() => self.input(&mut r, &mut output)?,
+                0x1e if self.playing() => self.transaction(&mut r, &mut output)?,
+                0x24 if self.playing() => self.action(&mut r, &mut output)?,
                 0x138 if self.player.is_some() => {
                     r.int()?;
                     match r.byte()? {

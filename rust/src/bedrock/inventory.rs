@@ -92,6 +92,10 @@ pub struct Hand {
     pub stack: Stack,
 }
 impl Hand {
+    pub fn placement(self, slot: i32, item: i16) -> Option<i32> {
+        (self.slot as i32 == slot && self.stack.count != 0 && self.stack.item.id == item)
+            .then_some(self.stack.item.block as i32)
+    }
     pub fn equipment(self, actor: u32) -> Packet {
         let mut p = Packet::new(0x1f);
         p.uint(actor);
@@ -133,12 +137,12 @@ enum Action {
     Destroy(u8, Slot),
     Unsupported,
 }
-struct Request {
+pub(super) struct Request {
     id: i32,
     actions: Vec<Action>,
 }
 impl Request {
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
+    pub(super) fn read(r: &mut Reader<'_>) -> Result<Self> {
         let id = r.int()?;
         let count = r.uint()?;
         ensure!((1..=100).contains(&count), "invalid action count");
@@ -340,6 +344,12 @@ impl Inventory {
                 p.raw(&[0, 1, 0, 0]); // name, filtered name, durability
             }
         }
+    }
+    pub fn embedded(&mut self, req: Request, creative: bool) -> Packet {
+        let mut packet = Packet::new(0x94);
+        packet.uint(1);
+        self.response(req, creative, &mut packet);
+        packet
     }
     pub fn requests(&mut self, r: &mut Reader<'_>, creative: bool) -> Result<Packet> {
         let count = r.uint()?;
