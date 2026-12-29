@@ -6,6 +6,7 @@ pub use commands::targeted;
 use commands::Inbox;
 mod interaction;
 mod inventory;
+pub mod metrics;
 mod terrain;
 use terrain::{Pos, Terrain};
 mod packs;
@@ -51,6 +52,7 @@ struct Slot {
 }
 pub struct Game {
     auth: Auth,
+    pub metrics: metrics::Metrics,
     settings: Settings,
     terrain: Terrain,
     profiles: Option<profiles::Store>,
@@ -102,6 +104,7 @@ impl Game {
         allowed.extend(operators.iter().cloned());
         Ok(Self {
             auth: Auth::default(),
+            metrics: Default::default(),
             settings: settings.clone(),
             terrain: Terrain::default(),
             profiles: None,
@@ -118,6 +121,15 @@ impl Game {
             })?,
             banned_ips: entries("banned-ips.txt")?,
         })
+    }
+    pub fn status(&self) -> String {
+        format!(
+            "{} | World {} | Players {}/{}",
+            self.metrics.summary(),
+            self.settings.world,
+            self.names().len(),
+            self.settings.max_players
+        )
     }
     pub fn announce(&self, message: String) {
         println!("{message}");

@@ -4,7 +4,11 @@ use super::{
     Hub,
 };
 use crate::{
-    bedrock::{disconnect, wire, Session},
+    bedrock::{
+        disconnect,
+        metrics::{Metrics, Traffic},
+        wire, Session,
+    },
     network::PROTOCOL,
 };
 use std::{net::IpAddr, sync::Arc, time::Duration};
@@ -225,11 +229,35 @@ impl Peer {
         drop(slot);
         drop(lan);
         let session = Session::new(&hub.game, ip, self.offer.key);
-        tokio::select! {
-            _=self.closed.recv()=>{},
-            _=self.channels.recv()=>{},
-            _=async{while unreliable.recv().await.is_ok(){}}=>{},
-            _=serve(session,hub.profile,&mut reliable)=>{}
+        let mut previous = Traffic::default();
+        let mut sample = tokio::time::interval(Duration::from_secs(1));
+        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let serving = serve(session, hub.profile, &mut reliable);
+        tokio::pin!(serving);
+        loop {
+            tokio::select! {
+                _=self.closed.recv()=>break,
+                _=self.channels.recv()=>break,
+                frame=unreliable.recv()=>if frame.is_err(){break},
+                _=&mut serving=>break,
+                _=sample.tick()=>account(&self.pc,&hub.game.metrics,&mut previous).await,
+            }
+        }
+        account(&self.pc, &hub.game.metrics, &mut previous).await;
+    }
+}
+
+// The transport and SCTP reports share the same ICE byte counters. Only
+// consume one report and add the change since the last sample of this peer.
+async fn account(pc: &RTCPeerConnection, metrics: &Metrics, previous: &mut Traffic) {
+    use webrtc::stats::StatsReportType;
+    for report in pc.get_stats().await.reports.values() {
+        if let StatsReportType::SCTPTransport(s) = report {
+            metrics.record(previous.delta(Traffic {
+                sent: s.bytes_sent as u64,
+                received: s.bytes_received as u64,
+            }));
+            break;
         }
     }
 }

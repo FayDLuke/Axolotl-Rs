@@ -234,6 +234,13 @@ fn main() -> Result<()> {
                     "Axolotl-RS {} targeting {ENGINE}",
                     env!("CARGO_PKG_VERSION")
                 ),
+                "status" => {
+                    if let Some(n) = &server.nethernet {
+                        println!("{}", n.status())
+                    } else {
+                        println!("NetherNet disabled")
+                    }
+                }
                 "list" => println!(
                     "{}",
                     bedrock::chat::list(&server.names(), server.settings.max_players)

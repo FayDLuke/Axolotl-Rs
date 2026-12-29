@@ -82,6 +82,7 @@ impl Game {
         let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
         let result = match cmd.to_ascii_lowercase().as_str() {
             cmd if super::targeted(cmd) => self.targeted(Some(sender), cmd, args),
+            "status" if self.operators.contains(&sender.to_ascii_lowercase()) => self.status(),
             "list" => list(&self.names(), self.settings.max_players),
             "version" | "ver" | "about" => format!(
                 "Axolotl-RS {} targeting {ENGINE}",

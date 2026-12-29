@@ -216,7 +216,11 @@ impl Service {
     pub fn names(&self) -> Vec<String> {
         self.hub.game.names()
     }
+    pub fn status(&self) -> String {
+        self.hub.game.status()
+    }
     pub fn update(&self, q: &QueryInfo) {
+        self.hub.game.metrics.rotate();
         let mut info = self.hub.info.write().unwrap();
         info.players = q.players as i32;
         info.max_players = q.max_players as i32;

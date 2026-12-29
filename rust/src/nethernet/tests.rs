@@ -363,11 +363,18 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
         assert_eq!(body.string()?, "");
         body.end()?;
         timeout(Duration::from_secs(2), async {
-            while !hub.game.names().is_empty() {
+            while !hub.game.names().is_empty()
+                || hub.game.metrics.total().sent <= original.len() as u64
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await?;
+        let traffic = hub.game.metrics.total();
+        assert!(
+            traffic.sent > original.len() as u64 && traffic.received > 0,
+            "missing WebRTC counters: {traffic:?}"
+        );
     } else {
         assert_eq!(wire::split(&data)?[0].0, 5);
     }

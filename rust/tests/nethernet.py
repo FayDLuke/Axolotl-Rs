@@ -92,9 +92,11 @@ class NetherNet(unittest.TestCase):
             self.assertEqual(level[8:11], b"\x0a\x00\x00")
             self.assertIn(b"generatorName\x04\x00flat", level)
             self.assertTrue((world / "db" / "CURRENT").is_file())
-        result = subprocess.run([SERVER], cwd=self.tmp, input="save-off\nsave-all\nsave-on\nstop\n",
+        result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\nsave-all\nsave-on\nstop\n",
                                 timeout=8, text=True, capture_output=True, check=True)
         self.assertIn("Saved 0 changed chunks", result.stdout)
+        self.assertIn("NetherNet upload", result.stdout)
+        self.assertIn("Players 0/", result.stdout)
         self.assertEqual((world / "level.dat").read_bytes(), level)
         (world / "level.dat").write_bytes(b"modified outside server")
         refused = subprocess.run([SERVER], cwd=self.tmp, input="stop\n",
