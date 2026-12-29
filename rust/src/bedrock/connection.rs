@@ -31,12 +31,23 @@ impl JoinTrace {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Delivery {
+    Queue,
+    Receipt,
+    PreSpawn {
+        stage: &'static str,
+        trace: JoinTrace,
+        deadline: tokio::time::Instant,
+    },
+}
+
 pub trait Transport {
     fn pending_bytes(&self) -> Option<usize> {
         None
     }
     async fn recv(&mut self) -> Result<Vec<u8>>;
-    async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()>;
+    async fn transmit(&mut self, data: &[u8], delivery: Delivery) -> Result<()>;
 }
 struct Link<'a, T> {
     io: &'a mut T,
@@ -50,17 +61,17 @@ impl<T: Transport> Link<'_, T> {
             None => Ok(data),
         }
     }
-    async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()> {
+    async fn transmit(&mut self, data: &[u8], delivery: Delivery) -> Result<()> {
         match &mut self.cipher {
-            Some(c) => self.io.transmit(&c.encrypt(data)?, confirm).await,
-            None => self.io.transmit(data, confirm).await,
+            Some(c) => self.io.transmit(&c.encrypt(data)?, delivery).await,
+            None => self.io.transmit(data, delivery).await,
         }
     }
     async fn send(&mut self, data: &[u8]) -> Result<()> {
-        self.transmit(data, false).await
+        self.transmit(data, Delivery::Queue).await
     }
     async fn send_with_receipt(&mut self, data: &[u8]) -> Result<()> {
-        self.transmit(data, true).await
+        self.transmit(data, Delivery::Receipt).await
     }
 }
 
@@ -189,28 +200,32 @@ async fn play(
 ) -> anyhow::Result<()> {
     use crate::bedrock::world;
     use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
-    channel.send(world::BEFORE).await?;
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    let initial = |stage| Delivery::PreSpawn {
+        stage,
+        trace,
+        deadline,
+    };
+    channel.transmit(world::BEFORE, initial("shapes")).await?;
     channel
-        .send(&wire::encode(&[session.start_game()])?)
+        .transmit(
+            &wire::encode(&[session.start_game()])?,
+            initial("StartGame"),
+        )
         .await?;
-    trace.event(format_args!("StartGame queued"));
-    channel.send(world::AFTER).await?;
-    channel.send(&wire::encode(&session.initial())?).await?;
+    channel
+        .transmit(world::AFTER, initial("registries"))
+        .await?;
+    channel
+        .transmit(&wire::encode(&session.initial())?, initial("player"))
+        .await?;
     trace.event(format_args!(
-        "initial state queued, waiting for RequestChunkRadius"
+        "initial state sent, waiting for RequestChunkRadius"
     ));
-    // Keep receiving client packets while SCTP drains. A transport receipt
-    // does not mean that the client decoded StartGame.
-    let mut watch_initial = trace.0 != 0 && channel.io.pending_bytes().is_some();
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut deadline = Instant::now() + Duration::from_secs(30);
     let mut received = 0usize;
     loop {
-        if watch_initial && channel.io.pending_bytes() == Some(0) {
-            trace.event(format_args!("initial SCTP send queue drained"));
-            watch_initial = false;
-        }
         let was_playing = session.playing();
         let was_spawned = session.view.spawned();
         let old_radius = session.view.radius();
@@ -251,7 +266,6 @@ async fn play(
         }
         if !was_playing {
             if old_radius != session.view.radius() {
-                watch_initial = false;
                 trace.event(format_args!("chunk radius={}", session.view.radius()));
             }
             if !was_spawned && session.view.spawned() {

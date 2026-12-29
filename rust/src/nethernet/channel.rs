@@ -1,3 +1,4 @@
+use crate::bedrock::connection::{Delivery, Transport};
 use anyhow::{ensure, Result};
 use bytes::Bytes;
 use std::sync::Arc;
@@ -8,6 +9,9 @@ pub const RELIABLE: &str = "ReliableDataChannel";
 pub const UNRELIABLE: &str = "UnreliableDataChannel";
 const MAX_PAYLOAD: usize = 256 * 9999;
 const MAX_SEGMENTS: usize = 255;
+// Limit the startup burst without imposing per-window round trips on normal
+// gameplay or on the already receipt-gated resource pack transfer.
+const SPAWN_WINDOW: usize = 4;
 
 // webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
 // IPv6/UDP, DTLS, one SCTP DATA chunk (including padding) and our countdown.
@@ -92,15 +96,17 @@ impl Channel {
     }
     // With a single writer and no later writes, the upstream receipt watermark
     // (total queued minus buffered) is reached exactly when the stream drains.
-    pub async fn send_with_receipt(&mut self, packet: &[u8]) -> Result<()> {
-        ensure!(self.reliable, "receipt requires reliable channel");
-        self.send(packet).await?;
+    async fn drain(&self) {
         while self.inner.buffered_amount() != 0 {
             self.drained.notified().await;
         }
-        Ok(())
     }
-    pub async fn send(&self, packet: &[u8]) -> Result<()> {
+
+    async fn send(&self, packet: &[u8], delivery: Delivery) -> Result<()> {
+        ensure!(
+            self.reliable || matches!(delivery, Delivery::Queue),
+            "receipt requires reliable channel"
+        );
         let size = if self.reliable {
             segment_size(packet.len(), self.target, self.limit)?
         } else {
@@ -111,6 +117,11 @@ impl Channel {
             packet.len()
         };
         let total = packet.len().div_ceil(size);
+        if let Delivery::PreSpawn { stage, trace, .. } = delivery {
+            trace.event(format_args!(
+                "SCTP {stage} segments={total} window={SPAWN_WINDOW}"
+            ));
+        }
         ensure!(
             self.inner.buffered_amount() + packet.len() + total <= 4194304,
             "send queue full"
@@ -120,24 +131,51 @@ impl Channel {
             frame.push((total - i - 1) as u8);
             frame.extend(part);
             self.inner.write(&Bytes::from(frame)).await?;
+            let Delivery::PreSpawn {
+                stage,
+                trace,
+                deadline,
+            } = delivery
+            else {
+                continue;
+            };
+            let sent = i + 1;
+            if sent != total && !sent.is_multiple_of(SPAWN_WINDOW) {
+                continue;
+            }
+            // Preserve the original NetherNet countdown across windows.
+            // Only advance on SCTP receipts, never on a fixed sleep.
+            if tokio::time::timeout_at(deadline, self.drain())
+                .await
+                .is_err()
+            {
+                trace.event(format_args!(
+                    "SCTP {stage} timeout queued={sent}/{total} pending bytes={}",
+                    self.inner.buffered_amount()
+                ));
+                anyhow::bail!("pre-spawn SCTP receipt timed out");
+            }
+        }
+        match delivery {
+            Delivery::Queue => {}
+            Delivery::Receipt => self.drain().await,
+            Delivery::PreSpawn { stage, trace, .. } => {
+                trace.event(format_args!("SCTP {stage} acknowledged"))
+            }
         }
         Ok(())
     }
 }
 
-impl crate::bedrock::connection::Transport for Channel {
+impl Transport for Channel {
     fn pending_bytes(&self) -> Option<usize> {
         Some(self.inner.buffered_amount())
     }
     async fn recv(&mut self) -> Result<Vec<u8>> {
         Channel::recv(self).await
     }
-    async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()> {
-        if confirm {
-            self.send_with_receipt(data).await
-        } else {
-            self.send(data).await
-        }
+    async fn transmit(&mut self, data: &[u8], delivery: Delivery) -> Result<()> {
+        self.send(data, delivery).await
     }
 }
 

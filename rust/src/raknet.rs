@@ -2,7 +2,7 @@
 //! server metadata. Only session traffic goes to the RakNet protocol driver.
 use crate::{
     bedrock::{
-        connection::{serve, Transport},
+        connection::{serve, Delivery, Transport},
         Game, Session,
     },
     Cache,
@@ -49,11 +49,11 @@ impl Transport for Channel {
         let data = self.rx.recv().await.context("RakNet peer closed")?;
         Ok(data[1..].to_vec())
     }
-    async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()> {
+    async fn transmit(&mut self, data: &[u8], delivery: Delivery) -> Result<()> {
         let mut payload = Vec::with_capacity(1 + data.len());
         payload.push(0xfe);
         payload.extend(data);
-        let (receipt, wait) = if confirm {
+        let (receipt, wait) = if matches!(delivery, Delivery::Receipt) {
             let (tx, rx) = oneshot::channel();
             (Some(tx), Some(rx))
         } else {

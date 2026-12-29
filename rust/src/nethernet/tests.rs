@@ -85,7 +85,7 @@ async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
 struct TestPath {
     port: u16,
     limited: Arc<std::sync::atomic::AtomicBool>,
-    forwarded: Arc<std::sync::atomic::AtomicUsize>,
+    recovery: tokio::sync::oneshot::Receiver<(usize, usize)>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for TestPath {
@@ -95,7 +95,7 @@ impl Drop for TestPath {
 }
 impl TestPath {
     async fn new(server: SocketAddr, offer: &mut String) -> Result<Self> {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, Ordering};
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let port = socket.local_addr()?.port();
         let client_port = offer
@@ -110,9 +110,12 @@ impl TestPath {
             &format!("127.0.0.1 {port} typ"),
         );
         let limited = Arc::new(AtomicBool::new(false));
-        let forwarded = Arc::new(AtomicUsize::new(0));
-        let (active, count) = (limited.clone(), forwarded.clone());
+        let (report, recovery) = tokio::sync::oneshot::channel();
+        let active = limited.clone();
         let task = tokio::spawn(async move {
+            let mut report = Some(report);
+            let mut count = 0;
+            let mut lost = 0;
             let mut buf = vec![0; 65536];
             while let Ok((n, from)) = socket.recv_from(&mut buf).await {
                 let dest = if from == server {
@@ -121,7 +124,19 @@ impl TestPath {
                             eprintln!("dropped oversized datagram {n}");
                             continue;
                         }
-                        count.fetch_add(1, Ordering::Relaxed);
+                        // Lose the last DATA datagram of the second four-segment
+                        // window. The sender must recover without restarting the
+                        // NetherNet countdown or sending a second copy of the batch.
+                        if n > 800 {
+                            count += 1;
+                            if count == 8 {
+                                lost = n;
+                                continue;
+                            }
+                            if count == 9 {
+                                let _ = report.take().unwrap().send((lost, n));
+                            }
+                        }
                     }
                     client
                 } else if from == client {
@@ -135,7 +150,7 @@ impl TestPath {
         Ok(Self {
             port,
             limited,
-            forwarded,
+            recovery,
             task,
         })
     }
@@ -202,7 +217,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     if s.online {
         assert_eq!(post(address, &raw).await?, (500, "37".into()));
     }
-    let path = if online_login {
+    let mut path = if online_login {
         Some(TestPath::new(address, &mut raw).await?)
     } else {
         None
@@ -348,7 +363,17 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         }
         reliable.send(&frame(done)?).await?;
         let before = batch(&mut rx).await?;
+        assert_eq!(before, wire::decode(crate::bedrock::world::BEFORE)?);
         assert_eq!(wire::split(&before)?[0].0, 0x139);
+        if let Some(path) = path.as_mut() {
+            // Fragment nine is shorter than eight. A full-sized retransmit must
+            // precede it, even when the earlier fragments have been acknowledged.
+            let (lost, next) = (&mut path.recovery).await?;
+            assert_eq!(
+                lost, next,
+                "ninth fragment sent before the eighth recovered"
+            );
+        }
         let start = batch(&mut rx).await?;
         let (id, mut game) = wire::split(&start)?.pop().unwrap();
         assert_eq!(id, 0x0b);
@@ -419,9 +444,6 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
             }
         }
         assert!(spawned);
-        if let Some(path) = &path {
-            assert!(path.forwarded.load(std::sync::atomic::Ordering::Relaxed) > 10);
-        }
         assert!(hub.game.names().is_empty());
         let mut ack = Packet::new(0x71);
         ack.uint(actor);
@@ -533,7 +555,7 @@ async fn http_signed_webrtc_exchange() {
 #[ignore = "requires loopback TCP and UDP"]
 async fn http_full_login_with_test_issuer_and_persona() {
     timeout(
-        Duration::from_secs(18),
+        Duration::from_secs(30),
         exchange(false, crate::network::PROTOCOL, true),
     )
     .await
