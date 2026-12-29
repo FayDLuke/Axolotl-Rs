@@ -165,7 +165,11 @@ impl Store {
     }
     pub fn logout(&self, game: &Game, player: &Player) {
         let _guard = self.writes.lock().unwrap();
-        let slot = game.players.lock().unwrap().get(&player.uuid).cloned();
+        let slot = game.players.lock().unwrap().get_mut(&player.uuid).map(|s| {
+            let snapshot = s.clone();
+            s.active = false;
+            snapshot
+        });
         if let Some(slot) = slot.filter(|s| s.active) {
             if let Err(e) = slot.save(&game.settings) {
                 eprintln!("Failed to save {}: {e:#}", player.name);

@@ -623,6 +623,72 @@ async fn mode_changes_sync_and_restore() -> Result<()> {
     Ok(())
 }
 
+fn place_block(wrapper: &[u8], x: i32) -> Packet {
+    let mut place = Packet::new(0x1e);
+    place.raw(&[0, 0, 2, 0, 0, 1]); // header, use item, empty predicted list, click block
+    for c in [x, 3, 0] {
+        place.int(c)
+    }
+    place.raw(&[1, 0, 0]); // top face, slot zero, main hand
+    place.raw(wrapper);
+    for f in [1.5, 5.62, 1.0, 0.5, 1.0, 0.5] {
+        place.float(f)
+    }
+    place.uint(crate::bedrock::world::GRASS_BLOCK as u32);
+    place.raw(&[1, 0]);
+    place
+}
+
+#[tokio::test]
+async fn survival_placement_consumes_only_after_success() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+    player.tick();
+    assert!(game
+        .targeted(Some("Builder"), "give", "Builder dirt 2")
+        .contains("permission"));
+    assert!(game
+        .targeted(None, "give", "Builder dirt 2")
+        .contains("Gave 2"));
+    let updates = player.tick();
+    assert_eq!(updates[0].0[0], 0x31);
+    let equipment = &updates[2].0;
+    assert_eq!(equipment[0], 0x1f);
+    let wrapper = &equipment[2..equipment.len() - 3];
+    let place = wire::encode(&[place_block(wrapper, 3)])?;
+    let response = player.receive(&place).await?;
+    assert_eq!(&response[0].0[..5], &[0x32, 0, 0, 0, 0]);
+    assert_eq!(&response[0].0[7..9], &[1, 0]);
+    assert!(game
+        .targeted(None, "clear", "Builder dirt 0")
+        .contains("Found 1"));
+    assert_eq!(player.tick()[0].0[0], 0x15);
+    let rejected = player.receive(&place).await?;
+    assert_eq!(rejected[0].0[0], 0x15);
+    assert_eq!(&rejected[1].0[7..9], &[1, 0]);
+    assert!(game
+        .targeted(None, "clear", "Builder dirt 0")
+        .contains("Found 1"));
+    let second = wire::encode(&[place_block(wrapper, 4)])?;
+    let last = player.receive(&second).await?;
+    assert_eq!(&last[0].0[5..9], &[0; 4]);
+    assert!(game
+        .targeted(None, "clear", "Builder dirt 0")
+        .contains("Found 0"));
+    let forged = player
+        .receive(&wire::encode(&[place_block(wrapper, 5)])?)
+        .await?;
+    assert_eq!(forged[0].0[0], 0x15);
+    assert_eq!(&forged[1].0[5..9], &[0; 4]);
+    assert!(game
+        .targeted(None, "give", "Builder dirt 4")
+        .contains("Gave 4"));
+    assert!(game
+        .targeted(None, "clear", "Builder")
+        .contains("Cleared 4"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn two_player_visibility_and_disconnect() -> Result<()> {
     use crate::bedrock::Game;
@@ -672,18 +738,7 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     assert!(alice.tick().is_empty());
     // Place the selected block next to the players and check both clients.
     let wrapper = &change[0].0[2..change[0].0.len() - 3];
-    let mut place = Packet::new(0x1e);
-    place.raw(&[0, 0, 2, 0, 0, 1]); // header, use item, empty predicted list, click block
-    for c in [3, 3, 0] {
-        place.int(c)
-    }
-    place.raw(&[1, 0, 0]); // top face, slot zero, main hand
-    place.raw(wrapper);
-    for f in [1.5, 5.62, 1.0, 0.5, 1.0, 0.5] {
-        place.float(f)
-    }
-    place.uint(crate::bedrock::world::GRASS_BLOCK as u32);
-    place.raw(&[1, 0]);
+    let place = place_block(wrapper, 3);
     assert!(bob.receive(&wire::encode(&[place])?).await?.is_empty());
     let added = alice.tick();
     assert_eq!(added.len(), 1);

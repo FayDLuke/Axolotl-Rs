@@ -1,4 +1,6 @@
 //! Bedrock InventoryManager and transactional stack requests for block items.
+mod commands;
+pub(super) use commands::Change;
 mod storage;
 use super::wire::{Packet, Reader};
 use anyhow::{ensure, Context, Result};
@@ -90,7 +92,7 @@ impl Stack {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Hand {
-    slot: u8,
+    pub(super) slot: u8,
     pub stack: Stack,
 }
 impl Hand {
@@ -202,6 +204,15 @@ impl Default for Inventory {
 }
 type Changes = BTreeMap<u8, BTreeMap<u8, usize>>;
 impl Inventory {
+    // Call only after placement succeeds, while holding the same player lock
+    // used to validate the selected slot.
+    pub(super) fn consume_held(&mut self) {
+        let stack = &mut self.slots[self.selected as usize];
+        stack
+            .remove(1)
+            .expect("validated placement requires a held item");
+        stack.request = 0;
+    }
     pub fn hand(&self) -> Hand {
         Hand {
             slot: self.selected,

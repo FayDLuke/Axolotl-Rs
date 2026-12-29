@@ -96,7 +96,7 @@ fn transfer(args: &str) -> Option<Packet> {
 pub fn targeted(cmd: &str) -> bool {
     matches!(
         cmd,
-        "gamemode" | "tell" | "msg" | "w" | "title" | "kick" | "transferserver"
+        "give" | "clear" | "gamemode" | "tell" | "msg" | "w" | "title" | "kick" | "transferserver"
     )
 }
 
@@ -131,6 +131,29 @@ impl Game {
         let whisper = matches!(cmd, "tell" | "msg" | "w");
         if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
             return Err("You do not have permission to use this command");
+        }
+        if matches!(cmd, "give" | "clear") {
+            let (name, items) = match argument(args) {
+                Some(target) => target,
+                None if args.is_empty() && cmd == "clear" => {
+                    (sender.ok_or("Specify a player")?, "")
+                }
+                None => return Err("Specify a player"),
+            };
+            let change = super::inventory::Change::parse(cmd, items)?;
+            let mut players = self.players.lock().unwrap();
+            let slot = players
+                .values_mut()
+                .find(|s| s.active && s.player.name.eq_ignore_ascii_case(name))
+                .ok_or("Player not found")?;
+            let mut inventory = (*slot.inventory).clone();
+            let mutates = change.mutates();
+            let (action, count) = inventory.apply_command(change)?;
+            if mutates && count > 0 {
+                slot.inventory = std::sync::Arc::new(inventory);
+                slot.inventory_dirty = true;
+            }
+            return Ok(format!("{action} {count} items ({})", slot.player.name));
         }
         if cmd == "transferserver" {
             let sender = sender.ok_or("This command requires a player")?;

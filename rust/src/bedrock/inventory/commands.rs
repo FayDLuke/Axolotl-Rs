@@ -1,0 +1,167 @@
+//! Inventory operations used by GiveCommand and ClearCommand.
+use super::{Inventory, Item, Stack, CURSOR, MAIN};
+use crate::bedrock::wire::Packet;
+
+pub enum Change {
+    Give(Item, u16),
+    Clear(Option<Item>, i32),
+}
+impl Change {
+    pub fn mutates(&self) -> bool {
+        !matches!(self, Self::Clear(_, 0))
+    }
+    pub fn parse(cmd: &str, args: &str) -> Result<Self, &'static str> {
+        let mut parts = args.split_whitespace();
+        let item = parts
+            .next()
+            .map(|name| Item::by_name(name).ok_or("Unknown item"))
+            .transpose()?;
+        let value = parts.next();
+        if parts.next().is_some() {
+            return Err("Unexpected item arguments");
+        }
+        match cmd {
+            "give" => {
+                let item = item.ok_or("Usage: /give <player> <item> [amount]")?;
+                let count = value
+                    .unwrap_or("64")
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|v| (1..=32767).contains(v))
+                    .ok_or("Amount must be 1 to 32767")?;
+                Ok(Self::Give(item, count))
+            }
+            "clear" => {
+                let max = value
+                    .unwrap_or("-1")
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|v| *v >= -1)
+                    .ok_or("Invalid maximum")?;
+                Ok(Self::Clear(item, max))
+            }
+            _ => Err("Unknown inventory command"),
+        }
+    }
+}
+impl Inventory {
+    pub fn apply_command(&mut self, change: Change) -> Result<(&'static str, i32), &'static str> {
+        match change {
+            Change::Give(item, count) => {
+                let mut remaining = count;
+                // Prefer matching stacks even if there are earlier empty slots.
+                for empty in [false, true] {
+                    for slot in &mut self.slots[..MAIN] {
+                        if remaining == 0 {
+                            break;
+                        }
+                        if (slot.count == 0) != empty || (!empty && slot.item != item) {
+                            continue;
+                        }
+                        let added = remaining.min((64 - slot.count) as u16) as u8;
+                        if added == 0 {
+                            continue;
+                        }
+                        if empty {
+                            slot.id = self.next_id;
+                            self.next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
+                            slot.item = item;
+                        }
+                        slot.count += added;
+                        slot.request = 0;
+                        remaining -= u16::from(added);
+                    }
+                }
+                Ok(("Gave", i32::from(count - remaining)))
+            }
+            Change::Clear(filter, maximum) => {
+                let mut total = 0;
+                for slot in &mut self.slots {
+                    if slot.count == 0 || filter.is_some_and(|item| item != slot.item) {
+                        continue;
+                    }
+                    let remove = if maximum <= 0 {
+                        i32::from(slot.count)
+                    } else {
+                        (maximum - total).min(i32::from(slot.count))
+                    };
+                    total += remove;
+                    if maximum != 0 {
+                        slot.count -= remove as u8;
+                        slot.request = 0;
+                        if slot.count == 0 {
+                            *slot = Stack::default()
+                        }
+                        if maximum == total {
+                            break;
+                        }
+                    }
+                }
+                Ok((if maximum == 0 { "Found" } else { "Cleared" }, total))
+            }
+        }
+    }
+    pub fn slot_packet(&self, index: usize) -> Packet {
+        let mut p = Packet::new(0x32);
+        let (window, slot) = if index == CURSOR {
+            (124, 0)
+        } else {
+            (0, index as u32)
+        };
+        p.uint(window);
+        p.uint(slot);
+        p.raw(&[0, 0]);
+        self.slots[index].write(&mut p);
+        p
+    }
+    pub fn sync(&self, actor: u32, out: &mut Vec<Packet>) {
+        out.push(self.contents(0, MAIN));
+        out.push(self.slot_packet(CURSOR));
+        out.push(self.hand().equipment(actor));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn give_clear_cursor_and_limits() {
+        let mut inv = Inventory::default();
+        let give = |args| Change::parse("give", args).unwrap();
+        let clear = |args| Change::parse("clear", args).unwrap();
+        for bad in [
+            "dirt -1",
+            "dirt 0",
+            "dirt 32768",
+            "unknown",
+            "other:dirt 1",
+            "dirt 1 extra",
+        ] {
+            assert!(Change::parse("give", bad).is_err());
+        }
+        assert!(Change::parse("clear", "dirt -2").is_err());
+        assert_eq!(
+            inv.apply_command(give("minecraft:dirt 70")),
+            Ok(("Gave", 70))
+        );
+        assert_eq!((inv.slots[0].count, inv.slots[1].count), (64, 6));
+        let id = inv.slots[1].id;
+        assert_ne!(inv.slots[0].id, id);
+        assert_eq!(inv.apply_command(clear("dirt 64")), Ok(("Cleared", 64)));
+        assert_eq!(inv.apply_command(give("DIRT 8")), Ok(("Gave", 8)));
+        assert_eq!(inv.slots[1].count, 14);
+        assert_eq!(inv.slots[1].id, id);
+        inv.slots.swap(1, CURSOR);
+        assert_eq!(inv.apply_command(give("oak_planks")), Ok(("Gave", 64)));
+        assert_eq!(inv.apply_command(clear("dirt 0")), Ok(("Found", 14)));
+        assert_eq!(inv.apply_command(clear("dirt 4")), Ok(("Cleared", 4)));
+        assert_eq!(inv.slots[CURSOR].count, 10);
+        assert_eq!(&inv.slot_packet(CURSOR).0[..5], &[0x32, 124, 0, 0, 0]);
+        assert_eq!(inv.apply_command(clear("dirt")), Ok(("Cleared", 10)));
+        assert_eq!(inv.apply_command(give("dirt 32767")), Ok(("Gave", 35 * 64)));
+        assert_eq!(inv.apply_command(give("dirt 1")), Ok(("Gave", 0)));
+        assert_eq!(inv.apply_command(clear("")), Ok(("Cleared", 36 * 64)));
+        assert!(inv.slots.iter().all(|s| *s == Stack::default()));
+    }
+}

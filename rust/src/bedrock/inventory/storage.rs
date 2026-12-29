@@ -36,6 +36,16 @@ static STATES: LazyLock<Vec<(Item, Definition)>> = LazyLock::new(|| {
         .collect()
 });
 
+impl Item {
+    pub(super) fn by_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let name = name.strip_prefix("minecraft:").unwrap_or(&name);
+        STATES.iter().find_map(|(item, def)| {
+            (def.name.strip_prefix("minecraft:") == Some(name)).then_some(*item)
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub(crate) struct SavedStack {

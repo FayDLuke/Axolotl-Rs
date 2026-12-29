@@ -182,18 +182,31 @@ impl Session<'_> {
             return;
         }
         let terrain = &self.game.terrain;
-        let new = self.inventory.hand().placement(slot, item);
-        if self.creative() && terrain.get(pos) != AIR {
-            if let Some(block) = new {
-                let occupied = self.game.players.lock().unwrap().values().any(|s| {
-                    s.active && s.mode != GameMode::Spectator && s.pose.intersects(target)
-                });
-                if !occupied && terrain.change(target, AIR, block) {
-                    return;
-                }
+        let mut players = self.game.players.lock().unwrap();
+        let occupied = players
+            .values()
+            .any(|s| s.active && s.mode != GameMode::Spectator && s.pose.intersects(target));
+        let player = players
+            .get_mut(&self.player.as_ref().unwrap().uuid)
+            .unwrap();
+        let hand = player.inventory.hand();
+        let block = hand.placement(slot, item);
+        if matches!(player.mode, GameMode::Creative | GameMode::Survival)
+            && !occupied
+            && terrain.get(pos) != AIR
+            && block.is_some_and(|block| terrain.change(target, AIR, block))
+        {
+            if player.mode == GameMode::Survival {
+                let inventory = std::sync::Arc::make_mut(&mut player.inventory);
+                inventory.consume_held();
+                out.push(inventory.slot_packet(hand.slot as usize));
             }
+            return;
         }
         out.push(terrain.update(target));
+        if player.mode == GameMode::Survival {
+            out.push(player.inventory.slot_packet(hand.slot as usize));
+        }
     }
     fn destroy(&mut self, pos: Pos, out: &mut Vec<Packet>) {
         if !self.can_reach(pos) || self.edits >= 32 {
@@ -249,9 +262,9 @@ impl Session<'_> {
             self.place(placement, out)
         }
         if let Some(request) = input.request {
-            let creative = self.creative();
-            out.push(std::sync::Arc::make_mut(&mut self.inventory).embedded(request, creative));
-            self.sync_inventory();
+            out.push(
+                self.edit_inventory(|inv, mode| inv.embedded(request, mode == GameMode::Creative)),
+            );
         }
         for pos in input.breaks {
             self.destroy(pos, out)

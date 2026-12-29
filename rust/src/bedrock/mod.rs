@@ -43,6 +43,7 @@ struct Slot {
     pose: Pose,
     mode: GameMode,
     inventory: Arc<Inventory>,
+    inventory_dirty: bool,
     inbox: Arc<Mutex<Inbox>>,
     profile: Option<Arc<profiles::Profile>>,
     actor: u32,
@@ -163,6 +164,7 @@ impl Game {
                 pose: Pose::default(),
                 mode: self.settings.mode,
                 inventory: Arc::default(),
+                inventory_dirty: false,
                 inbox,
                 profile: None,
                 actor,
@@ -186,7 +188,6 @@ pub struct Session<'a> {
     binding: Option<[u8; 32]>,
     player: Option<Arc<Player>>,
     peers: Peers,
-    inventory: Arc<Inventory>,
     inbox: Arc<Mutex<Inbox>>,
     updates: broadcast::Receiver<Pos>,
     edits: usize,
@@ -229,7 +230,6 @@ impl<'a> Session<'a> {
             binding,
             player: None,
             peers: Default::default(),
-            inventory: Default::default(),
             inbox: Default::default(),
             updates: game.terrain.subscribe(),
             edits: 0,
@@ -257,15 +257,12 @@ impl<'a> Session<'a> {
     fn pose(&self) -> Pose {
         self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid].pose
     }
-    fn sync_inventory(&self) {
-        let id = self.player.as_ref().unwrap().uuid;
-        self.game
-            .players
-            .lock()
-            .unwrap()
-            .get_mut(&id)
-            .unwrap()
-            .inventory = self.inventory.clone();
+    fn edit_inventory<T>(&self, f: impl FnOnce(&mut Inventory, GameMode) -> T) -> T {
+        let mut players = self.game.players.lock().unwrap();
+        let slot = players
+            .get_mut(&self.player.as_ref().unwrap().uuid)
+            .unwrap();
+        f(Arc::make_mut(&mut slot.inventory), slot.mode)
     }
     pub fn start_game(&self) -> Packet {
         world::start_game(&self.game.settings, self.actor, self.pose(), self.mode())
@@ -277,7 +274,10 @@ impl<'a> Session<'a> {
     }
     pub fn initial(&self) -> Vec<Packet> {
         let mut packets = Vec::from(player::initial(self.actor, &self.mode(), self.operator()));
-        self.inventory.initial(self.actor, &mut packets);
+        let inventory = self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid]
+            .inventory
+            .clone();
+        inventory.initial(self.actor, &mut packets);
         packets
     }
     pub fn take_final(&self) -> Option<Packet> {
@@ -303,15 +303,21 @@ impl<'a> Session<'a> {
         output.extend(self.view.tick(terrain));
         if self.playing() {
             self.inbox.lock().unwrap().drain(&mut output);
-            let slots: Vec<_> = self
-                .game
-                .players
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|s| s.active)
-                .cloned()
-                .collect();
+            let slots: Vec<_> = {
+                let mut players = self.game.players.lock().unwrap();
+                let slots = players.values().filter(|s| s.active).cloned().collect();
+                players
+                    .get_mut(&self.player.as_ref().unwrap().uuid)
+                    .unwrap()
+                    .inventory_dirty = false;
+                slots
+            };
+            if let Some(slot) = slots
+                .iter()
+                .find(|s| s.actor == self.actor && s.inventory_dirty)
+            {
+                slot.inventory.sync(self.actor, &mut output);
+            }
             if let Some(slot) = slots
                 .iter()
                 .find(|s| s.actor == self.actor && s.mode != self.sent_mode)
@@ -360,7 +366,6 @@ impl<'a> Session<'a> {
                     if let Some(store) = &self.game.profiles {
                         let (profile, pose, inventory) =
                             store.load(&player, &self.game.settings.world)?;
-                        self.inventory = Arc::new(inventory);
                         let mut players = self.game.players.lock().unwrap();
                         let slot = players.get_mut(&player.uuid).unwrap();
                         if !self.game.settings.force_mode {
@@ -369,7 +374,7 @@ impl<'a> Session<'a> {
                         }
                         slot.profile = Some(Arc::new(profile));
                         slot.pose = pose;
-                        slot.inventory = self.inventory.clone();
+                        slot.inventory = Arc::new(inventory);
                     }
                     self.phase = Phase::Packs;
                     output.extend([status(0), self.game.packs.info()]);
@@ -425,16 +430,12 @@ impl<'a> Session<'a> {
                 }
                 0x1f | 0x93 if self.ready() => {
                     if id == 0x1f {
-                        Arc::make_mut(&mut self.inventory).select(
-                            self.actor,
-                            &mut r,
-                            &mut output,
-                        )?;
+                        self.edit_inventory(|inv, _| inv.select(self.actor, &mut r, &mut output))?;
                     } else {
-                        let creative = self.playing() && self.mode() == GameMode::Creative;
-                        output.push(Arc::make_mut(&mut self.inventory).requests(&mut r, creative)?);
+                        output.push(self.edit_inventory(|inv, mode| {
+                            inv.requests(&mut r, self.playing() && mode == GameMode::Creative)
+                        })?);
                     }
-                    self.sync_inventory();
                 }
                 9 | 0x4d if self.playing() => {
                     let name = &self.player.as_ref().unwrap().name;
