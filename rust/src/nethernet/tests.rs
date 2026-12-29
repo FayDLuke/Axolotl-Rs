@@ -1387,3 +1387,63 @@ async fn death_creative_clears_without_drops_and_rejoin_respawns() -> Result<()>
     fs::remove_dir_all(&dir.0)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn xp_command_persistence_death_orbs_and_pickup() -> Result<()> {
+    use crate::bedrock::Game;
+    fn level(packets: &[Packet]) -> Option<f32> {
+        let key = b"minecraft:player.level";
+        let p = &packets.iter().find(|p| p.0[0] == 0x1d)?.0;
+        let i = p.windows(key.len()).position(|w| w == key)?;
+        Some(f32::from_le_bytes(p[i - 17..i - 13].try_into().ok()?))
+    }
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let profiles = TempKey::new();
+    let mut game = Game::new(&settings)?;
+    game.open_profiles(&profiles.0, Default::default())?;
+    {
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        assert!(game
+            .targeted(Some("Alice"), "xp", "1L")
+            .contains("permission"));
+        assert!(game.targeted(None, "xp", "-1 Alice").contains("Cannot"));
+        assert!(game.targeted(None, "xp", "7 Ali").contains("+7 XP points"));
+        assert_eq!(level(&alice.tick()), Some(1.));
+        assert!(game
+            .targeted(None, "xp", "2L Alice")
+            .contains("+2 XP levels"));
+        assert_eq!(level(&alice.tick()), Some(3.));
+        game.targeted(None, "xp", "-2L Alice");
+    }
+    {
+        let mut alice = spawn_player(&game, "Alice", "a1", 2).await?;
+        assert_eq!(level(&alice.initial()), Some(1.));
+        let mut bob = spawn_player(&game, "Bob", "b2", 3).await?;
+        game.targeted(None, "kill", "Alice");
+        assert_eq!(level(&alice.tick()), Some(0.));
+        let packets = bob.tick();
+        let orb = packets.iter().find(|p| p.0[0] == 0x0d).unwrap();
+        let mut r = wire::Reader(&orb.0[1..]);
+        let actor = r.int()?;
+        assert_eq!(r.uint()?, actor as u32);
+        assert_eq!(r.string()?, "minecraft:xp_orb");
+        r.take(40)?;
+        assert_eq!(r.take(5)?, [0, 1, 15, 2, 2]);
+        assert_eq!(r.int()?, 7);
+        assert_eq!(r.take(4)?, [0; 4]);
+        r.end()?;
+        for _ in 0..20 {
+            game.tick_entities();
+        }
+        assert_eq!(level(&bob.tick()), None);
+        for _ in 0..150 {
+            game.tick_entities();
+        }
+        let picked = bob.tick();
+        assert_eq!(level(&picked), Some(1.));
+        assert!(picked.iter().any(|p| p.0 == [0x0e, 2 * actor as u8]));
+        assert_eq!(level(&alice.tick()), None);
+    }
+    fs::remove_dir_all(&profiles.0)?;
+    Ok(())
+}

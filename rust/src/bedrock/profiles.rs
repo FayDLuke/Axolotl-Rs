@@ -53,6 +53,12 @@ struct Data {
     motion: [f64; 3],
     rotation: [f32; 2],
     health: f32,
+    #[serde(default)]
+    xp_level: i32,
+    #[serde(default, rename = "XpP")]
+    xp_progress: f32,
+    #[serde(default)]
+    xp_total: i32,
     selected_inventory_slot: i32,
     inventory: Vec<SavedStack>,
 }
@@ -128,6 +134,7 @@ pub(super) struct Profile {
     pub mode: Option<GameMode>,
     pub spawn: Option<super::Pos>,
     pub dead: bool,
+    pub xp: super::Experience,
     revision: Mutex<Option<[u8; 32]>>,
 }
 impl Store {
@@ -152,6 +159,7 @@ impl Store {
             mode: None,
             spawn: None,
             dead: false,
+            xp: Default::default(),
             revision: Mutex::new(None),
         };
         let Some(raw) = read(&profile.path)? else {
@@ -162,6 +170,12 @@ impl Store {
         profile.spawn = data.spawn(world)?;
         ensure!(data.health.is_finite(), "invalid health");
         profile.dead = data.health <= 0.0;
+        profile.xp = super::Experience {
+            level: data.xp_level,
+            progress: data.xp_progress,
+            lifetime: data.xp_total,
+        };
+        ensure!(profile.xp.valid(), "invalid experience");
         let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
         profile.first = data.first;
         profile.mode = GameMode::from_id(data.mode);
@@ -226,6 +240,9 @@ impl Slot {
             pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),
             motion: [0.0; 3],
             rotation: [yaw, pitch],
+            xp_level: self.xp.level,
+            xp_progress: self.xp.progress,
+            xp_total: self.xp.lifetime,
             health: if self.dead { 0.0 } else { 20.0 },
             selected_inventory_slot,
             inventory,
@@ -274,6 +291,9 @@ mod tests {
             last: 456,
             mode: 0,
             health: 20.0,
+            xp_level: 0,
+            xp_progress: 0.0,
+            xp_total: 0,
             level: "flat".into(),
             spawn_level: None,
             spawn_x: None,

@@ -111,7 +111,7 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 
 **Kematian dan respawn.** Pemain dapat memakai `/kill` atau `/suicide` untuk diri sendiri. Operator dan console dapat memakai `/kill <pemain>`. Server mengosongkan inventory dan kursor lalu menjatuhkan isinya dalam mode survival dan adventure. Saat batas item di tanah penuh, perintah ditolak tanpa menghapus inventory. Pemain yang mati tidak dapat mengambil item. Respawn mengisi kesehatan dan memindahkan pemain ke titik pribadi atau spawn world yang aman. Pemain yang keluar saat mati kembali ke titik spawn saat masuk lagi.
 
-Dalam mode hardcore, permintaan respawn memutus sesi dan menambahkan nama ke daftar ban permanen. Implementasi awal ini belum mencakup seluruh penyebab damage, aturan keep-inventory dari plugin, drop XP atau respawn anchor.
+Dalam mode hardcore, permintaan respawn memutus sesi dan menambahkan nama ke daftar ban permanen. Implementasi awal ini belum mencakup seluruh penyebab damage, aturan keep-inventory dari plugin atau respawn anchor.
 
 **Waktu dan tingkat kesulitan.** Operator dan console bisa memakai `/time query`, `/time set <tick>`, `/time add <tick>`, `/time stop`, dan `/time start`. Pilihan waktu bernama meliputi `day`, `noon`, `sunset`, `night`, `midnight` dan `sunrise`. Server mengirim waktu saat masuk, setelah perubahan dan setiap 200 tick. Jam kembali berjalan setelah restart.
 
@@ -120,6 +120,8 @@ World baru memakai `difficulty` dari `server.properties` (default 2). Gunakan `/
 **Penyimpanan world.** Saat startup, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
 
 Gunakan `save-all` untuk menyimpan profil pemain aktif dan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal.
+
+**Pengalaman.** Operator dan console dapat menambah poin dengan `xp 7 Alice` atau mengubah level dengan `xp 2L Alice` dan `xp -1L Alice`. Pemain operator bisa menghilangkan target atau memakai `@s`. Level, progres dan total XP disimpan di profil. Saat mati, level dan progres direset. Pemain survival dan adventure menjatuhkan orb senilai 7 poin per level, maksimal 100 poin. Orb mengikuti pemain hidup di dekatnya, menghilang setelah 6.000 tick dan memiliki jeda pungut dua tick per pemain. Belum ada perbaikan alat Mending, suara XP dan penyimpanan orb di world.
 
 **Profil pemain.** Saat keluar, autosave, dan `save-all`, server menyimpan file `players/<nama huruf kecil>.dat` dalam NBT big-endian dengan kompresi gzip. Saat masuk lagi, server memulihkan inventory utama, slot hotbar, posisi dan arah pandang. Jika nama world berubah, pemain kembali ke spawn. Mode permainan mengikuti profil kecuali `force-gamemode=true` di `server.properties`. Pemain baru memakai `gamemode` dari konfigurasi. File pemain PHP dan file rusak ditolak saat login untuk menghindari penimpaan. Dukungan impor profil PHP belum tersedia.
 

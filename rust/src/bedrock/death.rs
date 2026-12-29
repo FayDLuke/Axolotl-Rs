@@ -56,6 +56,8 @@ impl Game {
             return Err("Player already dead");
         }
         self.drop_inventory(slot)?;
+        slot.xp.level = 0;
+        slot.xp.progress = 0.0;
         slot.dead = true;
         slot.mining = None;
         slot.inventory_dirty = true;
@@ -74,7 +76,7 @@ impl Session<'_> {
         self.death_screen = slot.dead;
         output.push(animation(self.actor, slot.dead));
         if slot.dead {
-            output.push(player::attributes(self.actor, 0.0));
+            output.push(player::attributes(self.actor, 0.0, slot.xp));
             output.push(respawn(self.actor, self.game.spawn_for(slot), 0));
             let mut info = Packet::new(0xbd);
             info.string("death.attack.generic");
@@ -82,7 +84,12 @@ impl Session<'_> {
             info.string(&slot.player.name);
             output.push(info);
         } else {
-            output.extend(player::initial(self.actor, &slot.mode, self.operator()));
+            output.extend(player::initial(
+                self.actor,
+                &slot.mode,
+                self.operator(),
+                slot.xp,
+            ));
         }
     }
 

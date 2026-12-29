@@ -17,8 +17,12 @@ pub(super) struct Drops(Mutex<BTreeMap<u32, Entity>>);
 #[derive(Default)]
 pub(super) struct Visible(HashMap<u32, ([f32; 3], u8)>);
 
+enum Payload {
+    Item(Stack),
+    Orb { value: i32, target: Option<u32> },
+}
 struct Entity {
-    stack: Stack,
+    payload: Payload,
     position: [f32; 3],
     velocity: [f32; 3],
     grounded: bool,
@@ -29,7 +33,7 @@ struct Entity {
 impl Entity {
     fn new(stack: Stack, position: [f32; 3], velocity: [f32; 3], delay: u16) -> Self {
         Self {
-            stack,
+            payload: Payload::Item(stack),
             position,
             velocity,
             grounded: false,
@@ -38,6 +42,77 @@ impl Entity {
             taken: None,
         }
     }
+    fn orb(value: i32, position: [f32; 3]) -> Self {
+        let bits = getrandom::u64().unwrap_or(0x800080008000);
+        let scale = |n: u16| f32::from(n) / 65535.0 * 0.4;
+        let velocity = [
+            scale(bits as u16) - 0.2,
+            scale((bits >> 16) as u16),
+            scale((bits >> 32) as u16) - 0.2,
+        ];
+        Self {
+            payload: Payload::Orb {
+                value,
+                target: None,
+            },
+            position,
+            velocity,
+            grounded: false,
+            delay: 21,
+            lifetime: 6000,
+            taken: None,
+        }
+    }
+
+    fn orb_tick(&mut self, players: &mut HashMap<uuid::Uuid, super::Slot>) -> bool {
+        let Payload::Orb { value, target } = &mut self.payload else {
+            unreachable!()
+        };
+        let [a, b, c] = self.position;
+        let nearest = players
+            .values_mut()
+            .filter(|s| s.active && !s.dead && s.mode != GameMode::Spectator)
+            .filter_map(|s| {
+                let [x, y, z] = s.pose.position;
+                let d = (x - a).powi(2) + (y - EYE_HEIGHT - b).powi(2) + (z - c).powi(2);
+                (d <= 64. && (Some(s.actor) == *target || self.delay == 0)).then_some((s, d))
+            })
+            .min_by_key(|(s, d)| (Some(s.actor) != *target, d.to_bits(), s.actor));
+        if self.delay == 0 {
+            self.delay = 21;
+        }
+        let Some((s, _)) = nearest else {
+            *target = None;
+            return true;
+        };
+        *target = Some(s.actor);
+        let [x, y, z] = s.pose.position;
+        let delta = [x - a, y - EYE_HEIGHT * 0.5 - b, z - c];
+        let distance = delta.iter().map(|f| f * f).sum::<f32>().sqrt();
+        if distance > 0.0 && distance < 8.0 {
+            for (v, d) in self.velocity.iter_mut().zip(delta) {
+                *v += d / distance * 0.2 * (1. - distance / 8.).powi(2);
+            }
+        }
+        if s.xp_cooldown == 0
+            && (x - a).abs() < 0.425
+            && (z - c).abs() < 0.425
+            && (-0.25..1.8).contains(&(b - (y - EYE_HEIGHT)))
+        {
+            s.xp.add(*value);
+            s.xp_cooldown = 2;
+            return false;
+        }
+        true
+    }
+
+    fn count(&self) -> u8 {
+        match &self.payload {
+            Payload::Item(stack) => stack.count,
+            Payload::Orb { .. } => 1,
+        }
+    }
+
     fn thrown(stack: Stack, pose: Pose) -> Self {
         let mut position = pose.position;
         position[1] += 1.3 - EYE_HEIGHT;
@@ -90,10 +165,27 @@ impl Entity {
             && (-0.75..=2.3).contains(&(b - (y - EYE_HEIGHT)))
     }
     fn spawn(&self, actor: u32) -> Packet {
+        if let Payload::Orb { value, .. } = &self.payload {
+            let mut p = Packet::new(0x0d);
+            p.int(actor as i32);
+            p.uint(actor);
+            p.string("minecraft:xp_orb");
+            for f in self.position.into_iter().chain(self.velocity) {
+                p.float(f);
+            }
+            p.raw(&[0; 17]); // four rotations and an empty attribute list
+            p.raw(&[1, 15, 2, 2]); // EXPERIENCE_VALUE, IntMetadataProperty
+            p.int(*value);
+            p.raw(&[0; 4]); // property lists, links, no passenger
+            return p;
+        }
+        let Payload::Item(stack) = &self.payload else {
+            unreachable!()
+        };
         let mut p = Packet::new(0x0f);
         p.int(actor as i32);
         p.uint(actor);
-        self.stack.write(&mut p);
+        stack.write(&mut p);
         for f in self.position.into_iter().chain(self.velocity) {
             p.float(f)
         }
@@ -120,11 +212,16 @@ impl Game {
         let items = inventory.take_on_death();
         if matches!(slot.mode, GameMode::Survival | GameMode::Adventure) {
             let mut drops = self.drops.0.lock().unwrap();
-            if drops.len() + items.len() > MAX_DROPS {
+            let orbs = slot.xp.death_orbs();
+            if drops.len() + items.len() + orbs.len() > MAX_DROPS {
                 return Err("Item entity limit reached");
             }
             let mut pos = slot.pose.position;
             pos[1] -= EYE_HEIGHT;
+            for value in orbs {
+                let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
+                drops.insert(id, Entity::orb(value, pos));
+            }
             for stack in items {
                 let actor = self.next_actor.fetch_add(1, Ordering::Relaxed);
                 let offset = getrandom::u32().unwrap_or(0x80008000);
@@ -178,6 +275,7 @@ impl Game {
         // be claimed twice, even by players ticking on different WebRTC workers.
         let mut players = self.players.lock().unwrap();
         for slot in players.values_mut() {
+            slot.xp_cooldown = slot.xp_cooldown.saturating_sub(1);
             slot.advance_mining(&self.terrain);
         }
         let mut drops = self.drops.0.lock().unwrap();
@@ -191,6 +289,9 @@ impl Game {
             }
             e.step(&self.terrain);
             e.delay = e.delay.saturating_sub(1);
+            if matches!(e.payload, Payload::Orb { .. }) {
+                return e.orb_tick(&mut players);
+            }
             if e.delay != 0 {
                 return true;
             }
@@ -201,9 +302,12 @@ impl Game {
                 if !e.nearby(s.pose) {
                     continue;
                 }
+                let Payload::Item(stack) = &mut e.payload else {
+                    unreachable!()
+                };
                 let mut inventory = (*s.inventory).clone();
                 let Ok((_, given)) =
-                    inventory.apply_command(Change::Give(e.stack.item, u16::from(e.stack.count)))
+                    inventory.apply_command(Change::Give(stack.item, u16::from(stack.count)))
                 else {
                     continue;
                 };
@@ -212,8 +316,8 @@ impl Game {
                 }
                 s.inventory = Arc::new(inventory);
                 s.inventory_dirty = true;
-                e.stack.count -= given as u8;
-                if e.stack.count == 0 {
+                stack.count -= given as u8;
+                if stack.count == 0 {
                     e.taken = Some(s.actor);
                     e.lifetime = 5;
                     break;
@@ -272,10 +376,10 @@ impl Visible {
             if e.taken.is_some() || !view.contains(e.position.map(|x| x.floor() as i32)) {
                 continue;
             }
-            let state = (e.position, e.stack.count);
+            let state = (e.position, e.count());
             match self.0.insert(id, state) {
                 None => output.push(e.spawn(id)),
-                Some((_, count)) if count != e.stack.count => {
+                Some((_, count)) if count != e.count() => {
                     output.push(remove(id));
                     output.push(e.spawn(id));
                 }

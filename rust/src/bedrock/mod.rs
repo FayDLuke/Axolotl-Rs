@@ -6,11 +6,13 @@ mod commands;
 pub mod connection;
 mod encryption;
 mod environment;
+mod experience;
 pub use commands::targeted;
 use commands::Inbox;
 #[cfg(test)]
 pub(crate) use encryption::Encryption as TestCipher;
 use environment::Environment;
+use experience::Experience;
 mod death;
 mod drops;
 mod interaction;
@@ -95,6 +97,8 @@ struct Slot {
     teleport_id: u64,
     mining: Option<mining::Mining>,
     mode: GameMode,
+    xp: Experience,
+    xp_cooldown: u8,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
     inbox: Arc<Mutex<Inbox>>,
@@ -211,6 +215,8 @@ impl Game {
                 teleport_id: 0,
                 mining: None,
                 mode: acl.mode,
+                xp: Experience::default(),
+                xp_cooldown: 0,
                 inventory: Arc::default(),
                 inventory_dirty: false,
                 inbox,
@@ -250,6 +256,7 @@ pub struct Session<'a> {
     login_packet: Option<u32>,
     environment: Environment,
     sent_mode: GameMode,
+    sent_xp: Experience,
     sent_operator: bool,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
@@ -303,6 +310,7 @@ impl<'a> Session<'a> {
             login_packet: None,
             environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
+            sent_xp: Experience::default(),
             sent_operator: false,
             sent_spawn: None,
             sent_teleport: 0,
@@ -336,6 +344,7 @@ impl<'a> Session<'a> {
                 slot.mode = profile.mode.unwrap_or(slot.mode);
                 self.sent_mode = slot.mode;
             }
+            slot.xp = profile.xp;
             slot.spawn = profile.spawn;
             // Player::doFirstSpawn forces respawn after logout on the death screen.
             let pose = if profile.dead {
@@ -392,17 +401,21 @@ impl<'a> Session<'a> {
     }
     pub fn initial(&mut self) -> Vec<Packet> {
         self.sent_operator = self.operator();
-        self.sent_mode = self.mode();
+        let player = self.player.as_ref().unwrap();
+        let inventory = {
+            let players = self.game.players.lock().unwrap();
+            let slot = &players[&player.uuid];
+            self.sent_mode = slot.mode;
+            self.sent_xp = slot.xp;
+            slot.inventory.clone()
+        };
         let mut packets = Vec::from(player::initial(
             self.actor,
             &self.sent_mode,
             self.sent_operator,
+            self.sent_xp,
         ));
         packets.push(player::metadata(self.actor, true));
-        let player = self.player.as_ref().unwrap();
-        let inventory = self.game.players.lock().unwrap()[&player.uuid]
-            .inventory
-            .clone();
         inventory.initial(self.actor, &mut packets);
         self.peers.list_self(self.actor, player, &mut packets);
         packets
@@ -441,6 +454,14 @@ impl<'a> Session<'a> {
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
+                if slot.dead == self.death_screen && slot.xp != self.sent_xp {
+                    output.push(player::attributes(
+                        self.actor,
+                        if slot.dead { 0.0 } else { 20.0 },
+                        slot.xp,
+                    ));
+                }
+                self.sent_xp = slot.xp;
                 self.sync_death(slot, &mut output);
                 if self.sent_spawn != slot.spawn {
                     self.sent_spawn = slot.spawn;

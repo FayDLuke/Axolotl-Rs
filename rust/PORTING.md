@@ -15,7 +15,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | crafting | 25 | Belum tersedia | resep, pencocokan bahan, furnace, brewing, crafting grid |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
 | data | 99 | `bedrock/inventory/storage.rs`, `bedrock/terrain/storage.rs` dan generator registry | konversi data lama, entity, biome, item dan tag lengkap |
-| entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain dan item | collision lengkap, damage, efek, projectile, entity lain dan penyimpanan entity |
+| entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP | collision lengkap, damage, efek, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
 | inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor dan inventory utama | window, armor, offhand, crafting, container |
@@ -23,7 +23,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |
-| player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` dan `bedrock/death.rs` menangani login, mode, profil, gerakan, interaksi dasar, kematian dan respawn | sumber damage, hunger, XP, validasi gerak penuh |
+| player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` dan `bedrock/death.rs` menangani login, mode, profil, gerakan, interaksi dasar, kematian, XP dan respawn | sumber damage, hunger, Mending, validasi gerak penuh |
 | plugin | 22 | `plugins.rs`, SDK C ABI dan bridge PHAR untuk plugin terpilih | dependensi, API Rust tambahan dan adapter PHAR yang dipilih sesuai kebutuhan |
 | promise | 3 | Tokio dan future Rust untuk operasi async | integrasi dengan lifecycle plugin |
 | resourcepacks | 9 | `bedrock/packs.rs` membaca arsip lokal dan menyajikan chunk dengan receipt | provider lain dan perubahan stack oleh plugin |
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Op, Pardon, PardonIp, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist |
-| Belum | DumpMemory, Effect, Enchant, GarbageCollector, Help, Particle, Plugins, Seed, Timings, Xp |
+| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Op, Pardon, PardonIp, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist, Xp |
+| Belum | DumpMemory, Effect, Enchant, GarbageCollector, Help, Particle, Plugins, Seed, Timings |
 
 ## NetherNet
 

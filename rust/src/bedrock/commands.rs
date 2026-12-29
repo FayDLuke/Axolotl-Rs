@@ -97,7 +97,7 @@ pub fn targeted(cmd: &str) -> bool {
     super::access::handles(cmd)
         || matches!(
             cmd,
-            "kill"
+            "xp" | "kill"
                 | "suicide"
                 | "tp"
                 | "teleport"
@@ -154,6 +154,9 @@ impl Game {
         let whisper = matches!(cmd, "tell" | "msg" | "w");
         if !whisper && sender.is_some_and(|s| !self.is_op(s)) {
             return Err("You do not have permission to use this command");
+        }
+        if cmd == "xp" {
+            return self.xp(sender, args);
         }
         if super::access::handles(cmd) {
             return self.access_command(sender, cmd, args);

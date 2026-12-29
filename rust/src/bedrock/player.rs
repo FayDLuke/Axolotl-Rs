@@ -1,5 +1,5 @@
 //! Initial state sent by PreSpawnPacketHandler and NetworkSession.
-use super::wire::Packet;
+use super::{wire::Packet, Experience};
 use crate::config::GameMode;
 
 // NetworkSession disables client prediction until the terrain is ready and
@@ -23,7 +23,7 @@ pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
     p
 }
 
-pub(super) fn attributes(actor: u32, health: f32) -> Packet {
+pub(super) fn attributes(actor: u32, health: f32, xp: Experience) -> Packet {
     let mut p = Packet::new(0x1d);
     p.uint(actor);
     let entries = [
@@ -41,7 +41,12 @@ pub(super) fn attributes(actor: u32, health: f32) -> Packet {
     ];
     p.uint(entries.len() as u32);
     for (name, max, default) in entries {
-        let current = if name == "health" { health } else { default };
+        let current = match name {
+            "health" => health,
+            "player.level" => xp.level as f32,
+            "player.experience" => xp.progress,
+            _ => default,
+        };
         for value in [0.0, max, current, 0.0, max, default] {
             p.float(value)
         }
@@ -94,9 +99,9 @@ pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: b
         p.raw(&[0; 12]);
     }
 }
-pub fn initial(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
+pub(super) fn initial(actor: u32, mode: &GameMode, op: bool, xp: Experience) -> [Packet; 3] {
     [
-        attributes(actor, 20.0),
+        attributes(actor, 20.0, xp),
         abilities(actor, mode, op),
         adventure_settings(),
     ]
