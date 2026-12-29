@@ -213,27 +213,7 @@ impl Profile {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(&fastnbt::to_bytes(data)?)?;
         let bytes = encoder.finish()?;
-        let temp = self.path.with_extension(format!(
-            "dat.{}.tmp",
-            getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))?
-        ));
-        let mut file = File::create_new(&temp)?;
-        let result = (|| -> Result<()> {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            if revision.is_some() {
-                fs::rename(&temp, &self.path)?;
-            } else {
-                fs::hard_link(&temp, &self.path)?;
-                fs::remove_file(&temp)?;
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result?;
+        super::atomic_write(&self.path, &bytes, revision.is_some())?;
         *revision = Some(Sha256::digest(bytes).into());
         Ok(())
     }

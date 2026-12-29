@@ -15,12 +15,12 @@ use std::{
     io::{Read, Write},
     path::{Component, Path},
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const VERSION: u8 = 42;
 const RAW_DEFLATE: u8 = 4;
-const MARKER: &str = ".axolotl-rs-flat-v1";
+mod level;
+use level::Level;
 struct RawDeflate;
 impl Compressor for RawDeflate {
     fn encode(&self, block: Vec<u8>) -> rusty_leveldb::Result<Vec<u8>> {
@@ -40,83 +40,6 @@ impl Compressor for RawDeflate {
     }
 }
 
-fn level_dat(name: &str) -> Result<Vec<u8>> {
-    fn string(value: &str) -> Vec<u8> {
-        let mut data = (value.len() as u16).to_le_bytes().to_vec();
-        data.extend(value.bytes());
-        data
-    }
-    ensure!(name.len() <= u16::MAX as usize, "world name too long");
-    let mut nbt = vec![10, 0, 0];
-    let mut tag = |kind: u8, key: &str, value: &[u8]| {
-        nbt.push(kind);
-        nbt.extend(string(key));
-        nbt.extend_from_slice(value);
-    };
-    for (k, v) in [
-        ("DayCycleStopTime", -1i32),
-        ("Difficulty", 2),
-        ("GameType", 0),
-        ("Generator", 2),
-        ("NetworkVersion", 2168),
-        ("SpawnX", 0),
-        ("SpawnY", 4),
-        ("SpawnZ", 0),
-        ("StorageVersion", 10),
-        ("lightningTime", 0),
-        ("rainTime", 0),
-    ] {
-        tag(3, k, &v.to_le_bytes());
-    }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    for (k, v) in [
-        ("LastPlayed", now),
-        ("RandomSeed", u64::MAX),
-        ("Time", 0),
-        ("PMMPDataVersion", 1),
-    ] {
-        tag(4, k, &v.to_le_bytes());
-    }
-    for k in [
-        "ForceGameType",
-        "eduLevel",
-        "immutableWorld",
-        "texturePacksRequired",
-    ] {
-        tag(1, k, &[0])
-    }
-    for k in [
-        "falldamage",
-        "firedamage",
-        "hasBeenLoadedInCreative",
-        "pvp",
-        "spawnMobs",
-        "commandsEnabled",
-    ] {
-        tag(1, k, &[1])
-    }
-    for k in ["rainLevel", "lightningLevel"] {
-        tag(5, k, &[0; 4])
-    }
-    for (k, v) in [
-        ("LevelName", name),
-        ("generatorName", "flat"),
-        ("generatorOptions", "2;bedrock,2xdirt,grass;1;"),
-    ] {
-        tag(8, k, &string(v));
-    }
-    let mut versions = vec![3, 5, 0, 0, 0];
-    for n in [1i32, 26, 44, 3, 0] {
-        versions.extend(n.to_le_bytes())
-    }
-    tag(9, "lastOpenedWithVersion", &versions);
-    nbt.push(0);
-    let mut data = 10i32.to_le_bytes().to_vec();
-    data.extend((nbt.len() as u32).to_le_bytes());
-    data.extend(nbt);
-    Ok(data)
-}
-
 type States = HashMap<i32, Vec<u8>>;
 fn states() -> Result<States> {
     let mut raw = Vec::new();
@@ -132,6 +55,7 @@ fn states() -> Result<States> {
 }
 pub(super) struct Storage {
     db: DB,
+    level: Level,
     states: States,
 }
 fn key((x, z): Coords, suffix: &[u8]) -> Vec<u8> {
@@ -151,7 +75,7 @@ fn biome_data() -> Vec<u8> {
 }
 
 impl Storage {
-    fn open(root: &Path, name: &str) -> Result<Self> {
+    fn open(root: &Path, name: &str, env: &mut super::Environment) -> Result<Self> {
         ensure!(
             matches!(
                 Path::new(name).components().collect::<Vec<_>>().as_slice(),
@@ -161,8 +85,7 @@ impl Storage {
         );
         fs::create_dir_all(root)?;
         let directory = root.join(name);
-        let level = directory.join("level.dat");
-        let marker = directory.join(MARKER);
+        let marker = directory.join(level::MARKER);
         let db = directory.join("db");
         let new = match fs::create_dir(&directory) {
             Ok(()) => true,
@@ -178,12 +101,8 @@ impl Storage {
                 "refusing to modify existing or incomplete world {}",
                 directory.display()
             );
-            let hash = openssl::sha::sha256(&fs::read(&level)?);
-            ensure!(
-                fs::read(&marker)? == hash,
-                "external change to level.dat, refusing write"
-            );
         }
+        let level = Level::prepare(&directory, name, new, env)?;
         let mut compressors = CompressorList::default();
         compressors.set_with_id(RAW_DEFLATE, RawDeflate);
         let options = Options {
@@ -199,12 +118,13 @@ impl Storage {
         };
         let storage = Self {
             db: DB::open(db, options)?,
+            level,
             states: states()?,
         };
         if new {
-            let bytes = level_dat(name)?;
-            fs::write(&level, &bytes)?;
-            fs::write(&marker, openssl::sha::sha256(&bytes))?;
+            storage.level.create()?;
+        } else {
+            storage.level.verify()?;
         }
         Ok(storage)
     }
@@ -319,7 +239,7 @@ fn decode(data: &[u8], sy: i32, states: &States) -> Result<std::collections::BTr
 }
 impl Terrain {
     pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
-        let mut storage = Storage::open(root, name)?;
+        let mut storage = Storage::open(root, name, self.environment.get_mut().unwrap())?;
         *self.chunks.get_mut().unwrap() = storage.restore()?;
         *self.storage.get_mut().unwrap() = Some(storage);
         Ok(())
@@ -344,7 +264,8 @@ impl Terrain {
             if !dirty.is_empty() {
                 storage.db.flush()?
             }
-            Ok(())
+            let env = *self.environment.lock().unwrap();
+            storage.level.save(env)
         })();
         if let Err(e) = result {
             self.dirty.lock().unwrap().extend(dirty);
@@ -417,11 +338,11 @@ mod tests {
         let dir = root.0.join("world");
         fs::create_dir(&dir)?;
         fs::write(dir.join("level.dat"), b"existing level")?;
-        assert!(Storage::open(&root.0, "world").is_err());
+        assert!(Terrain::default().attach(&root.0, "world").is_err());
         assert!(!dir.join("db").exists());
         assert_eq!(fs::read(dir.join("level.dat"))?, b"existing level");
         for invalid in ["", "..", "../another", "a/b", "a\\b"] {
-            assert!(Storage::open(&root.0, invalid).is_err());
+            assert!(Terrain::default().attach(&root.0, invalid).is_err());
         }
         Ok(())
     }

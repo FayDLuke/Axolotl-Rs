@@ -146,6 +146,7 @@ impl Game {
         true
     }
     pub fn tick_entities(&self) {
+        self.terrain.environment.lock().unwrap().tick();
         // Use the same lock order as inventory transactions so a pickup cannot
         // be claimed twice, even by players ticking on different WebRTC workers.
         let mut players = self.players.lock().unwrap();

@@ -45,10 +45,21 @@ pub struct Settings {
     pub ipv6: bool,
     pub online: bool,
     pub hardcore: bool,
+    pub difficulty: u8,
     pub query: bool,
     pub whitelist: bool,
     pub world: String,
     pub view_distance: i32,
+}
+
+pub fn difficulty(value: &str) -> Option<u8> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "peaceful" | "p" => Some(0),
+        "1" | "easy" | "e" => Some(1),
+        "2" | "normal" | "n" => Some(2),
+        "3" | "hard" | "h" => Some(3),
+        _ => None,
+    }
 }
 
 impl Settings {
@@ -80,6 +91,7 @@ impl Settings {
                 .parse::<u16>()
                 .map_err(|_| format!("invalid port in {key}"))
         };
+        let hardcore = flag("hardcore", false);
         Ok(Self {
             motd: get("motd", "Axolotl-PM Server").into(),
             max_players: get("max-players", "20")
@@ -97,7 +109,12 @@ impl Settings {
             port6: port("server-portv6", "19133")?,
             ipv6: flag("enable-ipv6", true),
             online: flag("xbox-auth", true),
-            hardcore: flag("hardcore", false),
+            hardcore,
+            difficulty: if hardcore {
+                3
+            } else {
+                difficulty(get("difficulty", "2")).unwrap_or(2)
+            },
             query: flag("enable-query", true),
             whitelist: flag("white-list", false),
             view_distance: get("view-distance", "16")

@@ -621,7 +621,7 @@ async fn mode_changes_sync_and_restore() -> Result<()> {
         settings.force_mode = force;
         let mut game = Game::new(&settings)?;
         game.open_profiles(&profiles.0, Default::default())?;
-        let bob = join(&game, "Bob", "b2").await?;
+        let mut bob = join(&game, "Bob", "b2").await?;
         assert_eq!(bob.start_game().0[3], expected);
     }
     fs::remove_dir_all(&profiles.0)?;
@@ -958,5 +958,54 @@ async fn mining_cracks_abort_and_single_drop() -> Result<()> {
         a.receive(&block_action(1, 26, bedrock)?).await?[0].0[0],
         0x15
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn world_clock_and_difficulty_follow_global_ticks() -> Result<()> {
+    let settings = Settings::parse("xbox-auth=off\ndifficulty=easy").unwrap();
+    let game = crate::bedrock::Game::new(&settings)?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+    alice.tick();
+    bob.tick();
+    assert!(game
+        .targeted(Some("Alice"), "time", "stop")
+        .contains("permission"));
+    assert!(game
+        .targeted(Some("Bob"), "difficulty", "h")
+        .contains("permission"));
+    assert_eq!(game.targeted(None, "time", "query"), "Time is 0");
+    assert_eq!(alice.start_game().0[39], 2);
+    for _ in 0..199 {
+        game.tick_entities();
+    }
+    assert!(alice.tick().is_empty());
+    game.tick_entities();
+    assert_eq!(alice.tick()[0].0, [10, 0x90, 3]);
+    game.targeted(None, "time", "stop");
+    game.targeted(None, "time", "set night");
+    game.targeted(None, "time", "add 4");
+    game.targeted(None, "difficulty", "H");
+    game.tick_entities();
+    assert_eq!(game.targeted(None, "time", "query"), "Time is 13004");
+    for player in [&mut alice, &mut bob] {
+        let packets = player.tick();
+        assert_eq!(packets.len(), 2);
+        let mut r = wire::Reader(&packets[0].0);
+        assert_eq!(r.uint()?, 10);
+        assert_eq!(r.int()?, 13004);
+        assert_eq!(packets[1].0, [0x3c, 3]);
+        assert!(player.tick().is_empty());
+    }
+    let mut late = join(&game, "Carol", "c3").await?;
+    let start = late.start_game();
+    let mut r = wire::Reader(&start.0[39..]);
+    assert_eq!(r.int()?, 3);
+    r.take(8)?;
+    assert_eq!(r.int()?, 13004);
+    game.targeted(None, "time", "start");
+    game.tick_entities();
+    assert_eq!(game.targeted(None, "time", "query"), "Time is 13005");
     Ok(())
 }

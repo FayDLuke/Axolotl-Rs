@@ -34,7 +34,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | updater | 3 | Belum tersedia | pemeriksaan versi upstream |
 | utils | 33 | utilitas Rust tersebar di modul pemakai | audit perilaku parser, filesystem dan utilitas yang diperlukan |
 | wizard | 1 | Belum tersedia | panduan instalasi awal |
-| world | 278 | `bedrock/world.rs`, `bedrock/terrain/` menyediakan world flat, streaming chunk dan penyimpanan LevelDB | generator upstream lainnya, lighting, waktu, partikel, provider lama, multiworld, simpan dan bongkar entity |
+| world | 278 | `bedrock/world.rs`, `bedrock/environment.rs`, `bedrock/terrain/` menyediakan waktu, difficulty, world flat, streaming chunk dan penyimpanan LevelDB | generator upstream lainnya, lighting, partikel, provider lama, multiworld, simpan dan bongkar entity |
 | generated | 15 | `../tools/registries.py` dan data protocol 2259 | seluruh registry item, blok, efek, enchantment, biome, bahasa dan konfigurasi |
 
 ## Perintah bawaan
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Clear, Gamemode, Give, Kick, List, Me, Save, SaveOff, SaveOn, Say, Status, Stop, Tell, Title, TransferServer, Version |
-| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, Difficulty, DumpMemory, Effect, Enchant, GarbageCollector, Help, Kill, Op, Pardon, PardonIp, Particle, Plugins, Seed, SetWorldSpawn, Spawnpoint, Teleport, Time, Timings, Whitelist, Xp |
+| Parsial | Clear, Difficulty, Gamemode, Give, Kick, List, Me, Save, SaveOff, SaveOn, Say, Status, Stop, Tell, Time, Title, TransferServer, Version |
+| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Kill, Op, Pardon, PardonIp, Particle, Plugins, Seed, SetWorldSpawn, Spawnpoint, Teleport, Timings, Whitelist, Xp |
 
 ## NetherNet
 

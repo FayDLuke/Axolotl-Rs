@@ -77,6 +77,10 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 
 **Perintah inventory.** Operator dan console bisa menjalankan `/give <pemain> <item> [jumlah]` dan `/clear <pemain> [item] [maksimum]` dengan nama pemain lengkap. Operator dapat memakai `/clear` tanpa argumen untuk inventory sendiri. Contoh `/give Alex minecraft:dirt 70` mengisi stack yang cocok sebelum mencari slot kosong. Jika ruang tidak cukup, balasan menunjukkan jumlah yang masuk. `/clear Alex dirt 0` hanya menghitung item. Gunakan nama item di katalog blok, dengan atau tanpa awalan `minecraft:`. Alias lama dan tag NBT kustom belum tersedia.
 
+**Waktu dan tingkat kesulitan.** Operator dan console bisa memakai `/time query`, `/time set <tick>`, `/time add <tick>`, `/time stop`, dan `/time start`. Pilihan waktu bernama meliputi `day`, `noon`, `sunset`, `night`, `midnight` dan `sunrise`. Server mengirim waktu saat masuk, setelah perubahan dan setiap 200 tick. Jam kembali berjalan setelah restart.
+
+World baru memakai `difficulty` dari `server.properties` (default 2). Gunakan `/difficulty <peaceful|easy|normal|hard>` atau angka 0 sampai 3. Hardcore selalu memakai hard. Waktu dan difficulty tersimpan di `level.dat` pada setiap penyimpanan world. Perintah tidak menulis ulang `server.properties`. Pengaruh difficulty pada mekanik survival belum lengkap.
+
 **Penyimpanan world.** Saat startup, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
 
 Gunakan `save-all` untuk menyimpan profil pemain aktif dan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal.

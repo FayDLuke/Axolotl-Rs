@@ -1,5 +1,6 @@
 //! Sparse edits on top of the flat generator. Encode only modified subchunks.
 mod storage;
+use super::environment::Environment;
 use super::{
     wire::Packet,
     world::{self, AIR, BEDROCK, DIRT, GRASS_BLOCK},
@@ -15,6 +16,7 @@ pub type Pos = [i32; 3];
 type Coords = (i32, i32);
 type Edits = BTreeMap<i32, BTreeMap<usize, i32>>;
 pub struct Terrain {
+    pub(super) environment: Mutex<Environment>,
     chunks: Mutex<HashMap<Coords, Edits>>,
     updates: broadcast::Sender<Pos>,
     dirty: Mutex<HashSet<Coords>>,
@@ -23,6 +25,7 @@ pub struct Terrain {
 impl Default for Terrain {
     fn default() -> Self {
         Self {
+            environment: Mutex::new(Environment::new(0, 2)),
             chunks: Mutex::default(),
             dirty: Mutex::default(),
             storage: Mutex::default(),

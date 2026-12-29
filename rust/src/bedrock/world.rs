@@ -1,5 +1,6 @@
 //! PreSpawnPacketHandler, flat generator and overworld chunk publisher.
 use super::{
+    environment::Environment,
     status,
     terrain::Terrain,
     wire::{Packet, Reader},
@@ -37,16 +38,16 @@ fn position(p: &mut Packet, coords: [i32; 3]) {
     }
 }
 
-fn level_settings(p: &mut Packet, s: &Settings) {
+fn level_settings(p: &mut Packet, s: &Settings, env: Environment) {
     p.raw(&(-1i64).to_le_bytes());
     p.raw(&[0; 4]); // default biome, empty biome name, overworld
     p.int(1);
     p.int(mode(&s.mode));
     p.raw(&[s.hardcore as u8]);
-    p.int(2);
+    p.int(env.difficulty.into());
     position(p, SPAWN);
     p.raw(&[1, 0, 0, 0, 0]); // achievements disabled, editor settings
-    p.int(0); // world time
+    p.int(env.time as i32);
     p.raw(&[0, 1, 0]); // education features required for education items
     p.float(0.0);
     p.float(0.0);
@@ -73,6 +74,7 @@ pub(super) fn start_game(
     actor: u32,
     pose: super::Pose,
     player_mode: GameMode,
+    env: Environment,
 ) -> Packet {
     let mut p = Packet::new(0x0b);
     p.int(actor as i32);
@@ -85,7 +87,7 @@ pub(super) fn start_game(
     {
         p.float(f)
     }
-    level_settings(&mut p, s);
+    level_settings(&mut p, s, env);
     p.string("");
     p.string(&s.motd);
     p.string("");

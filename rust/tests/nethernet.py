@@ -7,6 +7,7 @@ import ssl
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,10 +16,10 @@ SERVER = BUILD / "axolotl-rs"
 
 
 @contextlib.contextmanager
-def running(tmp, extra="", plugins=()):
+def running(tmp, extra="", plugins=(), hardcore="yes"):
     (tmp / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=false\n"
-        "motd=§aPlay; test\ngamemode=adventure\nhardcore=yes\nxbox-auth=off\n",
+        f"motd=§aPlay; test\ngamemode=adventure\nhardcore={hardcore}\nxbox-auth=off\n",
         encoding="utf8",
     )
     (tmp / "pocketmine.yml").write_text(
@@ -85,19 +86,29 @@ class NetherNet(unittest.TestCase):
             self.assertEqual(again["maxPlayers"], 19)
 
     def test_world_storage_and_stop(self):
-        with running(self.tmp):
+        with running(self.tmp, hardcore="no"):
             world = self.tmp / "worlds" / "world"
             level = (world / "level.dat").read_bytes()
             self.assertEqual(struct.unpack("<II", level[:8]), (10, len(level) - 8))
             self.assertEqual(level[8:11], b"\x0a\x00\x00")
             self.assertIn(b"generatorName\x04\x00flat", level)
             self.assertTrue((world / "db" / "CURRENT").is_file())
-        result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\nsave-all\nsave-on\nstop\n",
+        result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\ntime stop\ntime set noon\ntime add 42\ntime query\ndifficulty e\nsave-all\nsave-on\nstop\n",
                                 timeout=8, text=True, capture_output=True, check=True)
         self.assertIn("Saved 0 changed chunks", result.stdout)
         self.assertIn("NetherNet upload", result.stdout)
         self.assertIn("Players 0/", result.stdout)
-        self.assertEqual((world / "level.dat").read_bytes(), level)
+        self.assertIn("Time is 6042", result.stdout)
+        saved = (world / "level.dat").read_bytes()
+        time_field = b"\x04\x04\x00Time"
+        difficulty_field = b"\x03\x0a\x00Difficulty"
+        self.assertIn(time_field + struct.pack("<q", 6042), saved)
+        self.assertIn(difficulty_field + struct.pack("<i", 1), saved)
+        with running(self.tmp, hardcore="no"):
+            time.sleep(0.2)
+        restored = (world / "level.dat").read_bytes()
+        self.assertGreater(struct.unpack_from("<q", restored, restored.index(time_field) + len(time_field))[0], 6042)
+        self.assertIn(difficulty_field + struct.pack("<i", 1), restored)
         (world / "level.dat").write_bytes(b"modified outside server")
         refused = subprocess.run([SERVER], cwd=self.tmp, input="stop\n",
                                  timeout=8, text=True, capture_output=True)

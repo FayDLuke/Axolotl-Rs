@@ -96,7 +96,17 @@ fn transfer(args: &str) -> Option<Packet> {
 pub fn targeted(cmd: &str) -> bool {
     matches!(
         cmd,
-        "give" | "clear" | "gamemode" | "tell" | "msg" | "w" | "title" | "kick" | "transferserver"
+        "time"
+            | "difficulty"
+            | "give"
+            | "clear"
+            | "gamemode"
+            | "tell"
+            | "msg"
+            | "w"
+            | "title"
+            | "kick"
+            | "transferserver"
     )
 }
 
@@ -131,6 +141,17 @@ impl Game {
         let whisper = matches!(cmd, "tell" | "msg" | "w");
         if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
             return Err("You do not have permission to use this command");
+        }
+        if cmd == "time" {
+            return self.terrain.environment.lock().unwrap().time_command(args);
+        }
+        if cmd == "difficulty" {
+            return self
+                .terrain
+                .environment
+                .lock()
+                .unwrap()
+                .set_difficulty(args, self.settings.hardcore);
         }
         if matches!(cmd, "give" | "clear") {
             let (name, items) = match argument(args) {

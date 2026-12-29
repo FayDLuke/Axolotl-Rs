@@ -4,10 +4,12 @@ pub mod chat;
 mod commands;
 pub mod connection;
 mod encryption;
+mod environment;
 pub use commands::targeted;
 use commands::Inbox;
 #[cfg(test)]
 pub(crate) use encryption::Encryption as TestCipher;
+use environment::Environment;
 mod drops;
 mod interaction;
 mod inventory;
@@ -43,6 +45,31 @@ use std::{
 };
 use uuid::Uuid;
 use wire::Packet;
+
+fn atomic_write(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<()> {
+    use std::{fs::File, io::Write};
+    let temp = path.with_file_name(format!(
+        ".axolotl.{}.tmp",
+        getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))?
+    ));
+    let mut file = File::create_new(&temp)?;
+    let result = (|| -> Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if replace {
+            fs::rename(&temp, path)?;
+        } else {
+            fs::hard_link(&temp, path)?;
+            fs::remove_file(&temp)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
 
 #[derive(Clone)]
 struct Slot {
@@ -92,7 +119,11 @@ impl Game {
     }
     pub fn open_world(&mut self) -> Result<()> {
         self.terrain
-            .attach(std::path::Path::new("worlds"), &self.settings.world)
+            .attach(std::path::Path::new("worlds"), &self.settings.world)?;
+        if self.settings.hardcore {
+            self.terrain.environment.get_mut().unwrap().difficulty = 3;
+        }
+        Ok(())
     }
     pub fn save(&self) -> Result<usize> {
         let chunks = self.terrain.save();
@@ -110,11 +141,13 @@ impl Game {
         let mut allowed = entries("white-list.txt")?;
         let operators = entries("ops.txt")?;
         allowed.extend(operators.iter().cloned());
+        let mut terrain = Terrain::default();
+        terrain.environment.get_mut().unwrap().difficulty = settings.difficulty;
         Ok(Self {
             auth: Auth::default(),
             metrics: Default::default(),
             settings: settings.clone(),
-            terrain: Terrain::default(),
+            terrain,
             drops: Default::default(),
             profiles: None,
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
@@ -220,6 +253,7 @@ pub struct Session<'a> {
     edits: usize,
     download: packs::Download,
     phase: Phase,
+    environment: Environment,
     sent_mode: GameMode,
     actor: u32,
     view: world::View,
@@ -266,6 +300,7 @@ impl<'a> Session<'a> {
             edits: 0,
             download: Default::default(),
             phase: Phase::Login,
+            environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
             actor: 0,
             view: Default::default(),
@@ -321,8 +356,15 @@ impl<'a> Session<'a> {
             .unwrap();
         f(Arc::make_mut(&mut slot.inventory), slot.mode)
     }
-    pub fn start_game(&self) -> Packet {
-        world::start_game(&self.game.settings, self.actor, self.pose(), self.mode())
+    pub fn start_game(&mut self) -> Packet {
+        self.environment = *self.game.terrain.environment.lock().unwrap();
+        world::start_game(
+            &self.game.settings,
+            self.actor,
+            self.pose(),
+            self.mode(),
+            self.environment,
+        )
     }
     fn operator(&self) -> bool {
         self.player
@@ -345,6 +387,8 @@ impl<'a> Session<'a> {
         self.edits = 0;
         let terrain = &self.game.terrain;
         let mut output = Vec::new();
+        self.environment
+            .sync(*terrain.environment.lock().unwrap(), &mut output);
         for _ in 0..256 {
             match self.updates.try_recv() {
                 Ok(pos) if self.view.contains(pos) => output.push(terrain.update(pos)),
