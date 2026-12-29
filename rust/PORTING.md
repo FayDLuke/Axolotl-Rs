@@ -60,7 +60,7 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 
 ## Bukti dan celah pengujian
 
-- `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
+- `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes HTTP dengan issuer lokal memeriksa token RS256, tanda tangan klien ES384, pencocokan identitas WebRTC dan konversi skin Persona sampai spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
 - `rust/src/raknet/tests.rs` menguji login dan spawn lewat sesi UDP terenkripsi dengan klien Rust, serta receipt saat retransmisi.
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
-- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Belum ada hasil uji perangkat Bedrock fisik, login Xbox nyata, pembukaan world PHP maupun perbandingan resource di beban pemain yang setara.
+- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji VPS dari klien Bedrock melaporkan MOTD tampil lalu `Login failed` pada build `8d66f92a8`. Login Xbox dan spawn dari perangkat asli belum terkonfirmasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.

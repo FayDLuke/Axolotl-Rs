@@ -1,7 +1,7 @@
 //! Shared session driver. Each transport owns its outer framing and delivery.
 use super::{disconnect, encryption::Encryption, wire, Session};
 use crate::network::PROTOCOL;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -35,6 +35,27 @@ impl<T: Transport> Link<'_, T> {
     }
 }
 
+// Only report programmer-supplied static reasons. A generic error chain can
+// contain URLs, file paths, skin data or pieces of a signed login document.
+fn login_reason(error: &anyhow::Error) -> &'static str {
+    if let Some(reason) = error.downcast_ref::<&'static str>() {
+        return reason;
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        "deadline elapsed"
+    } else if error.is::<flate2::DecompressError>() {
+        "invalid compressed batch"
+    } else if error.is::<base64::DecodeError>() {
+        "invalid Base64"
+    } else if error.is::<serde_json::Error>() {
+        "invalid JSON"
+    } else if error.is::<openssl::error::ErrorStack>() {
+        "key or signature processing failed"
+    } else {
+        "unclassified protocol or transport error"
+    }
+}
+
 pub async fn serve(
     mut session: Session<'_>,
     profile: u8,
@@ -55,7 +76,11 @@ pub async fn serve(
         let window = Duration::from_secs(30);
         let mut deadline = tokio::time::Instant::now() + window;
         while !session.ready() {
-            let frame = tokio::time::timeout_at(deadline, channel.recv()).await??;
+            session.login_packet = None;
+            let frame = tokio::time::timeout_at(deadline, channel.recv())
+                .await
+                .context("waiting for the next client batch timed out")?
+                .context("receiving the client batch failed")?;
             let output = session.receive(&frame).await?;
             let progress = output
                 .iter()
@@ -78,7 +103,21 @@ pub async fn serve(
     };
     let message = match timeout(Duration::from_secs(900), handshake).await {
         Ok(Ok(())) => return play(session, &mut channel).await,
-        Ok(Err(_)) => "Login failed",
+        Ok(Err(error)) => {
+            let transport = match session.transport {
+                super::auth::LoginTransport::WebRtc(_) => "NetherNet",
+                super::auth::LoginTransport::RakNet => "RakNet",
+            };
+            let packet = session
+                .login_packet
+                .map_or_else(|| "none".to_owned(), |id| format!("0x{id:02x}"));
+            eprintln!(
+                "[login] {transport} phase={:?} packet={packet} reason={}",
+                session.phase,
+                login_reason(&error)
+            );
+            "Login failed"
+        }
         Err(_) => "Login timed out",
     };
     let data = wire::encode(&[disconnect(message)])?;
@@ -143,6 +182,20 @@ fn settings_response(request: &[u8], profile: u8) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_logs_only_static_reasons() {
+        let dynamic = anyhow::Error::msg(String::from("private placeholder"));
+        assert_eq!(
+            login_reason(&dynamic),
+            "unclassified protocol or transport error"
+        );
+        assert_eq!(
+            login_reason(&dynamic.context("profile read failed")),
+            "profile read failed"
+        );
+        let error = super::super::wire::decode(&[42, 1]).unwrap_err();
+        assert_eq!(login_reason(&error), "unknown compression");
+    }
     #[test]
     fn bounded_session_start() {
         assert!(settings_response(&[], 1).is_none());

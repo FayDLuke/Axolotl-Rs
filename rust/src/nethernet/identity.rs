@@ -210,9 +210,27 @@ impl Identity {
         let jwt = token(
             json!({"cpk":self.encoded,"aud":"api://auth-minecraft-services/multiplayer","leguuid":id,"xname":""}),
         );
-        let info = json!({"AuthenticationType":2,"Token":jwt}).to_string();
         let client =
             token(json!({"ThirdPartyName":name,"SkinId":"test","SkinData":B64.encode([0;8192])}));
+        Self::login_packet(2, jwt, client)
+    }
+    pub async fn test_online_login(
+        &self,
+        game: &crate::bedrock::Game,
+    ) -> Result<crate::bedrock::wire::Packet> {
+        let jwt = game.test_service_token(&self.encoded).await?;
+        let header = URL.encode(json!({"alg":"ES384","x5u":self.encoded}).to_string());
+        let claims = URL.encode(
+            json!({"ThirdPartyName":"Other","PersonaSkin":true,
+            "SkinId":"persona","SkinData":"","SkinImageHeight":0,"SkinImageWidth":0})
+            .to_string(),
+        );
+        let input = format!("{header}.{claims}");
+        let client = format!("{input}.{}", self.sign(&input)?);
+        Ok(Self::login_packet(0, jwt, client))
+    }
+    fn login_packet(kind: u8, jwt: String, client: String) -> crate::bedrock::wire::Packet {
+        let info = json!({"AuthenticationType":kind,"Token":jwt}).to_string();
         let mut body = Vec::new();
         for s in [info, client] {
             body.extend_from_slice(&(s.len() as u32).to_le_bytes());

@@ -3,7 +3,11 @@ use super::wire::Reader;
 use crate::network::{NETWORK_VERSION, PROTOCOL};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{
-    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as URL},
+    alphabet,
+    engine::{
+        general_purpose::{GeneralPurpose, GeneralPurposeConfig},
+        DecodePaddingMode,
+    },
     Engine,
 };
 use openssl::{
@@ -23,6 +27,16 @@ use std::{
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+// PHP accepts padded and unpadded Base64. Keep the original compact JWT
+// segments intact for signature verification, including any padding.
+const BASE64_CONFIG: GeneralPurposeConfig =
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+const URL: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    BASE64_CONFIG.with_encode_padding(false),
+);
+const B64: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, BASE64_CONFIG);
 
 const AUDIENCE: &str = "api://auth-minecraft-services/multiplayer";
 const FALLBACK: &str = "https://authorization.franchise.minecraft-services.net";
@@ -131,7 +145,8 @@ impl KeyCache {
             .timeout(Duration::from_secs(4))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let discovery=document(&client,&format!("https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/{NETWORK_VERSION}")).await.unwrap_or_default();
+        let endpoint = format!("https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/{NETWORK_VERSION}");
+        let discovery = document(&client, &endpoint).await.unwrap_or_default();
         let base = discovery
             .pointer("/result/serviceEnvironments/auth/prod/serviceUri")
             .and_then(Value::as_str)
@@ -142,7 +157,9 @@ impl KeyCache {
             .unwrap_or_default();
         let issuer = config["issuer"].as_str().unwrap_or(base);
         let fallback = format!("{base}/.well-known/keys");
-        let jwks = document(&client, config["jwks_uri"].as_str().unwrap_or(&fallback)).await?;
+        let jwks = document(&client, config["jwks_uri"].as_str().unwrap_or(&fallback))
+            .await
+            .context("Minecraft OpenID key download failed")?;
         let mut keys = HashMap::new();
         for k in jwks["keys"].as_array().context("invalid key set")? {
             if k["kty"] != "RSA"
@@ -223,15 +240,18 @@ impl Auth {
             info.len() <= 256 * 1024 && client_data.len() <= 2 * 1024 * 1024,
             "oversized login"
         );
-        let info: Value = serde_json::from_str(info)?;
-        let token = Token::parse(field(&info, "Token")?)?;
+        let info: Value = serde_json::from_str(info).context("invalid auth info JSON")?;
+        let token = Token::parse(field(&info, "Token").context("missing auth token")?)
+            .context("malformed auth token")?;
         let full = match info["AuthenticationType"].as_u64() {
             Some(0) => true,
             Some(2) if !online => false,
             _ => bail!("unsupported authentication type"),
         };
         ensure!(token.claims["aud"] == AUDIENCE, "unexpected audience");
-        let der = B64.decode(field(&token.claims, "cpk")?)?;
+        let der = B64
+            .decode(field(&token.claims, "cpk").context("missing client public key")?)
+            .context("invalid client key encoding")?;
         ensure!(der.len() <= 512, "oversized client key");
         let key = PKey::public_key_from_der(&der)?;
         let ec = key.ec_key()?;
@@ -254,17 +274,19 @@ impl Auth {
             token.verify_ec(&key)?
         }
         token.validate_time(full)?;
-        let client = Token::parse(client_data)?;
+        let client = Token::parse(client_data).context("malformed client data JWT")?;
         ensure!(
-            B64.decode(field(&client.header, "x5u")?)? == der,
+            B64.decode(field(&client.header, "x5u").context("missing client x5u")?)
+                .context("invalid x5u encoding")?
+                == der,
             "client key mismatch"
         );
         client.verify_ec(&key)?;
         client.validate_time(false)?;
         let claims = &token.claims;
-        let mut name = field(claims, "xname")?;
+        let mut name = field(claims, "xname").context("missing Xbox name")?;
         let uuid = if full {
-            let xid = field(claims, "xid")?;
+            let xid = field(claims, "xid").context("missing Xbox user ID")?;
             ensure!(xid.parse::<u64>()?.to_string() == xid, "invalid XUID");
             // PocketMine's stable version-3 player ID for Xbox accounts.
             let digest = hash(
@@ -305,11 +327,23 @@ impl Auth {
 // Encode the validated legacy skin once, matching LegacySkinAdapter. Ignore
 // client trust flags and use the server's own full skin identifier.
 fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
-    use super::wire::Packet;
-    let mut p = Packet::default();
-    let id = field(claims, "SkinId")?;
+    // LegacySkinAdapter replaces persona models with an opaque 64x64
+    // solid-colour skin. Persona metadata must not be sent as a classic model.
+    if claims["PersonaSkin"] == true {
+        let mut pixel = [255u8; 4];
+        getrandom::fill(&mut pixel[..3]).map_err(|_| anyhow::anyhow!("skin colour unavailable"))?;
+        return encode_skin("Standard_Custom", &pixel.repeat(4096), &Value::Null);
+    }
+    let id = field(claims, "SkinId").context("missing skin ID")?;
     ensure!((1..=32767).contains(&id.len()), "invalid skin ID");
-    let data = B64.decode(field(claims, "SkinData")?)?;
+    let data = B64
+        .decode(field(claims, "SkinData").context("missing skin data")?)
+        .context("invalid skin encoding")?;
+    encode_skin(id, &data, claims)
+}
+
+fn encode_skin(id: &str, data: &[u8], claims: &Value) -> Result<Vec<u8>> {
+    let mut p = super::wire::Packet::default();
     let (width, height): (u32, u32) = match data.len() {
         8192 => (64, 32),
         16384 => (64, 64),
@@ -321,15 +355,19 @@ fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
         .as_str()
         .filter(|s| !s.is_empty())
     {
-        let patch: Value = serde_json::from_slice(&B64.decode(encoded)?)?;
-        geometry_name = field(&patch["geometry"], "default")?.to_owned();
+        let patch: Value =
+            serde_json::from_slice(&B64.decode(encoded).context("invalid skin patch encoding")?)
+                .context("invalid skin patch JSON")?;
+        geometry_name = field(&patch["geometry"], "default")
+            .context("missing skin geometry name")?
+            .to_owned();
         ensure!(geometry_name.len() <= 1024, "oversized geometry name");
     }
     p.string(id);
     p.string(&serde_json::json!({"geometry":{"default":geometry_name}}).to_string());
     p.raw(&width.to_le_bytes());
     p.raw(&height.to_le_bytes());
-    p.bytes(&data);
+    p.bytes(data);
     p.uint(0); // animations
     let cape = if claims["CapeOnClassicSkin"] == true {
         Vec::new()
@@ -350,7 +388,7 @@ fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
         p.string("{}")
     } else {
         ensure!(geometry.len() <= 256 * 1024, "oversized geometry");
-        let _: Value = serde_json::from_slice(&geometry)?;
+        let _: Value = serde_json::from_slice(&geometry).context("invalid skin geometry JSON")?;
         p.bytes(&geometry);
     }
     p.string(NETWORK_VERSION);
@@ -370,11 +408,72 @@ fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
     Ok(p.0)
 }
 
+// Use a throwaway issuer confined to this test Game. The WebRTC test still
+// exercises the production OpenID, client signature and identity checks.
+#[cfg(test)]
+impl super::Game {
+    pub(crate) async fn test_service_token(&self, public_key: &str) -> Result<String> {
+        use openssl::sign::Signer;
+        use serde_json::json;
+        let key = PKey::from_rsa(Rsa::generate(2048)?)?;
+        let public = PKey::public_key_from_der(&key.public_key_to_der()?)?;
+        let issuer = "https://issuer.invalid/";
+        *self.auth.0.lock().await = KeyCache {
+            issuer: issuer.into(),
+            keys: HashMap::from([("test".into(), public)]),
+            refreshed: Some(Instant::now()),
+            attempted: Some(Instant::now()),
+        };
+        let expiry = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 60;
+        let header = json!({"alg":"RS256","kid":"test"});
+        let claims = json!({"iss":issuer, "aud":AUDIENCE, "exp":expiry, "cpk":public_key,
+            "xname":"Tester", "xid":"123456789"});
+        let input = format!(
+            "{}.{}",
+            URL.encode(header.to_string()),
+            URL.encode(claims.to_string())
+        );
+        let signature =
+            Signer::new(MessageDigest::sha256(), &key)?.sign_oneshot_to_vec(input.as_bytes())?;
+        Ok(format!("{input}.{}", URL.encode(signature)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use openssl::sign::Signer;
     use serde_json::json;
+    #[test]
+    fn persona_uses_an_opaque_legacy_skin() -> Result<()> {
+        let mut claims = json!({"PersonaSkin":true, "SkinId":"persona", "SkinData":""});
+        let data = legacy_skin(&claims)?;
+        let mut r = Reader(&data);
+        assert_eq!(r.string()?, "Standard_Custom");
+        r.string()?;
+        assert_eq!(r.take(8)?, [64, 0, 0, 0, 64, 0, 0, 0]);
+        let pixels = r.bytes()?;
+        assert_eq!(pixels.len(), 16384);
+        assert_eq!(pixels[3], 255);
+        assert!(pixels.as_chunks::<4>().0.iter().all(|p| p == &pixels[..4]));
+        claims["PersonaSkin"] = json!(false);
+        assert!(legacy_skin(&claims).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn signed_segments_preserve_optional_padding() -> Result<()> {
+        use base64::engine::general_purpose::URL_SAFE;
+        let body = URL_SAFE.encode(b"{}");
+        assert!(body.ends_with('='));
+        let raw = format!("{body}.{body}.AQ==");
+        let parsed = Token::parse(&raw)?;
+        assert_eq!(parsed.input, format!("{body}.{body}"));
+        assert_eq!(parsed.signature, [1]);
+        assert!(Token::parse(&format!("{body}.{body}.AQ===")).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pinned_service_keys() -> Result<()> {
         let key = PKey::from_rsa(Rsa::generate(2048)?)?;

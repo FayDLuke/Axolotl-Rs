@@ -59,11 +59,19 @@ transport:
 - Saat `xbox-auth=on`, server mewajibkan assertion klien yang mencakup fingerprint DTLS. Pemeriksaan ini mengikat kunci ke koneksi. Token Xbox diperiksa dengan kunci publik dari layanan OpenID Minecraft melalui HTTPS. Login gagal kalau kunci tidak tersedia, issuer atau audience salah, token kedaluwarsa, atau kunci klien berbeda dari kunci transport. Tes RSA memakai kunci lokal. Login Xbox dengan akun sungguhan belum diuji.
 - Login self-signed hanya diizinkan saat `xbox-auth=off`. Mode ini tidak membuktikan kepemilikan nama. Gunakan hanya di lingkungan tepercaya. Saat startup, Rust membaca `white-list.txt`, `ops.txt`, `banned-players.txt` dan `banned-ips.txt` dari direktori kerja. Semua baris ban aktif sampai dihapus dan server dimulai ulang, termasuk ban yang sudah lewat masa berlakunya.
 
+**Diagnosis login.** Jika klien menerima `Login failed`, buka console server. Baris `[login]` mencantumkan transport, tahap (`phase`), ID paket Bedrock (`packet`) dan alasan (`reason`). Contoh kegagalan saat login berikut berasal dari klien uji yang mengirim token mandiri ke server dengan autentikasi Xbox aktif.
+
+~~~text
+[login] NetherNet phase=Login packet=0x01 reason=unsupported authentication type
+~~~
+
+`Login` mencakup pembacaan paket, autentikasi, skin dan profil. `Packs` dan `Stack` menandai proses resource pack setelah autentikasi. `packet=none` berarti belum ada ID paket yang berhasil dibaca untuk batch itu. Hanya alasan statis yang dicatat agar token, isi paket dan data pribadi tidak ikut dicetak. Saat melaporkan masalah, cukup kirim baris tersebut dan versi klien. Jangan kirim JWT atau `nethernet.key`. Tetap gunakan `xbox-auth=on` di VPS.
+
 **Resource pack.** Simpan `.zip` atau `.mcpack` di direktori `resource_packs/` dan tulis `resource_packs/resource_packs.yml` mengikuti [contoh upstream](../resources/resource_packs.yml). Gunakan `resource_stack` untuk urutan file dan `force_resources` untuk opsi wajib. Rust membaca `manifest.json` dengan header UUID dan versi tiga angka. Manifest harus berupa JSON standar. Arsip dengan konfigurasi atau kunci yang tidak valid menghentikan startup. File `nama.mcpack.key` opsional berisi 32 byte yang akan dikirim kepada klien untuk membaca pack terenkripsi. Jangan pakai kunci server untuk keperluan ini.
 
 Server menghitung SHA-256 saat startup dan membaca potongan 256 KiB saat diminta. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**Spawn percobaan.** Rust memakai preset flat bawaan Axolotl-PM dengan lapisan bedrock, dua dirt dan grass di Y 0–3. Server mengirim maksimal empat chunk per tick, menghitung ulang area saat pemain berpindah chunk, dan menunggu konfirmasi pemain sebelum memasukkannya ke daftar online. Console, Query dan NetherNet membaca jumlah pemain yang sudah terhubung. Setelah konfirmasi spawn, daftar pemain membawa skin klasik dari login. Server mengirim posisi pemain lain di chunk yang sudah dimuat dan menghapus entity ketika keluar dari jangkauan. Pemeriksaan posisi masih terbatas dan belum mencakup collision. Skin persona, animasi dan pergantian skin setelah login belum didukung.
+**Spawn percobaan.** Rust memakai preset flat bawaan Axolotl-PM dengan lapisan bedrock, dua dirt dan grass di Y 0–3. Server mengirim maksimal empat chunk per tick, menghitung ulang area saat pemain berpindah chunk, dan menunggu konfirmasi pemain sebelum memasukkannya ke daftar online. Console, Query dan NetherNet membaca jumlah pemain yang sudah terhubung. Setelah konfirmasi spawn, daftar pemain membawa skin klasik dari login. Server mengirim posisi pemain lain di chunk yang sudah dimuat dan menghapus entity ketika keluar dari jangkauan. Pemeriksaan posisi masih terbatas dan belum mencakup collision. Untuk skin Persona, server memakai skin klasik 64×64 satu warna acak sesuai LegacySkinAdapter upstream. Model Persona asli, animasi dan pergantian skin setelah login belum didukung.
 
 Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [BedrockData](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) berlisensi CC0. Untuk membuat ulang data dari checkout Git yang memuat revisi tersebut, jalankan `python3 rust/tools/registries.py /path/to/BedrockData`. Build normal dan runtime hanya memakai hasilnya.
 
@@ -132,6 +140,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --workspace --locked
 cargo test --locked signed_webrtc_exchange -- --ignored
+cargo test --locked http_full_login_with_test_issuer_and_persona -- --ignored
 cargo test --locked encrypted_raknet_spawn -- --ignored
 python3 rust/tools/check_port_map.py
 python3 rust/tests/nethernet.py -v

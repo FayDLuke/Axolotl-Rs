@@ -80,7 +80,7 @@ async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
         expected = Some(frame[0] - 1);
     }
 }
-async fn exchange(lan: bool, protocol: u32) -> Result<()> {
+async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     let key = TempKey::new();
     let mut s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
     s.online = !lan;
@@ -193,10 +193,15 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
         frame.extend(wire::encode(&[p])?);
         Ok(Bytes::from(frame))
     };
-    reliable.send(&frame(signer.test_login())?).await?;
+    let login = if online_login {
+        signer.test_online_login(&hub.game).await?
+    } else {
+        signer.test_login()
+    };
+    reliable.send(&frame(login)?).await?;
     let reply = rx.recv().await.context("login response")?;
     let data = wire::decode(&reply[1..])?;
-    if lan {
+    if lan || online_login {
         assert_eq!(&data[..6], &[5, 2, 0, 0, 0, 0]);
         assert_eq!(wire::split(&data)?[1].0, 6);
         let mut download = Packet::new(8);
@@ -374,7 +379,13 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
             "missing WebRTC counters: {traffic:?}"
         );
     } else {
-        assert_eq!(wire::split(&data)?[0].0, 5);
+        let (id, mut fields) = wire::split(&data)?.pop().unwrap();
+        assert_eq!(id, 5);
+        fields.take(2)?;
+        assert_eq!(fields.string()?, "Login failed");
+        assert_eq!(fields.string()?, "");
+        fields.end()?;
+        assert!(hub.game.names().is_empty());
     }
     client.close().await?;
     hub.stop.send_replace(true);
@@ -386,7 +397,7 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
 async fn outdated_client_receives_rejection_before_close() {
     timeout(
         Duration::from_secs(18),
-        exchange(false, crate::network::PROTOCOL - 1),
+        exchange(false, crate::network::PROTOCOL - 1, false),
     )
     .await
     .unwrap()
@@ -398,7 +409,19 @@ async fn outdated_client_receives_rejection_before_close() {
 async fn http_signed_webrtc_exchange() {
     timeout(
         Duration::from_secs(18),
-        exchange(false, crate::network::PROTOCOL),
+        exchange(false, crate::network::PROTOCOL, false),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires loopback TCP and UDP"]
+async fn http_full_login_with_test_issuer_and_persona() {
+    timeout(
+        Duration::from_secs(18),
+        exchange(false, crate::network::PROTOCOL, true),
     )
     .await
     .unwrap()
@@ -410,7 +433,7 @@ async fn http_signed_webrtc_exchange() {
 async fn lan_signed_webrtc_exchange() {
     timeout(
         Duration::from_secs(18),
-        exchange(true, crate::network::PROTOCOL),
+        exchange(true, crate::network::PROTOCOL, false),
     )
     .await
     .unwrap()

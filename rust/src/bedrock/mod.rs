@@ -36,7 +36,7 @@ pub mod wire;
 pub mod world;
 
 use crate::config::{GameMode, Settings};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use auth::{Auth, Player};
 use std::{
     collections::{HashMap, HashSet},
@@ -236,7 +236,7 @@ impl Game {
         Ok(actor)
     }
 }
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Login,
     Handshake,
@@ -260,6 +260,7 @@ pub struct Session<'a> {
     edits: usize,
     download: packs::Download,
     phase: Phase,
+    login_packet: Option<u32>,
     environment: Environment,
     sent_mode: GameMode,
     sent_spawn: Option<Pos>,
@@ -310,6 +311,7 @@ impl<'a> Session<'a> {
             edits: 0,
             download: Default::default(),
             phase: Phase::Login,
+            login_packet: None,
             environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
             sent_spawn: None,
@@ -334,7 +336,9 @@ impl<'a> Session<'a> {
         self.actor = self.game.reserve(&player, self.ip, self.inbox.clone())?;
         self.player = Some(player.clone());
         if let Some(store) = &self.game.profiles {
-            let (profile, pose, inventory) = store.load(&player, &self.game.settings.world)?;
+            let (profile, pose, inventory) = store
+                .load(&player, &self.game.settings.world)
+                .context("player profile rejected")?;
             let mut players = self.game.players.lock().unwrap();
             let slot = players.get_mut(&player.uuid).unwrap();
             if !self.game.settings.force_mode {
@@ -484,6 +488,9 @@ impl<'a> Session<'a> {
         let packets = wire::split(&batch)?;
         let packets_len = packets.len();
         for (id, mut r) in packets {
+            if !self.ready() {
+                self.login_packet = Some(id);
+            }
             match id {
                 1 if self.phase == Phase::Login => {
                     let (player, key) = self
