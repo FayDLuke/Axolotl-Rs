@@ -441,24 +441,36 @@ async fn login_binding_and_cleanup() -> Result<()> {
     Ok(())
 }
 
+async fn join<'a>(
+    game: &'a crate::bedrock::Game,
+    name: &str,
+    id: &str,
+) -> Result<crate::bedrock::Session<'a>> {
+    use crate::bedrock::Session;
+    let key = TempKey::new();
+    let signer = Identity::load(&key.0, "test".into())?;
+    let mut session = Session::new(game, "127.0.0.1".parse()?, None);
+    let login = signer.login_as(name, &format!("38124625-7f52-4360-a41a-2b986307a2{id}"));
+    session.receive(&wire::encode(&[login])?).await?;
+    for (code, label) in [(2, "downloadingfinished"), (3, "resourcepackstackfinished")] {
+        let mut response = Packet::new(8);
+        response.uint(code);
+        response.string(label);
+        session.receive(&wire::encode(&[response])?).await?;
+    }
+    Ok(session)
+}
+
 #[tokio::test]
 async fn two_player_visibility_and_disconnect() -> Result<()> {
-    use crate::bedrock::{Game, Session};
+    use crate::bedrock::Game;
     let settings = Settings::parse("xbox-auth=off\ngamemode=creative").unwrap();
-    let game = Game::new(&settings)?;
+    let profiles = TempKey::new();
+    let mut game = Game::new(&settings)?;
+    game.open_profiles(&profiles.0, Default::default())?;
     let mut sessions = Vec::new();
     for (name, id, actor) in [("Alice", "a1", 1), ("Bob", "b2", 2)] {
-        let key = TempKey::new();
-        let signer = Identity::load(&key.0, "test".into())?;
-        let mut session = Session::new(&game, "127.0.0.1".parse()?, None);
-        let login = signer.login_as(name, &format!("38124625-7f52-4360-a41a-2b986307a2{id}"));
-        session.receive(&wire::encode(&[login])?).await?;
-        for (code, label) in [(2, "downloadingfinished"), (3, "resourcepackstackfinished")] {
-            let mut response = Packet::new(8);
-            response.uint(code);
-            response.string(label);
-            session.receive(&wire::encode(&[response])?).await?;
-        }
+        let mut session = join(&game, name, id).await?;
         let mut request = Packet::new(0x45);
         request.int(2);
         request.raw(&[2]);
@@ -473,6 +485,7 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     }
     let mut bob = sessions.pop().unwrap();
     let mut alice = sessions.pop().unwrap();
+    drop(sessions);
     assert_eq!(game.names(), ["Alice", "Bob"]);
     for session in [&mut alice, &mut bob] {
         let packets = session.tick();
@@ -543,10 +556,46 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     let mut r = wire::Reader(&changes[0].0);
     assert_eq!(r.take(4)?, [0x15, 6, 8, 0]);
     assert_eq!(r.uint()?, crate::bedrock::world::AIR as u32);
+    game.save()?;
+    assert!(profiles.0.join("bob.dat").is_file());
+    let mut select = Packet::new(0x1f);
+    select.uint(2);
+    select.raw(&[0; 8]);
+    select.raw(&[6, 6, 0]);
+    bob.receive(&wire::encode(&[select])?).await?;
+    let mut move_again = Packet::new(0x90);
+    for value in [12.0, 30.0, -3.0, 6.62, 17.0, 0.0, 0.0, 30.0] {
+        move_again.float(value)
+    }
+    move_again.raw(&[0; 58]);
+    bob.receive(&wire::encode(&[move_again])?).await?;
     drop(bob);
     let removed = alice.tick();
     assert_eq!(removed[0].0, [0x0e, 4]);
     assert_eq!(&removed[1].0[..4], &[0x3f, 1, 0, 1]);
     assert_eq!(game.names(), ["Alice"]);
+    drop(alice);
+    drop(game);
+    let mut game = Game::new(&settings)?;
+    game.open_profiles(&profiles.0, Default::default())?;
+    let mut bob = join(&game, "BOB", "b2").await?;
+    let start = bob.start_game();
+    let mut r = wire::Reader(&start.0);
+    assert_eq!(r.take(4)?, [11, 2, 1, 2]);
+    for expected in [-3.0, 6.62, 17.0, 12.0, 30.0] {
+        assert_eq!(r.float()?, expected)
+    }
+    let packets = bob.initial();
+    let inv = packets.iter().find(|p| p.0[0] == 0x31).unwrap();
+    assert_eq!(&inv.0[3..3 + wrapper.len()], wrapper);
+    let hand = packets.iter().find(|p| p.0[0] == 0x1f).unwrap();
+    assert!(hand.0.ends_with(&[6, 6, 0]));
+    let mut request = Packet::new(0x45);
+    request.raw(&[4, 2]);
+    bob.receive(&wire::encode(&[request])?).await?;
+    let chunks = bob.tick();
+    assert_eq!(&chunks[0].0[..3], &[0x3a, 1, 2]); // -1, +1
+    drop(bob);
+    fs::remove_dir_all(&profiles.0)?;
     Ok(())
 }

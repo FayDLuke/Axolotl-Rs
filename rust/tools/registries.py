@@ -210,7 +210,7 @@ def creative(save_ids):
         block_id = states.get((block_ids[name], props))
         if block_id is None:
             return None
-        return items[name]["runtime_id"], block_id
+        return items[name]["runtime_id"], block_id, name
 
     def stack(pair, icon=None):
         if not pair:
@@ -236,7 +236,7 @@ def creative(save_ids):
                 groups.append(bytes([category]) + string(name) + stack(icon, len(groups)))
             anonymous = not icon
             for pair in supported:
-                save_ids.add(pair[1])
+                save_ids[pair[1]] = pair[2]
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
     print(f"Creative inventory: {len(entries)} block items across {len(groups)} groups")
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
@@ -245,14 +245,14 @@ def creative(save_ids):
 def persisted_states(save_ids):
     """BlockStateData::toNbt, using the upstream disk schema and LE NBT."""
     def text(raw):
-        return struct.pack("<H", len(raw)) + raw
+        return struct.pack(endian + "H", len(raw)) + raw
 
     def entry(tag, name, data):
         return bytes([tag]) + text(name) + data
 
     def state(tag, key, value):
         if tag == 3:
-            value = struct.pack("<i", Nbt(value, True).number())
+            value = struct.pack(endian + "i", Nbt(value, True).number())
         elif tag == 8:
             value = text(Nbt(value, True).text())
         else:
@@ -262,6 +262,7 @@ def persisted_states(save_ids):
     data = read("canonical_block_states.nbt")
     nbt = Nbt(data, True)
     result = bytearray()
+    items = bytearray()
     index = -1
     while nbt.tell() < len(data):
         fields = nbt.root()
@@ -271,12 +272,21 @@ def persisted_states(save_ids):
                                                   b"minecraft:dirt", b"minecraft:grass_block"}:
             continue
         props = Nbt(fields[b"states"], True).compound()
-        states = b"".join(state(*prop) for prop in props) + b"\0"
-        tag = (b"\x0a\0\0" + entry(8, b"name", text(name))
-               + entry(3, b"version", bytes([33, 60, 21, 1]))
-               + entry(10, b"states", states)
-               + entry(4, b"PMMPDataVersion", struct.pack("<q", 1)) + b"\0")
-        result += uint(index) + blob(tag)
+        # Chunk palettes use little-endian NBT. Player .dat files use big endian.
+        for endian in ("<", ">"):
+            states = b"".join(state(*prop) for prop in props) + b"\0"
+            block = (entry(8, b"name", text(name))
+                     + entry(3, b"version", struct.pack(endian + "i", 0x01153c21))
+                     + entry(10, b"states", states)
+                     + entry(4, b"PMMPDataVersion", struct.pack(endian + "q", 1)) + b"\0")
+            if endian == "<":
+                result += uint(index) + blob(b"\x0a\0\0" + block)
+            elif index in save_ids:
+                items += (entry(3, b"Id", struct.pack(">i", index))
+                          + entry(8, b"Name", text(save_ids[index].encode()))
+                          + entry(10, b"Block", block) + b"\0")
+    root = b"\x0a\0\0" + entry(9, b"Items", b"\x0a" + struct.pack(">i", len(save_ids)) + items) + b"\0"
+    (OUTPUT / "item_states.zlib").write_bytes(zlib.compress(root, 9))
     return zlib.compress(result, 9)
 
 
@@ -292,6 +302,6 @@ def batch(*packets):
     (0x139, read("jigsaw_structures_data.nbt")), (0x151, shapes())))
 (OUTPUT / "after.batch").write_bytes(batch(
     (0xa2, items()), (0x77, read("entity_identifiers.nbt")), (0x7a, biomes())))
-save_ids = set()
+save_ids = {}
 (OUTPUT / "creative.bin").write_bytes(creative(save_ids))
 (OUTPUT / "states.zlib").write_bytes(persisted_states(save_ids))

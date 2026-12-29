@@ -1,0 +1,187 @@
+//! Map network stacks to the named block compounds in Human::saveNBT().
+use super::{Inventory, Item, Stack, CATALOG, CURSOR, MAIN};
+use anyhow::{ensure, Context, Result};
+use fastnbt::Value;
+use flate2::read::ZlibDecoder;
+use serde::{Deserialize, Serialize};
+use std::{io::Read, sync::LazyLock};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Definition {
+    id: i32,
+    name: String,
+    block: Value,
+}
+static STATES: LazyLock<Vec<(Item, Definition)>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct Table {
+        #[serde(rename = "Items")]
+        items: Vec<Definition>,
+    }
+    let bytes = include_bytes!("../../../protocol/2259/item_states.zlib");
+    let mut raw = Vec::new();
+    ZlibDecoder::new(&bytes[..]).read_to_end(&mut raw).unwrap();
+    let table: Table = fastnbt::from_bytes(&raw).unwrap();
+    table
+        .items
+        .into_iter()
+        .map(|def| {
+            let item = CATALOG
+                .iter()
+                .find(|i| i.block as i32 == def.id)
+                .expect("invalid item registry");
+            (*item, def)
+        })
+        .collect()
+});
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct SavedStack {
+    slot: i8,
+    count: i8,
+    name: String,
+    damage: i16,
+    block: Value,
+    #[serde(rename = "PMMPDataVersion")]
+    version: i64,
+}
+impl Inventory {
+    pub(crate) fn save(&self) -> Result<(i32, Vec<SavedStack>)> {
+        let mut saved = Vec::new();
+        // Evacuate temporary cursor contents into the snapshot. Do not mutate a
+        // live player's cursor or network stack IDs during an autosave.
+        let mut slots = self.slots;
+        let mut cursor = slots[CURSOR];
+        for empty in [false, true] {
+            for slot in &mut slots[..MAIN] {
+                if cursor.count == 0 {
+                    break;
+                }
+                if (slot.count == 0) != empty || (!empty && slot.item != cursor.item) {
+                    continue;
+                }
+                let count = cursor.count.min(64 - slot.count);
+                if count != 0 {
+                    slot.add(cursor.remove(count)?, count)?;
+                }
+            }
+        }
+        if cursor.count > 0 {
+            eprintln!(
+                "No room for {} cursor items in saved inventory",
+                cursor.count
+            );
+        }
+        for (index, stack) in slots[..MAIN].iter().enumerate() {
+            if stack.count == 0 {
+                continue;
+            }
+            let (_, def) = STATES
+                .iter()
+                .find(|(item, _)| *item == stack.item)
+                .context("unknown block item")?;
+            saved.push(SavedStack {
+                slot: (index + 9) as i8,
+                count: stack.count as i8,
+                name: def.name.clone(),
+                block: def.block.clone(),
+                damage: 0,
+                version: 1,
+            });
+        }
+        Ok((self.selected.into(), saved))
+    }
+    pub(crate) fn restore(selected: i32, stacks: Vec<SavedStack>) -> Result<Self> {
+        ensure!((0..9).contains(&selected), "invalid selected slot");
+        let mut inv = Self {
+            selected: selected as u8,
+            ..Default::default()
+        };
+        for stack in stacks {
+            ensure!(
+                stack.version == 1
+                    && stack.damage == 0
+                    && (9..45).contains(&stack.slot)
+                    && (1..=64).contains(&stack.count),
+                "invalid saved stack"
+            );
+            let index = stack.slot as usize - 9;
+            ensure!(inv.slots[index].count == 0, "duplicate inventory slot");
+            let (item, _) = STATES
+                .iter()
+                .find(|(_, def)| def.name == stack.name && def.block == stack.block)
+                .context("unsupported saved block")?;
+            inv.slots[index] = Stack {
+                item: *item,
+                count: stack.count as u8,
+                id: inv.next_id,
+                request: 0,
+            };
+            inv.next_id += 1;
+        }
+        Ok(inv)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cursor_returns_without_changing_live_inventory() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.slots[1] = Stack {
+            item: CATALOG[0],
+            count: 60,
+            id: 1,
+            request: 0,
+        };
+        inv.slots[CURSOR] = Stack {
+            count: 10,
+            id: 2,
+            ..inv.slots[1]
+        };
+        let (selected, saved) = inv.save()?;
+        assert_eq!(inv.slots[CURSOR].count, 10);
+        assert_eq!(inv.slots[1].count, 60);
+        let restored = Inventory::restore(selected, saved)?;
+        assert_eq!(restored.slots[0].count, 6);
+        assert_eq!(restored.slots[1].count, 64);
+        assert_eq!(restored.slots[CURSOR].count, 0);
+        Ok(())
+    }
+    #[test]
+    fn saved_stacks_use_names_and_fresh_network_ids() -> Result<()> {
+        for item in CATALOG.iter() {
+            let mut inv = Inventory {
+                selected: 8,
+                ..Default::default()
+            };
+            let stack = Stack {
+                item: *item,
+                count: 64,
+                id: 90,
+                request: -9,
+            };
+            inv.slots[8] = stack;
+            inv.slots[35] = stack;
+            let (selected, saved) = inv.save()?;
+            assert_eq!(saved[0].slot, 17);
+            assert_eq!(saved[1].slot, 44);
+            assert!(Inventory::restore(selected, vec![saved[0].clone(); 2]).is_err());
+            let restored = Inventory::restore(selected, saved)?;
+            assert_eq!(
+                restored.hand().stack,
+                Stack {
+                    id: 1,
+                    request: 0,
+                    ..stack
+                }
+            );
+            assert_eq!(restored.slots[35].id, 2);
+        }
+        assert!(Inventory::restore(9, vec![]).is_err());
+        Ok(())
+    }
+}

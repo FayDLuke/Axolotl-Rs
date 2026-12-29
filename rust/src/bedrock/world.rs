@@ -68,12 +68,16 @@ fn level_settings(p: &mut Packet, s: &Settings) {
     p.raw(&[1, 0, 0, 0, 0, 0, 0, 0]); // new Nether, empty edu URI, no overrides
 }
 
-pub fn start_game(s: &Settings, actor: u32) -> Packet {
+pub(super) fn start_game(s: &Settings, actor: u32, pose: super::Pose) -> Packet {
     let mut p = Packet::new(0x0b);
     p.int(actor as i32);
     p.uint(actor);
     p.int(mode(&s.mode));
-    for f in spawn_position().into_iter().chain([0.0, 0.0]) {
+    for f in pose
+        .position
+        .into_iter()
+        .chain(pose.rotation.into_iter().take(2))
+    {
         p.float(f)
     }
     level_settings(&mut p, s);
@@ -136,6 +140,7 @@ impl View {
         &mut self,
         r: &mut Reader<'_>,
         settings: &Settings,
+        position: [i32; 3],
         output: &mut Vec<Packet>,
     ) -> Result<()> {
         let radius = r.int()?.clamp(2, settings.view_distance);
@@ -145,8 +150,7 @@ impl View {
             let mut updated = Packet::new(0x46);
             updated.int(radius);
             output.push(updated);
-            let (x, z) = self.center;
-            output.push(self.recenter([x * 16, SPAWN[1], z * 16]));
+            output.push(self.recenter(position));
         }
         Ok(())
     }

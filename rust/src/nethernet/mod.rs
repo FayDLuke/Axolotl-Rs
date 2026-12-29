@@ -11,8 +11,8 @@ mod sdp;
 
 use crate::{config::Settings, network::QueryInfo};
 use anyhow::{ensure, Context, Result};
+pub use config::File as Config;
 use config::Options;
-pub use config::Transport;
 use identity::Identity;
 use info::Info;
 use std::{
@@ -149,7 +149,12 @@ impl Hub {
 }
 
 impl Service {
-    pub fn start(s: &Settings, q: &QueryInfo, o: &Options) -> Result<Self> {
+    pub fn start(
+        s: &Settings,
+        q: &QueryInfo,
+        o: &Options,
+        player: crate::bedrock::PlayerOptions,
+    ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -157,10 +162,11 @@ impl Service {
         let hub = runtime.block_on(async {
             let http = http::Config::new(&o.builtin_signaling)?;
             let mut hub = Hub::new(s, q, o).await?;
-            Arc::get_mut(&mut hub)
+            let game = &mut Arc::get_mut(&mut hub)
                 .context("world must open before accepting sessions")?
-                .game
-                .open_world()?;
+                .game;
+            game.open_world()?;
+            game.open_profiles(std::path::Path::new("players"), player)?;
             let port = match o.builtin_signaling.port {
                 0 => s.port,
                 v => v,

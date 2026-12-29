@@ -7,6 +7,8 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 pub struct File {
     #[serde(default)]
     pub transport: Transport,
+    #[serde(default)]
+    pub player: crate::bedrock::PlayerOptions,
 }
 
 #[derive(Deserialize, Default)]
@@ -16,16 +18,16 @@ pub struct Transport {
     pub nethernet: Options,
 }
 
-impl Transport {
+impl File {
     pub fn read() -> Result<Self> {
         match std::fs::read_to_string("pocketmine.yml") {
-            Ok(text) => Ok(serde_yaml::from_str::<File>(&text)
-                .context("invalid pocketmine.yml")?
-                .transport),
+            Ok(text) => Ok(serde_yaml::from_str::<File>(&text).context("invalid pocketmine.yml")?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
     }
+}
+impl Transport {
     pub fn enabled(&self, kind: &str) -> bool {
         self.name
             .as_deref()

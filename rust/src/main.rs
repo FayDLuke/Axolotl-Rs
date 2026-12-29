@@ -129,7 +129,7 @@ fn main() -> Result<()> {
         },
     };
     let mut s = Settings::parse(&data)?;
-    let transport = nethernet::Transport::read()?;
+    let nethernet::Config { transport, player } = nethernet::Config::read()?;
     let raknet = transport.enabled("raknet");
     let nn = transport.enabled("nethernet");
     if !nn && !raknet {
@@ -164,7 +164,12 @@ fn main() -> Result<()> {
             .enabled
             .unwrap_or(true)
     {
-        Some(nethernet::Service::start(&s, &q, &transport.nethernet)?)
+        Some(nethernet::Service::start(
+            &s,
+            &q,
+            &transport.nethernet,
+            player,
+        )?)
     } else {
         None
     };

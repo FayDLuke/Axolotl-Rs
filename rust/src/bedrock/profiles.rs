@@ -1,0 +1,295 @@
+//! Gzipped big-endian player records. Only rewrite data created by this server.
+use super::{inventory::SavedStack, world, Game, Inventory, Player, Pose, Slot};
+use crate::config::{GameMode, Settings};
+use anyhow::{ensure, Context, Result};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Options {
+    pub save_player_data: bool,
+    pub verify_xuid: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            save_player_data: true,
+            verify_xuid: true,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct Data {
+    #[serde(rename = "AxolotlRsVersion")]
+    version: i32,
+    #[serde(rename = "LastKnownXUID")]
+    xuid: String,
+    #[serde(rename = "firstPlayed")]
+    first: i64,
+    #[serde(rename = "lastPlayed")]
+    last: i64,
+    #[serde(rename = "playerGameType")]
+    mode: i32,
+    level: String,
+    pos: [f64; 3],
+    motion: [f64; 3],
+    rotation: [f32; 2],
+    health: f32,
+    selected_inventory_slot: i32,
+    inventory: Vec<SavedStack>,
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+const LIMIT: u64 = 1024 * 1024;
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    let mut raw = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut raw)?;
+    ensure!(raw.len() <= LIMIT as usize, "oversized player data");
+    Ok(Some(raw))
+}
+fn decode(bytes: &[u8], xuid: &str, verify: bool) -> Result<Data> {
+    let mut raw = Vec::new();
+    GzDecoder::new(bytes)
+        .take(LIMIT + 1)
+        .read_to_end(&mut raw)?;
+    ensure!(raw.len() <= LIMIT as usize, "oversized player data");
+    let data: Data = fastnbt::from_bytes(&raw).context("invalid or unsupported player file")?;
+    ensure!(data.version == 1, "unknown player data version");
+    ensure!(!verify || xuid == data.xuid, "XUID does not match");
+    Ok(data)
+}
+impl Data {
+    fn pose(&self, world: &str) -> Result<Pose> {
+        if self.level != world {
+            return Ok(Pose::default());
+        }
+        let [x, y, z] = self.pos.map(|v| v as f32);
+        let y = y + world::EYE_HEIGHT;
+        let [yaw, pitch] = self.rotation;
+        ensure!(
+            x.abs() <= 30_000_000.0
+                && z.abs() <= 30_000_000.0
+                && y.abs() <= 4096.0
+                && pitch.is_finite()
+                && yaw.is_finite(),
+            "invalid saved pose"
+        );
+        Ok(Pose {
+            position: [x, y, z],
+            rotation: [pitch, yaw, yaw],
+        })
+    }
+}
+
+pub(super) struct Store {
+    dir: PathBuf,
+    verify: bool,
+    // Serialize snapshots with logout. Never hold the player list lock during disk I/O.
+    writes: Mutex<()>,
+}
+pub(super) struct Profile {
+    path: PathBuf,
+    first: i64,
+    revision: Mutex<Option<[u8; 32]>>,
+}
+impl Store {
+    pub fn open(dir: &Path, opts: Options) -> Result<Option<Self>> {
+        if !opts.save_player_data {
+            return Ok(None);
+        }
+        fs::create_dir_all(dir)?;
+        Ok(Some(Self {
+            dir: dir.into(),
+            verify: opts.verify_xuid,
+            writes: Mutex::new(()),
+        }))
+    }
+    pub fn load(&self, player: &Player, world: &str) -> Result<(Profile, Pose, Inventory)> {
+        let path = self
+            .dir
+            .join(format!("{}.dat", player.name.to_ascii_lowercase()));
+        let mut profile = Profile {
+            path,
+            first: now(),
+            revision: Mutex::new(None),
+        };
+        let Some(raw) = read(&profile.path)? else {
+            return Ok((profile, Pose::default(), Inventory::default()));
+        };
+        let data = decode(&raw, &player.xuid, self.verify)?;
+        let pose = data.pose(world)?;
+        let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
+        profile.first = data.first;
+        *profile.revision.get_mut().unwrap() = Some(Sha256::digest(&raw).into());
+        Ok((profile, pose, inventory))
+    }
+    pub fn save(&self, game: &Game) -> Result<()> {
+        let _guard = self.writes.lock().unwrap();
+        let slots: Vec<_> = game
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.active)
+            .cloned()
+            .collect();
+        let mut result = Ok(());
+        for slot in slots {
+            if let Err(e) = slot.save(&game.settings) {
+                eprintln!("Failed to save {}: {e:#}", slot.player.name);
+                result = Err(e);
+            }
+        }
+        result
+    }
+    pub fn logout(&self, game: &Game, player: &Player) {
+        let _guard = self.writes.lock().unwrap();
+        let slot = game.players.lock().unwrap().get(&player.uuid).cloned();
+        if let Some(slot) = slot.filter(|s| s.active) {
+            if let Err(e) = slot.save(&game.settings) {
+                eprintln!("Failed to save {}: {e:#}", player.name);
+            }
+        }
+        // A new login can reserve the name only after the write completes.
+        game.players.lock().unwrap().remove(&player.uuid);
+    }
+}
+impl Slot {
+    fn save(&self, settings: &Settings) -> Result<()> {
+        let profile = self.profile.as_ref().context("missing player profile")?;
+        let [x, y, z] = self.pose.position;
+        let [pitch, yaw, _] = self.pose.rotation;
+        let (selected_inventory_slot, inventory) = self.inventory.save()?;
+        let data = Data {
+            version: 1,
+            xuid: self.player.xuid.clone(),
+            first: profile.first,
+            last: now(),
+            mode: match settings.mode {
+                GameMode::Spectator => 3,
+                _ => world::mode(&settings.mode),
+            },
+            level: settings.world.clone(),
+            pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),
+            motion: [0.0; 3],
+            rotation: [yaw, pitch],
+            health: 20.0,
+            selected_inventory_slot,
+            inventory,
+        };
+        profile.write(&data)
+    }
+}
+impl Profile {
+    fn write(&self, data: &Data) -> Result<()> {
+        let mut revision = self.revision.lock().unwrap();
+        let current = read(&self.path)?.map(|raw| Sha256::digest(raw).into());
+        ensure!(current == *revision, "player file changed outside server");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&fastnbt::to_bytes(data)?)?;
+        let bytes = encoder.finish()?;
+        let temp = self.path.with_extension(format!(
+            "dat.{}.tmp",
+            getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))?
+        ));
+        let mut file = File::create_new(&temp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            if revision.is_some() {
+                fs::rename(&temp, &self.path)?;
+            } else {
+                fs::hard_link(&temp, &self.path)?;
+                fs::remove_file(&temp)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result?;
+        *revision = Some(Sha256::digest(bytes).into());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn guard_xuid_world_and_external_files() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("axolotl-profile-{}", getrandom::u64().unwrap()));
+        let opts: Options = serde_yaml::from_str("save-player-data: false")?;
+        assert!(Store::open(&dir, opts)?.is_none());
+        assert!(!dir.exists());
+        let mut store = Store::open(&dir, Options::default())?.unwrap();
+        let mut player = Player {
+            name: "Test 1".into(),
+            uuid: Uuid::nil(),
+            xuid: "123".into(),
+            skin: vec![],
+        };
+        let (profile, _, _) = store.load(&player, "flat")?;
+        let data = Data {
+            version: 1,
+            xuid: player.xuid.clone(),
+            first: 123,
+            last: 456,
+            mode: 0,
+            health: 20.0,
+            level: "flat".into(),
+            pos: [-35.0, 10.0, 2.25],
+            rotation: [10.0, 15.0],
+            motion: [0.0; 3],
+            selected_inventory_slot: 5,
+            inventory: vec![],
+        };
+        profile.write(&data)?;
+        let path = dir.join("test 1.dat");
+        let bytes = fs::read(&path)?;
+        assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+        let mut raw = Vec::new();
+        GzDecoder::new(&bytes[..]).read_to_end(&mut raw)?;
+        let fields: std::collections::HashMap<String, fastnbt::Value> = fastnbt::from_bytes(&raw)?;
+        assert_eq!(fields["firstPlayed"], fastnbt::Value::Long(123));
+        assert_eq!(fields["SelectedInventorySlot"], fastnbt::Value::Int(5));
+        assert_eq!(
+            fields["Pos"],
+            fastnbt::Value::List(data.pos.into_iter().map(fastnbt::Value::Double).collect())
+        );
+        assert_eq!(store.load(&player, "flat")?.1.block(), [-35, 10, 2]);
+        assert_eq!(store.load(&player, "other")?.1, Pose::default());
+        player.xuid.clear();
+        assert!(store.load(&player, "flat").is_err());
+        store.verify = false;
+        assert_eq!(store.load(&player, "flat")?.0.first, 123);
+        fs::write(&path, b"foreign file")?;
+        assert!(profile.write(&data).is_err());
+        assert!(store.load(&player, "flat").is_err());
+        assert_eq!(fs::read(&path)?, b"foreign file");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

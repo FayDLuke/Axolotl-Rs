@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    position: [f32; 3],
-    rotation: [f32; 3],
+    pub(super) position: [f32; 3],
+    pub(super) rotation: [f32; 3],
 }
 impl Default for Pose {
     fn default() -> Self {
@@ -132,7 +132,7 @@ fn spawn(slot: &Slot, mode: &GameMode, op: bool) -> Packet {
     p.uint(slot.actor);
     p.string("");
     slot.pose.write(&mut p, true);
-    slot.hand.stack.write(&mut p);
+    slot.inventory.hand().stack.write(&mut p);
     p.int(world::mode(mode));
     p.raw(&[1, 4, 4, 4]); // one name tag, string metadata with matching inner type
     p.string(&slot.player.name);
@@ -194,7 +194,10 @@ impl Peers {
                 }
                 continue;
             }
-            match self.visible.insert(actor, (slot.pose, slot.hand)) {
+            match self
+                .visible
+                .insert(actor, (slot.pose, slot.inventory.hand()))
+            {
                 None => output.push(spawn(
                     slot,
                     mode,
@@ -204,8 +207,8 @@ impl Peers {
                     if pose != slot.pose {
                         output.push(slot.pose.movement(actor));
                     }
-                    if hand != slot.hand {
-                        output.push(slot.hand.equipment(actor));
+                    if hand != slot.inventory.hand() {
+                        output.push(slot.inventory.hand().equipment(actor));
                     }
                 }
             }

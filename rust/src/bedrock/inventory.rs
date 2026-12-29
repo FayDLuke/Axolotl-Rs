@@ -1,7 +1,9 @@
 //! Bedrock InventoryManager and transactional stack requests for block items.
+mod storage;
 use super::wire::{Packet, Reader};
 use anyhow::{ensure, Context, Result};
 use std::{collections::BTreeMap, sync::LazyLock};
+pub(super) use storage::SavedStack;
 
 const CREATIVE: &[u8] = include_bytes!("../../protocol/2259/creative.bin");
 const MAIN: usize = 36;

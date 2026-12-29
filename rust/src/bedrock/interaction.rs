@@ -248,14 +248,9 @@ impl Session<'_> {
             self.place(placement, out)
         }
         if let Some(request) = input.request {
-            out.push(self.inventory.embedded(request, self.creative()));
-            self.game
-                .players
-                .lock()
-                .unwrap()
-                .get_mut(&uuid)
-                .unwrap()
-                .hand = self.inventory.hand();
+            let creative = self.creative();
+            out.push(std::sync::Arc::make_mut(&mut self.inventory).embedded(request, creative));
+            self.sync_inventory();
         }
         for pos in input.breaks {
             self.destroy(pos, out)
