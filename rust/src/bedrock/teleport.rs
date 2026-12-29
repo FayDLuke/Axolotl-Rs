@@ -15,7 +15,7 @@ fn number(s: &str) -> Result<f32, &'static str> {
         .ok_or("Invalid coordinate")
 }
 
-fn coordinate(text: &str, origin: f32, min: f32, max: f32) -> Result<f32, &'static str> {
+pub(super) fn coordinate(text: &str, origin: f32, min: f32, max: f32) -> Result<f32, &'static str> {
     let value = match text.strip_prefix('~') {
         Some("") => origin,
         Some(delta) => origin + number(delta)?,

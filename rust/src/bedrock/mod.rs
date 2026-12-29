@@ -27,6 +27,7 @@ mod packs;
 use inventory::Inventory;
 #[cfg(test)]
 pub use packs::fixture;
+mod particles;
 mod peers;
 mod player;
 mod profiles;
@@ -121,6 +122,7 @@ pub struct Game {
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
+    particles: broadcast::Sender<particles::Particle>,
     messages: broadcast::Sender<String>,
     access: RwLock<access::Access>,
 }
@@ -132,7 +134,7 @@ impl Game {
     pub fn open_world(&mut self) -> Result<()> {
         self.terrain.environment.get_mut().unwrap().seed = match self.settings.seed {
             Some(seed) => seed,
-            None => getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))? as i64,
+            None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
         self.terrain
             .attach(std::path::Path::new("worlds"), &self.settings.world)?;
@@ -170,6 +172,7 @@ impl Game {
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
             access: RwLock::new(access::Access::open(std::path::Path::new("."), settings)?),
+            particles: broadcast::channel(1024).0,
             messages: broadcast::channel(128).0,
         })
     }
@@ -265,6 +268,7 @@ pub struct Session<'a> {
     items: drops::Visible,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
+    particles: Option<broadcast::Receiver<particles::Particle>>,
     updates: broadcast::Receiver<Pos>,
     edits: usize,
     download: packs::Download,
@@ -319,6 +323,7 @@ impl<'a> Session<'a> {
             items: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
+            particles: None,
             updates: game.terrain.subscribe(),
             edits: 0,
             download: Default::default(),
@@ -531,6 +536,9 @@ impl<'a> Session<'a> {
         } else {
             output.extend(self.view.tick(terrain));
         }
+        if let Some(rx) = &mut self.particles {
+            particles::receive(rx, &self.view, &mut output);
+        }
         if let Some(rx) = &mut self.messages {
             for _ in 0..16 {
                 match rx.try_recv() {
@@ -633,6 +641,7 @@ impl<'a> Session<'a> {
                         .get_mut(&player.uuid)
                         .unwrap()
                         .active = true;
+                    self.particles = Some(self.game.particles.subscribe());
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
                     output.push(player::metadata(self.actor, false));

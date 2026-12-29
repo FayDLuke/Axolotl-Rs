@@ -81,6 +81,12 @@ const COMMANDS: &[Command] = &[
         false,
         "unban-ip"
     ),
+    command!(
+        "particle",
+        " <name> <x y z> <dx dy dz> [count] [data]",
+        "Spawn particles",
+        false
+    ),
     command!("plugins", "", "List loaded plugins", false, "pl"),
     command!("save-all", "", "Save players and world changes", false),
     command!("save-off", "", "Disable automatic saving", false),

@@ -14,8 +14,8 @@ const SIZE: usize = MAIN + 1;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
-    id: i16,
-    block: u32,
+    pub(super) id: i16,
+    pub(super) block: u32,
 }
 
 fn catalog() -> Result<Vec<Item>> {

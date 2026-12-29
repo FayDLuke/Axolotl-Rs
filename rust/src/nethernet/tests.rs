@@ -1447,3 +1447,38 @@ async fn xp_command_persistence_death_orbs_and_pickup() -> Result<()> {
     fs::remove_dir_all(&profiles.0)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn particles_respect_known_chunks_and_command_limits() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    assert!(game
+        .targeted(Some("Bob"), "particle", "heart ~ ~ ~ 0 0 0")
+        .contains("permission"));
+    assert!(game
+        .targeted(None, "particle", "heart 0 5 0 0 0 0 513")
+        .contains("limit"));
+    assert!(game
+        .targeted(None, "particle", "heart 0 5 0 NaN 0 0 1")
+        .contains("Usage"));
+    game.targeted(None, "particle", "smoke 512 5 512 0 0 0");
+    assert!(game
+        .targeted(None, "particle", "heart 0.5 5 0.5 0 0 0 3 2")
+        .contains("Spawned 3"));
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        let effects = packets
+            .iter()
+            .filter(|p| p.0[0] == 0x19)
+            .collect::<Vec<_>>();
+        assert_eq!(effects.len(), 3);
+        let mut r = wire::Reader(&effects[0].0[1..]);
+        assert_eq!(r.int()?, 0x4000 | 20);
+        assert_eq!([r.float()?, r.float()?, r.float()?], [0.5, 5., 0.5]);
+        assert_eq!(r.int()?, 2);
+        r.end()?;
+        assert!(s.tick().iter().all(|p| p.0[0] != 0x19));
+    }
+    Ok(())
+}
