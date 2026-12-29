@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -203,7 +203,8 @@ impl Packs {
 pub struct Download {
     metadata: bool,
     requested: HashSet<Uuid>,
-    sent: HashSet<(Uuid, u32)>,
+    queued: HashSet<(Uuid, u32)>,
+    pending: VecDeque<(Uuid, u32)>,
 }
 impl Download {
     pub fn request(
@@ -226,7 +227,7 @@ impl Download {
         }
         Ok(())
     }
-    pub async fn chunk(&mut self, manager: &Packs, r: &mut Reader<'_>) -> Result<Packet> {
+    pub fn enqueue(&mut self, manager: &Packs, r: &mut Reader<'_>) -> Result<()> {
         let pack = manager.find(r.string()?)?;
         let index = u32::from_le_bytes(r.take(4)?.try_into()?);
         r.end()?;
@@ -234,12 +235,28 @@ impl Download {
         ensure!(
             self.requested.contains(&pack.id)
                 && offset < pack.size
-                && self.sent.insert((pack.id, index)),
+                && self.queued.insert((pack.id, index)),
             "invalid resource pack chunk"
         );
+        self.pending.push_back((pack.id, index));
+        Ok(())
+    }
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    // Only allocate, read and compress this chunk after the preceding receipt.
+    pub async fn next(&mut self, manager: &Packs) -> Result<Option<Vec<u8>>> {
+        let Some((id, index)) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        let pack = manager
+            .packs
+            .iter()
+            .find(|p| p.id == id)
+            .context("missing pack")?;
+        let offset = u64::from(index) * u64::from(CHUNK);
         let n = (pack.size - offset).min(u64::from(CHUNK)) as usize;
         let file = pack.file.clone();
-        let id = pack.id;
         tokio::task::spawn_blocking(move || {
             let mut p = Packet::new(0x53);
             p.string(&id.to_string());
@@ -251,7 +268,8 @@ impl Download {
             let mut file = file.lock().unwrap();
             file.seek(SeekFrom::Start(offset))?;
             file.read_exact(&mut p.0[start..])?;
-            Ok(p)
+            drop(file);
+            super::wire::encode(&[p]).map(Some)
         })
         .await?
     }
@@ -319,10 +337,7 @@ pub mod fixture {
         let mut request = Packet::default();
         request.string(ID);
         request.raw(&0u32.to_le_bytes());
-        assert!(transfer
-            .chunk(&manager, &mut Reader(&request.0))
-            .await
-            .is_err());
+        assert!(transfer.enqueue(&manager, &mut Reader(&request.0)).is_err());
         let mut list = Packet::default();
         list.uint(1);
         list.string(ID);
@@ -330,18 +345,19 @@ pub mod fixture {
         assert!(transfer
             .request(&manager, &mut Reader(&list.0), &mut Vec::new())
             .is_err());
-        transfer.chunk(&manager, &mut Reader(&request.0)).await?;
-        assert!(transfer
-            .chunk(&manager, &mut Reader(&request.0))
-            .await
-            .is_err());
+        transfer.enqueue(&manager, &mut Reader(&request.0))?;
+        assert!(transfer.pending());
+        let chunk = transfer.next(&manager).await?.unwrap();
+        assert_eq!(
+            super::super::wire::split(&super::super::wire::decode(&chunk)?)?[0].0,
+            0x53
+        );
+        assert!(transfer.next(&manager).await?.is_none());
+        assert!(transfer.enqueue(&manager, &mut Reader(&request.0)).is_err());
         let mut invalid = Packet::default();
         invalid.string(ID);
         invalid.raw(&2u32.to_le_bytes());
-        assert!(transfer
-            .chunk(&manager, &mut Reader(&invalid.0))
-            .await
-            .is_err());
+        assert!(transfer.enqueue(&manager, &mut Reader(&invalid.0)).is_err());
         let stack = manager.stack();
         let mut r = Reader(&stack.0);
         assert_eq!(r.take(3)?, [7, 0, 8]);

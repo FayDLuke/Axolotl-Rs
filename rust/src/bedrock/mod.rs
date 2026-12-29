@@ -235,6 +235,9 @@ impl<'a> Session<'a> {
             messages: None,
         }
     }
+    pub async fn next_pack_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        self.download.next(&self.game.packs).await
+    }
     pub fn ready(&self) -> bool {
         matches!(self.phase, Phase::Ready | Phase::Playing)
     }
@@ -362,8 +365,7 @@ impl<'a> Session<'a> {
                     continue;
                 }
                 0x54 if self.phase == Phase::Packs => {
-                    ensure!(output.len() < 4, "too many concurrent resource chunks");
-                    output.push(self.download.chunk(&self.game.packs, &mut r).await?);
+                    self.download.enqueue(&self.game.packs, &mut r)?;
                 }
                 8 => {
                     let ordinal = r.uint()?;
@@ -374,6 +376,10 @@ impl<'a> Session<'a> {
                                 .request(&self.game.packs, &mut r, &mut output)?
                         }
                         (2, "downloadingfinished") if self.phase == Phase::Packs => {
+                            ensure!(
+                                !self.download.pending(),
+                                "premature resource pack completion"
+                            );
                             self.phase = Phase::Stack;
                             output.push(self.game.packs.stack());
                         }

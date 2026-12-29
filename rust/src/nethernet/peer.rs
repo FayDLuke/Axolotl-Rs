@@ -238,11 +238,11 @@ async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> 
     let request = timeout(Duration::from_secs(10), channel.recv()).await??;
     let response = settings_response(&request, profile)
         .ok_or_else(|| anyhow::anyhow!("expected settings request"))?;
-    channel.send(&response).await?;
     if response[0] == 5 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        timeout(Duration::from_secs(1), channel.send_with_receipt(&response)).await??;
         return Ok(());
     }
+    channel.send(&response).await?;
     let handshake = async {
         // A large resource pack can take longer than the login timeout. Only
         // reset the deadline on transfer progress, never on idle latency pings.
@@ -253,16 +253,15 @@ async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> 
             let output = session.receive(&frame).await?;
             let progress = output
                 .iter()
-                .any(|p| matches!(p.0.first(), Some(6 | 7 | 0x52 | 0x53)));
+                .any(|p| matches!(p.0.first(), Some(6 | 7 | 0x52)));
             if !output.is_empty() {
-                let data = if output.iter().any(|p| p.0.len() >= 65536) {
-                    tokio::task::spawn_blocking(move || wire::encode(&output)).await??
-                } else {
-                    wire::encode(&output)?
-                };
-                channel.send(&data).await?;
+                channel.send(&wire::encode(&output)?).await?;
             }
             if progress {
+                deadline = tokio::time::Instant::now() + window;
+            }
+            while let Some(data) = session.next_pack_chunk().await? {
+                tokio::time::timeout_at(deadline, channel.send_with_receipt(&data)).await??;
                 deadline = tokio::time::Instant::now() + window;
             }
         }
@@ -273,8 +272,8 @@ async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> 
         Ok(Err(_)) => "Login failed",
         Err(_) => "Login timed out",
     };
-    channel.send(&wire::encode(&[disconnect(message)])?).await?;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let data = wire::encode(&[disconnect(message)])?;
+    timeout(Duration::from_secs(1), channel.send_with_receipt(&data)).await??;
     Ok(())
 }
 

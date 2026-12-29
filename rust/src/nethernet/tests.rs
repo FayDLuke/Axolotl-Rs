@@ -80,7 +80,7 @@ async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
         expected = Some(frame[0] - 1);
     }
 }
-async fn exchange(lan: bool) -> Result<()> {
+async fn exchange(lan: bool, protocol: u32) -> Result<()> {
     let key = TempKey::new();
     let mut s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
     s.online = !lan;
@@ -172,13 +172,20 @@ async fn exchange(lan: bool) -> Result<()> {
         .context("open data channels")??;
     // The first Bedrock batch spans two countdown segments.
     reliable.send(&Bytes::from_static(&[1, 6, 0xc1, 1])).await?;
-    reliable
-        .send(&Bytes::from_static(&[0, 0, 0, 8, 211]))
-        .await?;
+    let mut version = vec![0];
+    version.extend(protocol.to_be_bytes());
+    reliable.send(&Bytes::from(version)).await?;
     let response = timeout(Duration::from_secs(4), rx.recv())
         .await
         .context("NetworkSettings response")?
         .unwrap();
+    if protocol < crate::network::PROTOCOL {
+        assert_eq!(&response[..], &[0, 5, 2, 0, 0, 0, 1]);
+        assert!(hub.game.names().is_empty());
+        client.close().await?;
+        hub.stop.send_replace(true);
+        return Ok(());
+    }
     assert_eq!(
         &response[..],
         &[0, 13, 0x8f, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
@@ -211,13 +218,22 @@ async fn exchange(lan: bool) -> Result<()> {
         assert_eq!(fields.bytes()?, openssl::sha::sha256(&original));
         assert_eq!(fields.take(2)?, [0, 6]);
         fields.end()?;
-        let mut received = Vec::new();
+        // Request both chunks in one Bedrock batch. Responses are individually
+        // framed and the sender must wait for the first SCTP receipt.
+        let mut requests = Vec::new();
         for index in 0..2u32 {
             let mut request = Packet::new(0x54);
             request.string(ID);
             request.raw(&index.to_le_bytes());
-            reliable.send(&frame(request)?).await?;
+            requests.push(request);
+        }
+        let mut data = vec![0];
+        data.extend(wire::encode(&requests)?);
+        reliable.send(&Bytes::from(data)).await?;
+        let mut received = Vec::new();
+        for index in 0..2u32 {
             let response = batch(&mut rx).await?;
+            assert_eq!(wire::split(&response)?.len(), 1);
             let (id, mut fields) = wire::split(&response)?.pop().unwrap();
             assert_eq!(id, 0x53);
             assert_eq!(fields.string()?, ID);
@@ -345,20 +361,38 @@ async fn exchange(lan: bool) -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires loopback TCP and UDP"]
+async fn outdated_client_receives_rejection_before_close() {
+    timeout(
+        Duration::from_secs(18),
+        exchange(false, crate::network::PROTOCOL - 1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires loopback TCP and UDP"]
 async fn http_signed_webrtc_exchange() {
-    timeout(Duration::from_secs(18), exchange(false))
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(
+        Duration::from_secs(18),
+        exchange(false, crate::network::PROTOCOL),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires loopback TCP and UDP"]
 async fn lan_signed_webrtc_exchange() {
-    timeout(Duration::from_secs(18), exchange(true))
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(
+        Duration::from_secs(18),
+        exchange(true, crate::network::PROTOCOL),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 }
 
 fn php(mode: &str, bytes: &[u8]) -> Vec<u8> {
