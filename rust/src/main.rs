@@ -267,6 +267,9 @@ fn main() -> Result<()> {
         }
         tick += 1;
         tasks.heartbeat(tick, &mut server);
+        if let Some(n) = &server.nethernet {
+            n.tick_entities();
+        }
         if autosave && tick % 6000 == 0 {
             if let Some(service) = &server.nethernet {
                 service.autosave()

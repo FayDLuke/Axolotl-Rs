@@ -1,0 +1,224 @@
+//! ItemEntity simulation. Advance once per server tick, independent of viewer count.
+use super::{
+    inventory::{Change, Request, Stack},
+    wire::Packet,
+    world::{View, AIR, EYE_HEIGHT},
+    Game, Pose, Session, Terrain,
+};
+use crate::config::GameMode;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{atomic::Ordering, Arc, Mutex},
+};
+
+const MAX_DROPS: usize = 512;
+#[derive(Default)]
+pub(super) struct Drops(Mutex<BTreeMap<u32, Entity>>);
+#[derive(Default)]
+pub(super) struct Visible(HashMap<u32, ([f32; 3], u8)>);
+
+struct Entity {
+    stack: Stack,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    grounded: bool,
+    delay: u16,
+    lifetime: u16,
+    taken: Option<u32>,
+}
+impl Entity {
+    fn new(stack: Stack, position: [f32; 3], velocity: [f32; 3], delay: u16) -> Self {
+        Self {
+            stack,
+            position,
+            velocity,
+            grounded: false,
+            delay,
+            lifetime: 6000,
+            taken: None,
+        }
+    }
+    fn thrown(stack: Stack, pose: Pose) -> Self {
+        let mut position = pose.position;
+        position[1] += 1.3 - EYE_HEIGHT;
+        let [pitch, yaw, _] = pose.rotation.map(f32::to_radians);
+        Self::new(
+            stack,
+            position,
+            [
+                -pitch.cos() * yaw.sin() * 0.4,
+                -pitch.sin() * 0.4,
+                pitch.cos() * yaw.cos() * 0.4,
+            ],
+            40,
+        )
+    }
+    fn step(&mut self, terrain: &Terrain) {
+        self.velocity[1] = (self.velocity[1] - 0.04).max(-1.0);
+        self.grounded = false;
+        for axis in [1, 0, 2] {
+            let v = self.velocity[axis];
+            if v == 0.0 {
+                continue;
+            }
+            let mut next = self.position;
+            next[axis] += v;
+            let block = next.map(|n| n.floor() as i32);
+            if terrain.get(block) == AIR {
+                self.position = next;
+                self.velocity[axis] *= 0.98;
+            } else {
+                if axis == 1 && v < 0.0 {
+                    self.position[1] = (block[1] + 1) as f32;
+                    self.grounded = true;
+                }
+                self.velocity[axis] = 0.0;
+            }
+            if axis != 1 && self.grounded {
+                self.velocity[axis] *= 0.6;
+                if self.velocity[axis].abs() < 0.001 {
+                    self.velocity[axis] = 0.0
+                }
+            }
+        }
+    }
+    fn nearby(&self, pose: Pose) -> bool {
+        let [x, y, z] = pose.position;
+        let [a, b, c] = self.position;
+        (x - a).abs() <= 1.425
+            && (z - c).abs() <= 1.425
+            && (-0.75..=2.3).contains(&(b - (y - EYE_HEIGHT)))
+    }
+    fn spawn(&self, actor: u32) -> Packet {
+        let mut p = Packet::new(0x0f);
+        p.int(actor as i32);
+        p.uint(actor);
+        self.stack.write(&mut p);
+        for f in self.position.into_iter().chain(self.velocity) {
+            p.float(f)
+        }
+        p.raw(&[0, 0]); // no extra metadata, not fishing
+        p
+    }
+    fn movement(&self, actor: u32) -> Packet {
+        let mut p = Packet::new(0x12);
+        p.uint(actor);
+        p.raw(&[self.grounded as u8]);
+        for f in self.position {
+            p.float(f)
+        }
+        p.raw(&[0; 3]);
+        p
+    }
+}
+
+impl Game {
+    pub fn tick_entities(&self) {
+        // Use the same lock order as inventory transactions so a pickup cannot
+        // be claimed twice, even by players ticking on different WebRTC workers.
+        let mut players = self.players.lock().unwrap();
+        let mut drops = self.drops.0.lock().unwrap();
+        drops.retain(|_, e| {
+            e.lifetime = e.lifetime.saturating_sub(1);
+            if e.lifetime == 0 || e.position[1] < -64.0 {
+                return false;
+            }
+            if e.taken.is_some() {
+                return true;
+            }
+            e.step(&self.terrain);
+            e.delay = e.delay.saturating_sub(1);
+            if e.delay != 0 {
+                return true;
+            }
+            for s in players
+                .values_mut()
+                .filter(|s| s.active && s.mode != GameMode::Spectator)
+            {
+                if !e.nearby(s.pose) {
+                    continue;
+                }
+                let mut inventory = (*s.inventory).clone();
+                let Ok((_, given)) =
+                    inventory.apply_command(Change::Give(e.stack.item, u16::from(e.stack.count)))
+                else {
+                    continue;
+                };
+                if given == 0 {
+                    continue;
+                }
+                s.inventory = Arc::new(inventory);
+                s.inventory_dirty = true;
+                e.stack.count -= given as u8;
+                if e.stack.count == 0 {
+                    e.taken = Some(s.actor);
+                    e.lifetime = 5;
+                    break;
+                }
+            }
+            true
+        });
+    }
+}
+impl Session<'_> {
+    pub(super) fn stacks(&mut self, requests: Vec<Request>) -> Packet {
+        let mut players = self.game.players.lock().unwrap();
+        let slot = players
+            .get_mut(&self.player.as_ref().unwrap().uuid)
+            .unwrap();
+        let mut drops = self.game.drops.0.lock().unwrap();
+        let capacity = if self.playing() && slot.mode != GameMode::Spectator {
+            (MAX_DROPS - drops.len()).min(32 - self.edits)
+        } else {
+            0
+        };
+        let creative = self.playing() && slot.mode == GameMode::Creative;
+        let (packet, thrown) =
+            Arc::make_mut(&mut slot.inventory).batch(requests, creative, capacity);
+        self.edits += thrown.len();
+        for stack in thrown {
+            let id = self.game.next_actor.fetch_add(1, Ordering::Relaxed);
+            drops.insert(id, Entity::thrown(stack, slot.pose));
+        }
+        packet
+    }
+}
+fn remove(id: u32) -> Packet {
+    let mut p = Packet::new(0xe);
+    p.int(id as i32);
+    p
+}
+impl Visible {
+    pub fn update(&mut self, pool: &Drops, view: &View, output: &mut Vec<Packet>) {
+        let drops = pool.0.lock().unwrap();
+        self.0.retain(|&id, _| {
+            if let Some(e) = drops.get(&id) {
+                if let Some(taker) = e.taken {
+                    let mut p = Packet::new(0x11);
+                    p.uint(id);
+                    p.uint(taker);
+                    output.push(p);
+                } else if view.contains(e.position.map(|x| x.floor() as i32)) {
+                    return true;
+                }
+            }
+            output.push(remove(id));
+            false
+        });
+        for (&id, e) in drops.iter() {
+            if e.taken.is_some() || !view.contains(e.position.map(|x| x.floor() as i32)) {
+                continue;
+            }
+            let state = (e.position, e.stack.count);
+            match self.0.insert(id, state) {
+                None => output.push(e.spawn(id)),
+                Some((_, count)) if count != e.stack.count => {
+                    output.push(remove(id));
+                    output.push(e.spawn(id));
+                }
+                Some((position, _)) if position != e.position => output.push(e.movement(id)),
+                _ => {}
+            }
+        }
+    }
+}

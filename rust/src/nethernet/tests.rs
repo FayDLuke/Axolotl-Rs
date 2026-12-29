@@ -813,3 +813,71 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     fs::remove_dir_all(&profiles.0)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn drop_and_pickup_share_actor_and_respect_delay() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    assert!(game
+        .targeted(None, "give", "Alice dirt 3")
+        .contains("Gave 3"));
+    a.tick();
+    b.tick();
+    let mut request = Packet::new(0x93);
+    request.uint(1);
+    request.int(-1);
+    request.uint(1);
+    request.raw(&[3, 3, 2, 12, 0, 0]);
+    request.raw(&1i32.to_le_bytes());
+    request.raw(&[0; 6]);
+    let response = a.receive(&wire::encode(&[request])?).await?;
+    assert_eq!(response[0].0[3], 0);
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 1"));
+    for s in [&mut a, &mut b] {
+        let first = s.tick();
+        let item = first.iter().find(|p| p.0[0] == 0xf).unwrap();
+        assert_eq!(&item.0[..3], &[15, 6, 3]);
+        assert_eq!(&item.0[5..10], &[2, 0, 0, 1, 2]);
+        assert!(s.tick().is_empty());
+    }
+    // Walk Bob to the landing location. Ticking two viewers does not advance time.
+    let mut input = Packet::new(0x90);
+    for f in [0., 0., 0.5, 5.62, 4., 0., 0., 0.] {
+        input.float(f)
+    }
+    input.raw(&[0; 58]);
+    b.receive(&wire::encode(&[input])?).await?;
+    for _ in 0..39 {
+        game.tick_entities();
+    }
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        let movement = packets.iter().find(|p| p.0[0] == 0x12).unwrap();
+        assert_eq!(&movement.0[..3], &[0x12, 3, 1]);
+        assert_eq!(&movement.0[7..11], &4f32.to_le_bytes());
+    }
+    assert!(game
+        .targeted(None, "clear", "Bob dirt 0")
+        .contains("Found 0"));
+    game.tick_entities();
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        assert!(packets.iter().any(|p| p.0 == [0x11, 3, 2]));
+        assert!(packets.iter().any(|p| p.0 == [0x0e, 6]));
+    }
+    for _ in 0..20 {
+        game.tick_entities();
+    }
+    assert!(game
+        .targeted(None, "clear", "Bob dirt 0")
+        .contains("Found 2"));
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 1"));
+    Ok(())
+}

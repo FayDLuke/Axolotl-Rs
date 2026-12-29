@@ -49,12 +49,20 @@ static CATALOG: LazyLock<Vec<Item>> =
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Stack {
-    item: Item,
-    count: u8,
+    pub(super) item: Item,
+    pub(super) count: u8,
     id: i32,
     request: i32,
 }
 impl Stack {
+    pub(super) fn loose(item: Item, count: u8) -> Self {
+        Self {
+            item,
+            count,
+            id: 1,
+            request: 0,
+        } // ItemStackWrapper::legacy
+    }
     pub fn write(self, p: &mut Packet) {
         p.raw(&self.item.id.to_le_bytes());
         p.raw(&u16::from(self.count).to_le_bytes());
@@ -139,6 +147,7 @@ enum Action {
     Transfer(u8, Slot, Slot),
     Swap(Slot, Slot),
     Destroy(u8, Slot),
+    Drop(u8, Slot),
     Unsupported,
 }
 pub(super) struct Request {
@@ -146,6 +155,15 @@ pub(super) struct Request {
     actions: Vec<Action>,
 }
 impl Request {
+    pub(super) fn read_batch(r: &mut Reader<'_>) -> Result<Vec<Self>> {
+        let count = r.uint()?;
+        ensure!(count <= 80, "too many inventory requests");
+        let requests = (0..count)
+            .map(|_| Self::read(r))
+            .collect::<Result<Vec<_>>>()?;
+        r.end()?;
+        Ok(requests)
+    }
     pub(super) fn read(r: &mut Reader<'_>) -> Result<Self> {
         let id = r.int()?;
         let count = r.uint()?;
@@ -156,10 +174,9 @@ impl Request {
                 (0, 0) | (1, 1) => Action::Transfer(r.byte()?, Slot::read(r)?, Slot::read(r)?),
                 (2, 2) => Action::Swap(Slot::read(r)?, Slot::read(r)?),
                 (3, 3) => {
-                    r.byte()?;
-                    Slot::read(r)?;
-                    r.byte()?;
-                    Action::Unsupported
+                    let action = Action::Drop(r.byte()?, Slot::read(r)?);
+                    r.flag()?;
+                    action
                 }
                 (4, 4) => Action::Destroy(r.byte()?, Slot::read(r)?),
                 (9, 11) => {
@@ -266,7 +283,17 @@ impl Inventory {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn apply(&mut self, req: &Request, creative: bool) -> Result<Changes> {
+        Ok(self.stage(req, creative, 0)?.0)
+    }
+    fn stage(
+        &mut self,
+        req: &Request,
+        creative: bool,
+        capacity: usize,
+    ) -> Result<(Changes, Vec<Stack>)> {
+        let mut dropped = Vec::new();
         ensure!(req.id < 0 && req.id & 1 != 0, "invalid stack request ID");
         let mut staged = self.slots;
         let mut updates = Changes::new();
@@ -313,6 +340,11 @@ impl Inventory {
                     staged[check(dest)?].add(item, count)?;
                 }
                 Action::Swap(a, b) => staged.swap(check(a)?, check(b)?),
+                Action::Drop(count, source) => {
+                    ensure!(dropped.len() < capacity, "too many dropped items");
+                    let item = staged[check(source)?].remove(count)?;
+                    dropped.push(Stack::loose(item, count));
+                }
                 Action::Destroy(count, source) if creative => {
                     staged[check(source)?].remove(count)?;
                 }
@@ -337,15 +369,23 @@ impl Inventory {
         }
         self.slots = staged;
         self.next_id = next_id;
-        Ok(updates)
+        Ok((updates, dropped))
     }
-    fn response(&mut self, req: Request, creative: bool, p: &mut Packet) {
-        let Ok(changes) = self.apply(&req, creative) else {
+    fn response(
+        &mut self,
+        req: Request,
+        creative: bool,
+        p: &mut Packet,
+        drops: &mut Vec<Stack>,
+        capacity: usize,
+    ) {
+        let Ok((changes, items)) = self.stage(&req, creative, capacity - drops.len()) else {
             p.raw(&[1]);
             p.int(req.id);
             p.raw(&[0]);
             return;
         };
+        drops.extend(items);
         p.raw(&[0]);
         p.int(req.id);
         p.raw(&[1]);
@@ -361,23 +401,19 @@ impl Inventory {
             }
         }
     }
-    pub fn embedded(&mut self, req: Request, creative: bool) -> Packet {
-        let mut packet = Packet::new(0x94);
-        packet.uint(1);
-        self.response(req, creative, &mut packet);
-        packet
-    }
-    pub fn requests(&mut self, r: &mut Reader<'_>, creative: bool) -> Result<Packet> {
-        let count = r.uint()?;
-        ensure!(count <= 80, "too many inventory requests");
+    pub fn batch(
+        &mut self,
+        requests: Vec<Request>,
+        creative: bool,
+        capacity: usize,
+    ) -> (Packet, Vec<Stack>) {
         let mut p = Packet::new(0x94);
-        p.uint(count);
-        for _ in 0..count {
-            let request = Request::read(r)?;
-            self.response(request, creative, &mut p);
+        p.uint(requests.len() as u32);
+        let mut drops = Vec::new();
+        for req in requests {
+            self.response(req, creative, &mut p, &mut drops, capacity);
         }
-        r.end()?;
-        Ok(p)
+        (p, drops)
     }
 }
 
@@ -424,6 +460,25 @@ mod tests {
         assert!(inv.apply(&request, true).is_err());
         assert_eq!(inv.slots, initial);
         assert_eq!(inv.next_id, 2);
+        Ok(())
+    }
+    #[test]
+    fn failed_drops_leave_stack_and_world_unchanged() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.apply(&create(5), true)?;
+        for (counts, limit) in [(vec![4, 2], 2), (vec![2, 1], 1), (vec![1], 0)] {
+            let req = Request {
+                id: -3,
+                actions: counts
+                    .into_iter()
+                    .map(|n| Action::Drop(n, slot(0, 1)))
+                    .collect(),
+            };
+            let (packet, items) = inv.batch(vec![req], false, limit);
+            assert_eq!(packet.0[3], 1);
+            assert!(items.is_empty());
+            assert_eq!(inv.hand().stack.count, 5);
+        }
         Ok(())
     }
     #[test]
@@ -484,7 +539,9 @@ mod tests {
         p.raw(&[0; 4]);
         p.raw(&[0; 5]);
         let mut inv = Inventory::default();
-        let reply = inv.requests(&mut Reader(&p.0), true)?;
+        let reply = inv
+            .batch(Request::read_batch(&mut Reader(&p.0))?, true, 0)
+            .0;
         assert_eq!(
             reply.0,
             [0x94, 1, 1, 0, 1, 1, 1, 28, 0, 1, 2, 2, 12, 1, 2, 0, 1, 0, 0]
@@ -496,7 +553,9 @@ mod tests {
         let packet = hand.equipment(4);
         inv.select(4, &mut Reader(&packet.0[1..]), &mut Vec::new())?;
         assert_eq!(inv.hand().stack.count, 12);
-        let reply = inv.requests(&mut Reader(&p.0), true)?;
+        let reply = inv
+            .batch(Request::read_batch(&mut Reader(&p.0))?, true, 0)
+            .0;
         assert_eq!(reply.0, [0x94, 1, 1, 1, 1, 0]);
         Ok(())
     }

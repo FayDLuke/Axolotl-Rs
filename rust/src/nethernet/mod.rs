@@ -216,6 +216,9 @@ impl Service {
     pub fn names(&self) -> Vec<String> {
         self.hub.game.names()
     }
+    pub fn tick_entities(&self) {
+        self.hub.game.tick_entities()
+    }
     pub fn status(&self) -> String {
         self.hub.game.status()
     }

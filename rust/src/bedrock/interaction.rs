@@ -262,9 +262,7 @@ impl Session<'_> {
             self.place(placement, out)
         }
         if let Some(request) = input.request {
-            out.push(
-                self.edit_inventory(|inv, mode| inv.embedded(request, mode == GameMode::Creative)),
-            );
+            out.push(self.stacks(vec![request]));
         }
         for pos in input.breaks {
             self.destroy(pos, out)

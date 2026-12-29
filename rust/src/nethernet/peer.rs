@@ -336,8 +336,9 @@ async fn play(mut session: Session<'_>, channel: &mut Channel) -> anyhow::Result
             timeout(Duration::from_secs(1), channel.send_with_receipt(&data)).await??;
             break;
         }
-        if !output.is_empty() {
-            channel.send(&wire::encode(&output)?).await?;
+        // Many pickups can emit both TakeItemActor and RemoveActor in one tick.
+        for batch in output.chunks(512) {
+            channel.send(&wire::encode(batch)?).await?;
         }
     }
     Ok(())

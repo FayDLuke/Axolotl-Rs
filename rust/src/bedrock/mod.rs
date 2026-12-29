@@ -4,6 +4,7 @@ pub mod chat;
 mod commands;
 pub use commands::targeted;
 use commands::Inbox;
+mod drops;
 mod interaction;
 mod inventory;
 pub mod metrics;
@@ -55,6 +56,7 @@ pub struct Game {
     pub metrics: metrics::Metrics,
     settings: Settings,
     terrain: Terrain,
+    drops: drops::Drops,
     profiles: Option<profiles::Store>,
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
@@ -107,6 +109,7 @@ impl Game {
             metrics: Default::default(),
             settings: settings.clone(),
             terrain: Terrain::default(),
+            drops: Default::default(),
             profiles: None,
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
@@ -200,6 +203,7 @@ pub struct Session<'a> {
     binding: Option<[u8; 32]>,
     player: Option<Arc<Player>>,
     peers: Peers,
+    items: drops::Visible,
     inbox: Arc<Mutex<Inbox>>,
     updates: broadcast::Receiver<Pos>,
     edits: usize,
@@ -242,6 +246,7 @@ impl<'a> Session<'a> {
             binding,
             player: None,
             peers: Default::default(),
+            items: Default::default(),
             inbox: Default::default(),
             updates: game.terrain.subscribe(),
             edits: 0,
@@ -342,6 +347,7 @@ impl<'a> Session<'a> {
                     slot.mode
                 )));
             }
+            self.items.update(&self.game.drops, &self.view, &mut output);
             self.peers.update(
                 &slots,
                 self.actor,
@@ -444,9 +450,7 @@ impl<'a> Session<'a> {
                     if id == 0x1f {
                         self.edit_inventory(|inv, _| inv.select(self.actor, &mut r, &mut output))?;
                     } else {
-                        output.push(self.edit_inventory(|inv, mode| {
-                            inv.requests(&mut r, self.playing() && mode == GameMode::Creative)
-                        })?);
+                        output.push(self.stacks(inventory::Request::read_batch(&mut r)?));
                     }
                 }
                 9 | 0x4d if self.playing() => {
