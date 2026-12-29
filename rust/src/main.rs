@@ -3,6 +3,7 @@ mod config;
 mod nethernet;
 mod network;
 mod plugins;
+mod raknet;
 mod scheduler;
 
 use config::Settings;
@@ -29,7 +30,7 @@ const TICK: Duration = Duration::from_millis(50);
 
 struct Server {
     settings: Settings,
-    nethernet: Option<nethernet::Service>,
+    service: nethernet::Service,
     plugins: Plugins,
     id: u64,
     cache: Cache,
@@ -37,15 +38,13 @@ struct Server {
 
 impl Server {
     fn names(&self) -> Vec<String> {
-        self.nethernet.as_ref().map_or_else(Vec::new, |n| n.names())
+        self.service.names()
     }
     fn regenerate(&mut self) {
         let players = self.names();
         let (mut query, names) = self.plugins.regenerate(&self.settings, players.len());
         query.names = players;
-        if let Some(n) = &self.nethernet {
-            n.update(&query);
-        }
+        self.service.update(&query);
         match Responses::build(&self.settings, &query, &names, self.id) {
             Ok(next) => *self.cache.write().unwrap() = next,
             Err(e) => eprintln!("Keeping previous responses: {e}"),
@@ -61,45 +60,6 @@ fn bind(address: SocketAddr) -> io::Result<UdpSocket> {
     socket.bind(&address.into())?;
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     Ok(socket.into())
-}
-
-fn listen(
-    socket: UdpSocket,
-    cache: Cache,
-    raknet: bool,
-    secret: [u8; 16],
-    running: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let mut buf = [0; 65535];
-        while running.load(Ordering::Relaxed) {
-            match socket.recv_from(&mut buf) {
-                Ok((size, peer)) => {
-                    if !raknet && !buf[..size].starts_with(b"\xfe\xfd") {
-                        continue;
-                    }
-                    let reply = cache
-                        .read()
-                        .unwrap()
-                        .reply(&buf[..size], peer.ip(), &secret);
-                    if let Some(data) = reply {
-                        let _ = socket.send_to(&data, peer);
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(e) => {
-                    eprintln!("UDP receive failed: {e}");
-                    running.store(false, Ordering::Relaxed);
-                }
-            }
-        }
-    })
 }
 
 fn main() -> Result<()> {
@@ -129,9 +89,17 @@ fn main() -> Result<()> {
         },
     };
     let mut s = Settings::parse(&data)?;
-    let nethernet::Config { transport, player } = nethernet::Config::read()?;
+    let nethernet::Config {
+        transport,
+        player,
+        network,
+    } = nethernet::Config::read()?;
     let raknet = transport.enabled("raknet");
     let nn = transport.enabled("nethernet");
+    let mtu = network.max_mtu_size.unwrap_or(1492);
+    if raknet && !(576..=1492).contains(&mtu) {
+        return Err("network.max-mtu-size must be 576..=1492".into());
+    }
     if !nn && !raknet {
         return Err("No supported transport in pocketmine.yml".into());
     }
@@ -157,41 +125,37 @@ fn main() -> Result<()> {
     }
     let (q, names) = plugins.regenerate(&s, 0);
     let cache = Arc::new(RwLock::new(Responses::build(&s, &q, &names, id)?));
-    let nethernet = if nn
+    let signaling = (nn
         && transport
             .nethernet
             .builtin_signaling
             .enabled
-            .unwrap_or(true)
-    {
-        Some(nethernet::Service::start(
-            &s,
-            &q,
-            &transport.nethernet,
-            player,
-        )?)
-    } else {
-        None
-    };
+            .unwrap_or(true))
+    .then_some(&transport.nethernet);
+    if !raknet && signaling.is_none() {
+        return Err("No enabled built-in transport".into());
+    }
+    let service = nethernet::Service::start(&s, &q, signaling, player)?;
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
-    let mut workers = Vec::new();
     for socket in sockets {
         let addr = socket.local_addr()?;
-        workers.push(listen(
+        service.listen_udp(
             socket,
+            id,
             cache.clone(),
-            raknet,
             secret,
+            raknet.then_some(mtu),
             running.clone(),
-        ));
-        println!("Listening on {addr} (UDP, player login unavailable)");
+        )?;
+        let kind = if raknet { "RakNet UDP" } else { "Query UDP" };
+        println!("Listening on {addr} ({kind})");
     }
     io::stdout().flush()?;
     let mut server = Server {
         settings: s,
-        nethernet,
+        service,
         plugins,
         id,
         cache,
@@ -221,45 +185,29 @@ fn main() -> Result<()> {
                     autosave = line.eq_ignore_ascii_case("save-on");
                     println!("World autosave enabled: {autosave}");
                 }
-                "save-all" => {
-                    if let Some(service) = &server.nethernet {
-                        match service.save() {
-                            Ok(count) => println!("Saved {count} changed chunks"),
-                            Err(error) => eprintln!("World save failed: {error:#}"),
-                        }
-                    }
-                }
+                "save-all" => match server.service.save() {
+                    Ok(count) => println!("Saved {count} changed chunks"),
+                    Err(error) => eprintln!("World save failed: {error:#}"),
+                },
                 "stop" => running.store(false, Ordering::Relaxed),
                 "version" | "ver" | "about" => println!(
                     "Axolotl-RS {} targeting {ENGINE}",
                     env!("CARGO_PKG_VERSION")
                 ),
-                "status" => {
-                    if let Some(n) = &server.nethernet {
-                        println!("{}", n.status())
-                    } else {
-                        println!("NetherNet disabled")
-                    }
-                }
+                "status" => println!("{}", server.service.status()),
                 "list" => println!(
                     "{}",
                     bedrock::chat::list(&server.names(), server.settings.max_players)
                 ),
                 command if bedrock::targeted(command.split(' ').next().unwrap()) => {
                     let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
-                    if let Some(n) = &server.nethernet {
-                        println!("{}", n.targeted(&cmd.to_ascii_lowercase(), args));
-                    } else {
-                        eprintln!("No players online");
-                    }
+                    println!(
+                        "{}",
+                        server.service.targeted(&cmd.to_ascii_lowercase(), args)
+                    );
                 }
                 command if command.starts_with("say ") => {
-                    let message = format!("[Server] {}", &line[4..]);
-                    if let Some(n) = &server.nethernet {
-                        n.announce(message);
-                    } else {
-                        println!("{message}")
-                    }
+                    server.service.announce(format!("[Server] {}", &line[4..]));
                 }
                 "" => {}
                 _ => eprintln!("Unsupported command: {line}"),
@@ -267,24 +215,15 @@ fn main() -> Result<()> {
         }
         tick += 1;
         tasks.heartbeat(tick, &mut server);
-        if let Some(n) = &server.nethernet {
-            n.tick_entities();
-        }
+        server.service.tick_entities();
         if autosave && tick % 6000 == 0 {
-            if let Some(service) = &server.nethernet {
-                service.autosave()
-            }
+            server.service.autosave();
         }
         next = (next + TICK).max(Instant::now());
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     tasks.cancel(query_task);
     tasks.shutdown();
-    if let Some(service) = server.nethernet.take() {
-        service.shutdown()?;
-    }
-    for worker in workers {
-        worker.join().map_err(|_| "network worker panicked")?
-    }
+    server.service.shutdown()?;
     Ok(())
 }

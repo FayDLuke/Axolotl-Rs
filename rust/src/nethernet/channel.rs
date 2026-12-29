@@ -98,6 +98,19 @@ impl Channel {
     }
 }
 
+impl crate::bedrock::connection::Transport for Channel {
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        Channel::recv(self).await
+    }
+    async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()> {
+        if confirm {
+            self.send_with_receipt(data).await
+        } else {
+            self.send(data).await
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

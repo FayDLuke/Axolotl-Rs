@@ -32,3 +32,4 @@ uuid = "1"
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 rusty-leveldb = "4.0.2"
 fastnbt = "2.6"
+acacia-raknet = "=0.1.0"

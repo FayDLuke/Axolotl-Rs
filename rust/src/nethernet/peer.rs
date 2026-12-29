@@ -3,13 +3,10 @@ use super::{
     sdp::{self, Answer, Offer},
     Hub,
 };
-use crate::{
-    bedrock::{
-        disconnect,
-        metrics::{Metrics, Traffic},
-        wire, Session,
-    },
-    network::PROTOCOL,
+use crate::bedrock::{
+    connection::serve,
+    metrics::{Metrics, Traffic},
+    Session,
 };
 use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -259,116 +256,5 @@ async fn account(pc: &RTCPeerConnection, metrics: &Metrics, previous: &mut Traff
             }));
             break;
         }
-    }
-}
-
-async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> anyhow::Result<()> {
-    let request = timeout(Duration::from_secs(10), channel.recv()).await??;
-    let response = settings_response(&request, profile)
-        .ok_or_else(|| anyhow::anyhow!("expected settings request"))?;
-    if response[0] == 5 {
-        timeout(Duration::from_secs(1), channel.send_with_receipt(&response)).await??;
-        return Ok(());
-    }
-    channel.send(&response).await?;
-    let handshake = async {
-        // A large resource pack can take longer than the login timeout. Only
-        // reset the deadline on transfer progress, never on idle latency pings.
-        let window = Duration::from_secs(30);
-        let mut deadline = tokio::time::Instant::now() + window;
-        while !session.ready() {
-            let frame = tokio::time::timeout_at(deadline, channel.recv()).await??;
-            let output = session.receive(&frame).await?;
-            let progress = output
-                .iter()
-                .any(|p| matches!(p.0.first(), Some(6 | 7 | 0x52)));
-            if !output.is_empty() {
-                channel.send(&wire::encode(&output)?).await?;
-            }
-            if progress {
-                deadline = tokio::time::Instant::now() + window;
-            }
-            while let Some(data) = session.next_pack_chunk().await? {
-                tokio::time::timeout_at(deadline, channel.send_with_receipt(&data)).await??;
-                deadline = tokio::time::Instant::now() + window;
-            }
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-    let message = match timeout(Duration::from_secs(900), handshake).await {
-        Ok(Ok(())) => return play(session, channel).await,
-        Ok(Err(_)) => "Login failed",
-        Err(_) => "Login timed out",
-    };
-    let data = wire::encode(&[disconnect(message)])?;
-    timeout(Duration::from_secs(1), channel.send_with_receipt(&data)).await??;
-    Ok(())
-}
-
-async fn play(mut session: Session<'_>, channel: &mut Channel) -> anyhow::Result<()> {
-    use crate::bedrock::world;
-    use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
-    channel.send(world::BEFORE).await?;
-    channel
-        .send(&wire::encode(&[session.start_game()])?)
-        .await?;
-    channel.send(world::AFTER).await?;
-    channel.send(&wire::encode(&session.initial())?).await?;
-    let mut timer = interval(Duration::from_millis(50));
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut deadline = Instant::now() + Duration::from_secs(30);
-    let mut received = 0usize;
-    loop {
-        let output = tokio::select! {
-            _=sleep_until(deadline)=>break,
-            _=timer.tick()=>{received=0; session.tick()},
-            frame=channel.recv()=>{
-                let frame=frame?;
-                received+=frame.len();
-                anyhow::ensure!(received<=2*1024*1024,"too much game data");
-                let packets=session.receive(&frame).await?;
-                if session.playing(){deadline=Instant::now()+Duration::from_secs(60)}
-                packets
-            }
-        };
-        if let Some(last) = session.take_final() {
-            let data = wire::encode(&[last])?;
-            timeout(Duration::from_secs(1), channel.send_with_receipt(&data)).await??;
-            break;
-        }
-        // Many pickups can emit both TakeItemActor and RemoveActor in one tick.
-        for batch in output.chunks(512) {
-            channel.send(&wire::encode(batch)?).await?;
-        }
-    }
-    Ok(())
-}
-
-// Uncompressed Bedrock batch (no RakNet 0xfe prefix). See SessionStartPacketHandler.
-fn settings_response(request: &[u8], profile: u8) -> Option<Vec<u8>> {
-    let version = u32::from_be_bytes(request.strip_prefix(&[6, 0xc1, 1])?.try_into().ok()?);
-    if version != PROTOCOL {
-        return Some(vec![5, 2, 0, 0, 0, if version < PROTOCOL { 1 } else { 2 }]);
-    }
-    // threshold 1, zlib, throttling off, zero throttle threshold/scalar
-    let mut response = vec![13, 0x8f, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    response.push(profile);
-    Some(response)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounded_session_start() {
-        assert!(settings_response(&[], 1).is_none());
-        assert_eq!(
-            settings_response(&[6, 193, 1, 0, 0, 8, 210], 1).unwrap(),
-            [5, 2, 0, 0, 0, 1]
-        );
-        assert_eq!(
-            settings_response(&[6, 193, 1, 0, 0, 8, 212], 1).unwrap(),
-            [5, 2, 0, 0, 0, 2]
-        );
     }
 }

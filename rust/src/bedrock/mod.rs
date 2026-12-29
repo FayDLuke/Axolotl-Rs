@@ -2,8 +2,12 @@
 mod auth;
 pub mod chat;
 mod commands;
+pub mod connection;
+mod encryption;
 pub use commands::targeted;
 use commands::Inbox;
+#[cfg(test)]
+pub(crate) use encryption::Encryption as TestCipher;
 mod drops;
 mod interaction;
 mod inventory;
@@ -195,6 +199,7 @@ impl Game {
 #[derive(PartialEq, Eq)]
 enum Phase {
     Login,
+    Handshake,
     Packs,
     Stack,
     Ready,
@@ -203,7 +208,9 @@ enum Phase {
 pub struct Session<'a> {
     game: &'a Game,
     ip: IpAddr,
-    binding: Option<[u8; 32]>,
+    transport: auth::LoginTransport,
+    waiting: Option<Player>,
+    next_cipher: Option<encryption::Encryption>,
     player: Option<Arc<Player>>,
     peers: Peers,
     items: drops::Visible,
@@ -247,7 +254,9 @@ impl<'a> Session<'a> {
         Self {
             game,
             ip,
-            binding,
+            transport: auth::LoginTransport::WebRtc(binding),
+            waiting: None,
+            next_cipher: None,
             player: None,
             peers: Default::default(),
             items: Default::default(),
@@ -266,6 +275,32 @@ impl<'a> Session<'a> {
     }
     pub async fn next_pack_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         self.download.next(&self.game.packs).await
+    }
+    pub fn raknet(game: &'a Game, ip: IpAddr) -> Self {
+        let mut session = Self::new(game, ip, None);
+        session.transport = auth::LoginTransport::RakNet;
+        session
+    }
+    fn accept(&mut self, player: Player, output: &mut Vec<Packet>) -> Result<()> {
+        let player = Arc::new(player);
+        self.actor = self.game.reserve(&player, self.ip, self.inbox.clone())?;
+        self.player = Some(player.clone());
+        if let Some(store) = &self.game.profiles {
+            let (profile, pose, inventory) = store.load(&player, &self.game.settings.world)?;
+            let mut players = self.game.players.lock().unwrap();
+            let slot = players.get_mut(&player.uuid).unwrap();
+            if !self.game.settings.force_mode {
+                slot.mode = profile.mode.unwrap_or(self.game.settings.mode);
+                self.sent_mode = slot.mode;
+            }
+            slot.profile = Some(Arc::new(profile));
+            slot.pose = pose;
+            slot.inventory = Arc::new(inventory);
+        }
+        self.phase = Phase::Packs;
+        output.extend([status(0), self.game.packs.info()]);
+
+        Ok(())
     }
     pub fn ready(&self) -> bool {
         matches!(self.phase, Phase::Ready | Phase::Playing)
@@ -376,32 +411,36 @@ impl<'a> Session<'a> {
     pub async fn receive(&mut self, frame: &[u8]) -> Result<Vec<Packet>> {
         let batch = wire::decode(frame)?;
         let mut output = Vec::new();
-        for (id, mut r) in wire::split(&batch)? {
+        let packets = wire::split(&batch)?;
+        let packets_len = packets.len();
+        for (id, mut r) in packets {
             match id {
                 1 if self.phase == Phase::Login => {
-                    let player = self
+                    let (player, key) = self
                         .game
                         .auth
-                        .login(r, self.game.settings.online, self.binding)
+                        .login(r, self.game.settings.online, self.transport)
                         .await?;
-                    let player = Arc::new(player);
-                    self.actor = self.game.reserve(&player, self.ip, self.inbox.clone())?;
-                    self.player = Some(player.clone());
-                    if let Some(store) = &self.game.profiles {
-                        let (profile, pose, inventory) =
-                            store.load(&player, &self.game.settings.world)?;
-                        let mut players = self.game.players.lock().unwrap();
-                        let slot = players.get_mut(&player.uuid).unwrap();
-                        if !self.game.settings.force_mode {
-                            slot.mode = profile.mode.unwrap_or(self.game.settings.mode);
-                            self.sent_mode = slot.mode;
-                        }
-                        slot.profile = Some(Arc::new(profile));
-                        slot.pose = pose;
-                        slot.inventory = Arc::new(inventory);
+                    if matches!(self.transport, auth::LoginTransport::RakNet) {
+                        ensure!(packets_len == 1, "login must be its own batch");
+                        let (challenge, cipher) = encryption::Encryption::handshake(&key)?;
+                        self.waiting = Some(player);
+                        self.next_cipher = Some(cipher);
+                        self.phase = Phase::Handshake;
+                        output.push(challenge);
+                    } else {
+                        self.accept(player, &mut output)?;
                     }
-                    self.phase = Phase::Packs;
-                    output.extend([status(0), self.game.packs.info()]);
+                    continue;
+                }
+                4 if self.phase == Phase::Handshake => {
+                    ensure!(
+                        self.next_cipher.is_none() && packets_len == 1,
+                        "invalid handshake"
+                    );
+                    r.end()?;
+                    let player = self.waiting.take().unwrap();
+                    self.accept(player, &mut output)?;
                     continue;
                 }
                 0x54 if self.phase == Phase::Packs => {

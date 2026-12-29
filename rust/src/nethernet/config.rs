@@ -6,11 +6,18 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 #[derive(Default, Deserialize)]
 pub struct File {
     #[serde(default)]
+    pub network: Network,
+    #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
     pub player: crate::bedrock::PlayerOptions,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Network {
+    pub max_mtu_size: Option<u16>,
+}
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Transport {

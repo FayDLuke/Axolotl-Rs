@@ -14,6 +14,8 @@ use anyhow::{ensure, Context, Result};
 pub use config::File as Config;
 use config::Options;
 use identity::Identity;
+#[cfg(test)]
+pub(crate) use identity::Identity as TestIdentity;
 use info::Info;
 use std::{
     collections::HashMap,
@@ -44,7 +46,7 @@ struct Hub {
     identity: Identity,
     info: RwLock<Info>,
     online: bool,
-    game: crate::bedrock::Game,
+    game: Arc<crate::bedrock::Game>,
     profile: u8,
     advertised: Vec<IpAddr>,
     capacity: Arc<Semaphore>,
@@ -53,7 +55,8 @@ struct Hub {
 }
 
 pub struct Service {
-    hub: Arc<Hub>,
+    hub: Option<Arc<Hub>>,
+    game: Arc<crate::bedrock::Game>,
     runtime: Runtime,
 }
 
@@ -75,7 +78,12 @@ fn domain(motd: &str) -> String {
 }
 
 impl Hub {
-    async fn new(s: &Settings, q: &QueryInfo, o: &Options) -> Result<Arc<Self>> {
+    async fn new(
+        s: &Settings,
+        q: &QueryInfo,
+        o: &Options,
+        game: Arc<crate::bedrock::Game>,
+    ) -> Result<Arc<Self>> {
         let rtc = RTCConfiguration {
             ice_servers: o.servers()?,
             ..Default::default()
@@ -138,7 +146,7 @@ impl Hub {
             identity,
             profile,
             online: s.online,
-            game: crate::bedrock::Game::new(s)?,
+            game,
             info: RwLock::new(Info::new(s, q, nonce)),
             advertised: o.advertise_addresses.clone().unwrap_or_default(),
             capacity: Arc::new(Semaphore::new(256)),
@@ -152,21 +160,23 @@ impl Service {
     pub fn start(
         s: &Settings,
         q: &QueryInfo,
-        o: &Options,
+        options: Option<&Options>,
         player: crate::bedrock::PlayerOptions,
     ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
+        let mut game = crate::bedrock::Game::new(s)?;
+        game.open_world()?;
+        game.open_profiles(std::path::Path::new("players"), player)?;
+        let game = Arc::new(game);
         let hub = runtime.block_on(async {
+            let Some(o) = options else {
+                return Ok::<_, anyhow::Error>(None);
+            };
             let http = http::Config::new(&o.builtin_signaling)?;
-            let mut hub = Hub::new(s, q, o).await?;
-            let game = &mut Arc::get_mut(&mut hub)
-                .context("world must open before accepting sessions")?
-                .game;
-            game.open_world()?;
-            game.open_profiles(std::path::Path::new("players"), player)?;
+            let hub = Hub::new(s, q, o, game.clone()).await?;
             let port = match o.builtin_signaling.port {
                 0 => s.port,
                 v => v,
@@ -203,51 +213,75 @@ impl Service {
             socket.set_broadcast(true)?;
             tokio::spawn(lan::listen(socket, hub.clone()));
             eprintln!("NetherNet LAN UDP {bind}:7551");
-            Ok::<_, anyhow::Error>(hub)
+            Ok(Some(hub))
         })?;
-        Ok(Self { hub, runtime })
+        Ok(Self { hub, runtime, game })
+    }
+    pub fn listen_udp(
+        &self,
+        socket: std::net::UdpSocket,
+        id: u64,
+        cache: crate::Cache,
+        secret: [u8; 16],
+        mtu: Option<u16>,
+        running: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
+        socket.set_nonblocking(true)?;
+        let _guard = self.runtime.enter();
+        let socket = UdpSocket::from_std(socket)?;
+        let game = self.game.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = crate::raknet::listen(socket, game, id, cache, secret, mtu).await {
+                eprintln!("UDP receive failed: {error:#}");
+                running.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        Ok(())
     }
     pub fn targeted(&self, cmd: &str, args: &str) -> String {
-        self.hub.game.targeted(None, cmd, args)
+        self.game.targeted(None, cmd, args)
     }
     pub fn announce(&self, message: String) {
-        self.hub.game.announce(message)
+        self.game.announce(message)
     }
     pub fn names(&self) -> Vec<String> {
-        self.hub.game.names()
+        self.game.names()
     }
     pub fn tick_entities(&self) {
-        self.hub.game.tick_entities()
+        self.game.tick_entities()
     }
     pub fn status(&self) -> String {
-        self.hub.game.status()
+        self.game.status()
     }
     pub fn update(&self, q: &QueryInfo) {
-        self.hub.game.metrics.rotate();
-        let mut info = self.hub.info.write().unwrap();
+        self.game.metrics.rotate();
+        let Some(hub) = &self.hub else { return };
+        let mut info = hub.info.write().unwrap();
         info.players = q.players as i32;
         info.max_players = q.max_players as i32;
     }
     pub fn save(&self) -> Result<usize> {
-        self.hub.game.save()
+        self.game.save()
     }
     pub fn autosave(&self) {
-        let hub = self.hub.clone();
+        let game = self.game.clone();
         self.runtime.spawn_blocking(move || {
-            if let Err(error) = hub.game.save() {
+            if let Err(error) = game.save() {
                 eprintln!("World autosave failed: {error:#}")
             }
         });
     }
     pub fn shutdown(self) -> Result<()> {
-        self.hub.stop.send_replace(true);
-        self.runtime.block_on(async {
-            let _ =
-                tokio::time::timeout(Duration::from_secs(2), self.hub.capacity.acquire_many(256))
-                    .await;
-        });
+        if let Some(hub) = self.hub {
+            hub.stop.send_replace(true);
+            self.runtime.block_on(async {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(2), hub.capacity.acquire_many(256))
+                        .await;
+            });
+        }
         self.runtime.shutdown_timeout(Duration::from_secs(1));
-        self.hub.game.save()?;
+        self.game.save()?;
         Ok(())
     }
 }

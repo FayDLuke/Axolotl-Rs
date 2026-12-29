@@ -21,7 +21,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor dan inventory utama | window, armor, offhand, crafting, container |
 | item | 154 | `bedrock/inventory/` menangani subset item blok | alat, makanan, enchantment, durability, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
-| network | 110 | `nethernet/`, `network.rs`, `bedrock/` menangani NetherNet, discovery RakNet dan Query | sesi RakNet, enkripsi Bedrock untuk RakNet, UPnP, packet handler lengkap |
+| network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/mod.rs` memuat ops, whitelist dan daftar ban | attachment, inheritance, wildcard, izin per plugin dan pembaruan runtime |
 | player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` menangani login, mode, profil, gerakan dan interaksi dasar | kesehatan dinamis, mati, respawn, hunger, XP, validasi gerak penuh |
 | plugin | 22 | `plugins.rs`, SDK C ABI dan bridge PHAR untuk plugin terpilih | dependensi, API Rust tambahan dan adapter PHAR yang dipilih sesuai kebutuhan |
@@ -61,5 +61,6 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 ## Bukti dan celah pengujian
 
 - `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
+- `rust/src/raknet/tests.rs` menguji login dan spawn lewat sesi UDP terenkripsi dengan klien Rust, serta receipt saat retransmisi.
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
 - Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Belum ada hasil uji perangkat Bedrock fisik, login Xbox nyata, pembukaan world PHP maupun perbandingan resource di beban pemain yang setara.

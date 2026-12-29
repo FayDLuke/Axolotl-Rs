@@ -89,12 +89,10 @@ async fn exchange(lan: bool, protocol: u32) -> Result<()> {
         ..Default::default()
     };
     use crate::bedrock::fixture::{Directory, ID};
-    let mut hub = Hub::new(&s, &QueryInfo::new(&s), &o).await?;
     let resources = Directory::new()?;
-    Arc::get_mut(&mut hub)
-        .unwrap()
-        .game
-        .load_test_packs(&resources.0)?;
+    let mut game = crate::bedrock::Game::new(&s)?;
+    game.load_test_packs(&resources.0)?;
+    let hub = Hub::new(&s, &QueryInfo::new(&s), &o, Arc::new(game)).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     tokio::spawn(http::listen(

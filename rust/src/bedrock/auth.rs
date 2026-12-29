@@ -197,13 +197,19 @@ impl KeyCache {
 
 #[derive(Default)]
 pub struct Auth(Mutex<KeyCache>);
+#[derive(Clone, Copy)]
+pub(super) enum LoginTransport {
+    WebRtc(Option<[u8; 32]>),
+    RakNet,
+}
+
 impl Auth {
     pub async fn login(
         &self,
         mut packet: Reader<'_>,
         online: bool,
-        binding: Option<[u8; 32]>,
-    ) -> Result<Player> {
+        transport: LoginTransport,
+    ) -> Result<(Player, PKey<Public>)> {
         ensure!(
             packet.take(4)? == PROTOCOL.to_be_bytes(),
             "incorrect game version"
@@ -234,12 +240,12 @@ impl Auth {
             "invalid client key"
         );
         ec.check_key()?;
-        if let Some(expected) = binding {
+        if let LoginTransport::WebRtc(Some(expected)) = transport {
             ensure!(
                 openssl::memcmp::eq(&expected, &sha256(&der)),
                 "transport binding mismatch"
             );
-        } else {
+        } else if matches!(transport, LoginTransport::WebRtc(None)) {
             ensure!(!full, "missing transport identity");
         }
         if full {
@@ -280,16 +286,19 @@ impl Auth {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_')),
             "invalid username"
         );
-        Ok(Player {
-            name: name.into(),
-            xuid: if full {
-                field(claims, "xid")?.into()
-            } else {
-                String::new()
+        Ok((
+            Player {
+                name: name.into(),
+                xuid: if full {
+                    field(claims, "xid")?.into()
+                } else {
+                    String::new()
+                },
+                skin: legacy_skin(&client.claims)?,
+                uuid,
             },
-            skin: legacy_skin(&client.claims)?,
-            uuid,
-        })
+            key,
+        ))
     }
 }
 

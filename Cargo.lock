@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "acacia-raknet"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "910c04321febad300e10bafdb717d6ac806585ddd7d575b3db60fd077011fe83"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -148,6 +157,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "axolotl-rs"
 version = "0.1.0"
 dependencies = [
+ "acacia-raknet",
  "anyhow",
  "axolotl-sdk",
  "base64 0.22.1",

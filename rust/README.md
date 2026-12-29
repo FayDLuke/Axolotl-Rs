@@ -4,11 +4,11 @@ Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketM
 
 Lihat [peta port dan batas pengujian](PORTING.md) untuk cakupan modul upstream, perintah bawaan, dan transport NetherNet.
 
-**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, pembacaan world lama, interaksi entity, serta sebagian besar inventory dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Dalam pengujian lokal, RakNet dan NetherNet sudah mendukung login dan spawn di world flat. Pembacaan world lama, interaksi entity lengkap, sebagian inventory dan sebagian besar gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
-Jalankan dari root repo dengan Rust stable, pkg-config dan header OpenSSL (libssl-dev pada Debian). Binary Linux memakai libssl dan libcrypto versi 3. Kalau memakai arsip Linux x86-64, binary dan plugin contoh sudah tersedia di lokasi yang sama dengan hasil build. Lewati perintah build.
+Jalankan dari root repo dengan Rust 1.98 atau lebih baru, pkg-config dan header OpenSSL (libssl-dev pada Debian). Binary Linux memakai libssl dan libcrypto versi 3. Kalau memakai arsip Linux x86-64, binary dan plugin contoh sudah tersedia di lokasi yang sama dengan hasil build. Lewati perintah build.
 
 ~~~sh
 cargo build --release --locked --workspace
@@ -18,6 +18,21 @@ cargo build --release --locked --workspace
 Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, `say pesan`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
 Properti yang dibaca meliputi motd, gamemode, force-gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Konfigurasi tidak ditulis ulang.
+
+## RakNet
+
+RakNet 11 menggunakan [acacia-raknet 0.1.0](https://crates.io/crates/acacia-raknet/0.1.0) untuk datagram, fragmentasi dan retransmisi. UDP untuk sesi pemain memakai socket yang sama dengan discovery dan Query. Kedua transport memakai satu daftar pemain, world, profil, resource pack dan handler gameplay. Untuk menjalankan RakNet saja, atur `transport.name` ke `raknet` di `pocketmine.yml`. Server tetap membuka world dan direktori pemain.
+
+~~~yaml
+transport:
+  name: raknet
+network:
+  max-mtu-size: 1492
+~~~
+
+Batas MTU yang didukung adalah 576–1492 byte. Sesi RakNet selalu menggunakan handshake terenkripsi Bedrock, termasuk ketika `xbox-auth=off`. Opsi lama `network.enable-encryption: false` belum didukung. Enkripsi tidak membuktikan kepemilikan nama saat autentikasi Xbox dimatikan. Jangan membuka mode offline ke publik.
+
+Tes UDP lokal memeriksa koneksi RakNet, verifikasi tanda tangan handshake, pertukaran batch terenkripsi, spawn, pengiriman chunk dan kick. Klien uji dan server memakai library RakNet yang sama. Tes Python terpisah memeriksa paket awal, versi, GUID dan MTU. Sesi RakNet dengan klien Bedrock asli, Xbox, jaringan eksternal dan beban tinggi belum diuji.
 
 ## NetherNet
 
@@ -62,7 +77,7 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 
 **Perintah inventory.** Operator dan console bisa menjalankan `/give <pemain> <item> [jumlah]` dan `/clear <pemain> [item] [maksimum]` dengan nama pemain lengkap. Operator dapat memakai `/clear` tanpa argumen untuk inventory sendiri. Contoh `/give Alex minecraft:dirt 70` mengisi stack yang cocok sebelum mencari slot kosong. Jika ruang tidak cukup, balasan menunjukkan jumlah yang masuk. `/clear Alex dirt 0` hanya menghitung item. Gunakan nama item di katalog blok, dengan atau tanpa awalan `minecraft:`. Alias lama dan tag NBT kustom belum tersedia.
 
-**Penyimpanan world.** Saat NetherNet aktif, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
+**Penyimpanan world.** Saat startup, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
 
 Gunakan `save-all` untuk menyimpan profil pemain aktif dan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal.
 
@@ -109,6 +124,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --workspace --locked
 cargo test --locked signed_webrtc_exchange -- --ignored
+cargo test --locked encrypted_raknet_spawn -- --ignored
+python3 rust/tools/check_port_map.py
 python3 rust/tests/nethernet.py -v
 python3 rust/tests/udp.py -v
 ~~~

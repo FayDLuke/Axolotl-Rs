@@ -92,6 +92,22 @@ class Discovery(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
+    def test_raknet_open_connection(self):
+        with server(self.tmp) as (udp, ports):
+            guid, _ = pong(udp)
+            encoded = struct.pack(">Q", guid)
+            old = exchange(udp, b"\x05" + MAGIC + b"\x0a" + bytes(1154))
+            self.assertEqual(old, b"\x19\x0b" + MAGIC + encoded)
+            reply = exchange(udp, b"\x05" + MAGIC + b"\x0b" + bytes(1154))
+            self.assertEqual(reply, b"\x06" + MAGIC + encoded + struct.pack(">BH", 0, 1200))
+            ipv4 = b"\x04\x80\xff\xff\xfe"
+            address = ipv4 + struct.pack(">H", ports[0])
+            reply = exchange(udp, b"\x07" + MAGIC + address + struct.pack(">HQ", 1200, 42))
+            peer = ipv4 + struct.pack(">H", udp.getsockname()[1])
+            self.assertEqual(reply, b"\x08" + MAGIC + encoded + peer + struct.pack(">HB", 1200, 0))
+            self.assertEqual(pong(udp)[0], guid)
+            self.assertEqual(len(list(statistics(udp))), 2)
+
     def test_upstream_serializers(self):
         for mode in ("SURVIVAL", "CREATIVE", "ADVENTURE", "SPECTATOR"):
             online = mode != "ADVENTURE"
