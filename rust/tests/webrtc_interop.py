@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from io import BytesIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
+import zipfile
 import zlib
 
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
@@ -117,6 +119,8 @@ class Relay(asyncio.DatagramProtocol):
         self.active = False
         self.counts = {self.client: 0, self.server: 0}
         self.dropped = set()
+        self.restrict = False
+        self.oversized = 0
 
     def connection_made(self, transport):
         self.transport = transport
@@ -125,6 +129,9 @@ class Relay(asyncio.DatagramProtocol):
         if addr not in self.counts:
             return
         target = self.client if addr == self.server else self.server
+        if self.active and self.restrict and addr == self.server and len(data) > 1024:
+            self.oversized += 1
+            return
         delay = 0.035
         if self.active and len(data) >= 800:
             self.counts[addr] += 1
@@ -143,6 +150,12 @@ class Relay(asyncio.DatagramProtocol):
 
 class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_join(self):
+        await self.run_server(False)
+
+    async def test_constrained_pack_spawn_and_gameplay(self):
+        await self.run_server(True)
+
+    async def run_server(self, restricted):
         with tempfile.TemporaryDirectory() as tmp:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -153,6 +166,19 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             Path(tmp, "pocketmine.yml").write_text(
                 "transport:\n  name: nethernet\n  nethernet:\n    ice-udp-mux: true\n"
                 f"    port-range: [{port}, {port}]\n    advertise-addresses: [127.0.0.1]\n")
+            pack = None
+            if restricted:
+                directory = Path(tmp, "resource_packs")
+                directory.mkdir()
+                directory.joinpath("resource_packs.yml").write_text(
+                    "force_resources: true\nresource_stack: [test.mcpack]\n")
+                pack_id = str(uuid.uuid4())
+                archive = directory / "test.mcpack"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("manifest.json", compact({"header": {
+                        "uuid": pack_id, "version": [1, 2, 3], "name": "Test"}}))
+                    z.writestr("data.bin", os.urandom(260 * 1024))
+                pack = pack_id.encode(), archive.read_bytes()
             proc = await asyncio.create_subprocess_exec(
                 SERVER, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "AXOLOTL_JOIN_TRACE": "1"})
@@ -162,7 +188,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     while b"NetherNet LAN UDP" not in (line := await proc.stderr.readline()):
                         if not line:
                             self.fail("server did not start")
-                    await self.join(pc, port)
+                    await self.join(pc, port, proc, pack)
             finally:
                 await pc.close()
                 _, log = await asyncio.wait_for(proc.communicate(b"stop\n"), 5)
@@ -170,7 +196,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertIn(b"spawn confirmed by client", log)
 
-    async def join(self, pc, port):
+    async def join(self, pc, port, proc, pack):
         protocol = json.loads(query(port)[2])["protocol"]
         reliable = pc.createDataChannel("ReliableDataChannel")
         other = pc.createDataChannel("UnreliableDataChannel", ordered=False, maxRetransmits=0)
@@ -199,9 +225,30 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(event.wait() for event in opened))
         reliable.send(b"\0\x06\xc1\x01" + struct.pack(">I", protocol))
         self.assertEqual((await rx.get())[:4], b"\0\x0d\x8f\x01")
+        relay.restrict = pack is not None
         relay.active = True
         send(reliable, signed_login(protocol))
         self.assertEqual([pid for pid, _ in packets(await batch(rx))], [2, 6])
+        if pack:
+            pack_id, original = pack
+            send(reliable, b"\x08\x01" + blob(b"downloading") + b"\x01" + blob(pack_id + b"_1.2.3"))
+            [(pid, body)] = packets(await batch(rx))
+            self.assertEqual(pid, 0x52)
+            stream = BytesIO(body)
+            self.assertEqual(stream.read(read_uint(stream)), pack_id)
+            size, count, total = struct.unpack("<IIQ", stream.read(16))
+            self.assertEqual((size, count, total), (192 * 1024, 2, len(original)))
+            self.assertEqual(stream.read(read_uint(stream)), hashlib.sha256(original).digest())
+            received = bytearray()
+            for index in range(count):
+                send(reliable, b"\x54" + blob(pack_id) + struct.pack("<I", index))
+                [(pid, body)] = packets(await batch(rx))
+                self.assertEqual(pid, 0x53)
+                stream = BytesIO(body)
+                self.assertEqual(stream.read(read_uint(stream)), pack_id)
+                self.assertEqual(struct.unpack("<IQ", stream.read(12)), (index, len(received)))
+                received.extend(stream.read(read_uint(stream)))
+            self.assertEqual(received, original)
         send(reliable, b"\x08\x02" + blob(b"downloadingfinished"))
         self.assertEqual(packets(await batch(rx))[0][0], 7)
         send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
@@ -229,6 +276,15 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x27 and spawned:
                     initialized = True
         self.assertEqual(chunks, 113)
+        if pack:
+            # Exercise a large, poorly compressible batch after the spawn ACK.
+            proc.stdin.write(b"particle heart 0 5 0 4 1 4 512\n")
+            await proc.stdin.drain()
+            count = 0
+            async with asyncio.timeout(10):
+                while count < 512:
+                    count += sum(pid == 0x19 for pid, _ in packets(await batch(rx)))
+            self.assertEqual(count, 512)
         self.assertEqual(relay.dropped, {relay.client, relay.server})
 
 

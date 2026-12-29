@@ -118,11 +118,11 @@ impl Pack {
             file: Arc::new(Mutex::new(file)),
         })
     }
-    fn metadata(&self) -> Packet {
+    fn metadata(&self, chunk: u32) -> Packet {
         let mut p = Packet::new(0x52);
         p.string(&self.id.to_string());
-        p.raw(&CHUNK.to_le_bytes());
-        p.raw(&(self.size.div_ceil(u64::from(CHUNK)) as u32).to_le_bytes());
+        p.raw(&chunk.to_le_bytes());
+        p.raw(&(self.size.div_ceil(u64::from(chunk)) as u32).to_le_bytes());
         p.raw(&self.size.to_le_bytes());
         p.bytes(&self.hash);
         p.raw(&[0, 6]);
@@ -201,12 +201,20 @@ impl Packs {
 }
 #[derive(Default)]
 pub struct Download {
+    chunk: Option<u32>,
     metadata: bool,
     requested: HashSet<Uuid>,
     queued: HashSet<(Uuid, u32)>,
     pending: VecDeque<(Uuid, u32)>,
 }
 impl Download {
+    pub(super) fn set_budget(&mut self, budget: usize) {
+        self.chunk = Some(budget.clamp(1, CHUNK as usize) as u32);
+    }
+    fn chunk(&self) -> u32 {
+        self.chunk.unwrap_or(CHUNK)
+    }
+
     pub fn request(
         &mut self,
         manager: &Packs,
@@ -223,7 +231,11 @@ impl Download {
         for _ in 0..count {
             let pack = manager.find(r.string()?.split('_').next().unwrap())?;
             ensure!(self.requested.insert(pack.id), "duplicate pack");
-            out.push(pack.metadata());
+            ensure!(
+                pack.size.div_ceil(u64::from(self.chunk())) <= u64::from(u32::MAX),
+                "too many resource pack chunks"
+            );
+            out.push(pack.metadata(self.chunk()));
         }
         Ok(())
     }
@@ -231,7 +243,7 @@ impl Download {
         let pack = manager.find(r.string()?)?;
         let index = u32::from_le_bytes(r.take(4)?.try_into()?);
         r.end()?;
-        let offset = u64::from(index) * u64::from(CHUNK);
+        let offset = u64::from(index) * u64::from(self.chunk());
         ensure!(
             self.requested.contains(&pack.id)
                 && offset < pack.size
@@ -254,8 +266,8 @@ impl Download {
             .iter()
             .find(|p| p.id == id)
             .context("missing pack")?;
-        let offset = u64::from(index) * u64::from(CHUNK);
-        let n = (pack.size - offset).min(u64::from(CHUNK)) as usize;
+        let offset = u64::from(index) * u64::from(self.chunk());
+        let n = (pack.size - offset).min(u64::from(self.chunk())) as usize;
         let file = pack.file.clone();
         tokio::task::spawn_blocking(move || {
             let mut p = Packet::new(0x53);

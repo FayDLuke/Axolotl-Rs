@@ -43,6 +43,9 @@ pub(crate) enum Delivery {
 }
 
 pub trait Transport {
+    fn batch_budget(&self) -> usize {
+        256 * 1024
+    }
     fn trace_receive_timeout(&self, _trace: JoinTrace) {}
     fn pending_bytes(&self) -> Option<usize> {
         None
@@ -119,6 +122,7 @@ async fn connect(
     profile: u8,
     io: &mut impl Transport,
 ) -> anyhow::Result<()> {
+    session.download.set_budget(io.batch_budget());
     let mut channel = Link { io, cipher: None };
     trace.event(format_args!("waiting for NetworkSettings request"));
     let request = timeout(Duration::from_secs(10), channel.recv())
@@ -265,8 +269,22 @@ async fn play(
             break;
         }
         // Many pickups can emit both TakeItemActor and RemoveActor in one tick.
-        for batch in output.chunks(512) {
+        let budget = channel.io.batch_budget();
+        let mut remaining = output.as_slice();
+        while !remaining.is_empty() {
+            let mut used = 0;
+            let mut count = 0;
+            for packet in remaining.iter().take(512) {
+                let cost = packet.0.len() + 5;
+                if count > 0 && used + cost > budget {
+                    break;
+                }
+                used += cost;
+                count += 1;
+            }
+            let (batch, rest) = remaining.split_at(count);
             channel.send(&wire::encode(batch)?).await?;
+            remaining = rest;
         }
         if !was_playing {
             if old_radius != session.view.radius() {

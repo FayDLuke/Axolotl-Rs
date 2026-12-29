@@ -238,8 +238,8 @@ impl Peer {
                 }
             };
         trace.event(format_args!(
-            "both data channels open, pre-spawn segment target={} bytes",
-            reliable.spawn_target()
+            "both data channels open, reliable segment target={} bytes",
+            reliable.segment_target()
         ));
         let ip = slot.1;
         drop(slot);

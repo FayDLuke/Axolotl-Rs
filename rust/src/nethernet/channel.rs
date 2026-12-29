@@ -14,7 +14,9 @@ const MAX_SEGMENTS: usize = 255;
 // Leave 128 bytes under a 1 KiB budget for the countdown and transport
 // headers. A pair of writes lets delayed-ACK peers respond to the second
 // message without having to wait for their acknowledgement timer.
-const SPAWN_PAYLOAD: usize = 896;
+// Keep the same target after spawn. A successful spawn does not imply the
+// path can handle larger reliable messages during a registry or world update.
+const RELIABLE_PAYLOAD: usize = 896;
 const SPAWN_WINDOW: usize = 2;
 const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(12);
 
@@ -82,13 +84,13 @@ impl Channel {
             // Non-detached webrtc-rs peers have a 65535 byte receive buffer
             // even when the negotiated SCTP maximum is larger. Count the header.
             limit,
-            target: limit.min(mtu - OVERHEAD),
+            target: limit.min(mtu - OVERHEAD).min(RELIABLE_PAYLOAD),
             assembler: Assembler::default(),
             buf: vec![0; 262144],
         }
     }
-    pub fn spawn_target(&self) -> usize {
-        self.target.min(SPAWN_PAYLOAD)
+    pub fn segment_target(&self) -> usize {
+        self.target
     }
     pub async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
@@ -113,11 +115,7 @@ impl Channel {
             "receipt requires reliable channel"
         );
         let size = if self.reliable {
-            let target = match delivery {
-                Delivery::PreSpawn { .. } => self.spawn_target(),
-                _ => self.target,
-            };
-            segment_size(packet.len(), target, self.limit)?
+            segment_size(packet.len(), self.target, self.limit)?
         } else {
             ensure!(
                 !packet.is_empty() && packet.len() <= self.limit,
@@ -146,6 +144,12 @@ impl Channel {
                 deadline,
             } = delivery
             else {
+                // When two short fragments fit one SCTP packet, give the
+                // sender a chance to flush before writing the next. No ACK
+                // round trip is added to routine game traffic.
+                if total > 1 && i + 1 < total && size <= 600 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
                 continue;
             };
             let sent = i + 1;
@@ -180,6 +184,11 @@ impl Channel {
 }
 
 impl Transport for Channel {
+    fn batch_budget(&self) -> usize {
+        // Room for Bedrock framing, deflate expansion and the 255-segment
+        // countdown, even for incompressible resource-pack contents.
+        (self.target * 220).clamp(1024, 192 * 1024)
+    }
     fn trace_receive_timeout(&self, trace: JoinTrace) {
         trace.event(format_args!(
             "SCTP receive timeout partial bytes={} remaining segments={} send pending bytes={}",

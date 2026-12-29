@@ -313,7 +313,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let (id, mut fields) = wire::split(&metadata)?.pop().unwrap();
         assert_eq!(id, 0x52);
         assert_eq!(fields.string()?, ID);
-        assert_eq!(fields.take(4)?, 262144u32.to_le_bytes());
+        assert_eq!(fields.take(4)?, (192 * 1024u32).to_le_bytes());
         assert_eq!(fields.take(4)?, 2u32.to_le_bytes());
         let original = fs::read(resources.0.join("demo.mcpack"))?;
         assert_eq!(fields.take(8)?, (original.len() as u64).to_le_bytes());
