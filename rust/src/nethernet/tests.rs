@@ -257,7 +257,7 @@ async fn exchange(lan: bool) -> Result<()> {
         assert_eq!(wire::split(&after)?[0].0, 0xa2);
         let state = batch(&mut rx).await?;
         let ids: Vec<_> = wire::split(&state)?.iter().map(|p| p.0).collect();
-        assert_eq!(ids, [0x1d, 0xbb, 0xbc]);
+        assert_eq!(ids, [0x1d, 0xbb, 0xbc, 0x31, 0x31, 0x31, 0x1f, 0x91]);
         let mut radius = Packet::new(0x45);
         radius.int(2);
         radius.raw(&[16]);
@@ -444,7 +444,7 @@ async fn login_binding_and_cleanup() -> Result<()> {
 #[tokio::test]
 async fn two_player_visibility_and_disconnect() -> Result<()> {
     use crate::bedrock::{Game, Session};
-    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let settings = Settings::parse("xbox-auth=off\ngamemode=creative").unwrap();
     let game = Game::new(&settings)?;
     let mut sessions = Vec::new();
     for (name, id, actor) in [("Alice", "a1", 1), ("Bob", "b2", 2)] {
@@ -489,6 +489,21 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     let update = alice.tick();
     assert_eq!(update.len(), 1);
     assert_eq!(&update[0].0[..2], &[0x13, 2]);
+    assert!(alice.tick().is_empty());
+    let mut create = Packet::new(0x93);
+    create.uint(1);
+    create.int(-1);
+    create.uint(2);
+    create.raw(&[12, 14, 0, 1, 0, 0, 32, 60, 0, 50]);
+    create.raw(&(-1i32).to_le_bytes());
+    create.raw(&[28, 0, 0]);
+    create.raw(&[0; 9]);
+    let response = bob.receive(&wire::encode(&[create])?).await?;
+    assert_eq!(&response[0].0[..4], &[0x94, 1, 1, 0]);
+    let change = alice.tick();
+    assert_eq!(change.len(), 1);
+    assert_eq!(&change[0].0[..2], &[0x1f, 2]);
+    assert_eq!(&change[0].0[4..6], &[32, 0]);
     assert!(alice.tick().is_empty());
     drop(bob);
     let removed = alice.tick();

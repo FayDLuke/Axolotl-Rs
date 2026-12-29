@@ -1,7 +1,9 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod chat;
+mod inventory;
 mod packs;
+use inventory::{Hand, Inventory};
 #[cfg(test)]
 pub use packs::fixture;
 mod peers;
@@ -31,6 +33,7 @@ use wire::Packet;
 struct Slot {
     player: Arc<Player>,
     pose: Pose,
+    hand: Hand,
     actor: u32,
     active: bool,
 }
@@ -128,6 +131,7 @@ impl Game {
             Slot {
                 player: player.clone(),
                 pose: Pose::default(),
+                hand: Hand::default(),
                 actor,
                 active: false,
             },
@@ -149,6 +153,7 @@ pub struct Session<'a> {
     binding: Option<[u8; 32]>,
     player: Option<Arc<Player>>,
     peers: Peers,
+    inventory: Inventory,
     download: packs::Download,
     phase: Phase,
     actor: u32,
@@ -183,6 +188,7 @@ impl<'a> Session<'a> {
             binding,
             player: None,
             peers: Default::default(),
+            inventory: Default::default(),
             download: Default::default(),
             phase: Phase::Login,
             actor: 0,
@@ -200,12 +206,14 @@ impl<'a> Session<'a> {
     pub fn start_game(&self) -> Packet {
         world::start_game(&self.game.settings, self.actor)
     }
-    pub fn initial(&self) -> [Packet; 3] {
+    pub fn initial(&self) -> Vec<Packet> {
         let op = self
             .player
             .as_ref()
             .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()));
-        player::initial(self.actor, &self.game.settings.mode, op)
+        let mut packets = Vec::from(player::initial(self.actor, &self.game.settings.mode, op));
+        self.inventory.initial(self.actor, &mut packets);
+        packets
     }
     pub fn tick(&mut self) -> Vec<Packet> {
         self.chat_budget = 2;
@@ -300,6 +308,18 @@ impl<'a> Session<'a> {
                         .active = true;
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
+                }
+                0x1f | 0x93 if self.ready() => {
+                    if id == 0x1f {
+                        self.inventory.select(self.actor, &mut r, &mut output)?;
+                    } else {
+                        let creative = self.playing()
+                            && self.game.settings.mode == crate::config::GameMode::Creative;
+                        output.push(self.inventory.requests(&mut r, creative)?);
+                    }
+                    let id = self.player.as_ref().unwrap().uuid;
+                    self.game.players.lock().unwrap().get_mut(&id).unwrap().hand =
+                        self.inventory.hand();
                 }
                 9 | 0x4d if self.playing() => {
                     let name = &self.player.as_ref().unwrap().name;

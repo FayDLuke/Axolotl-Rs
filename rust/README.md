@@ -2,7 +2,7 @@
 
 Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21) ke Rust. Targetnya mempertahankan perilaku upstream tanpa penambahan mekanik vanilla. Source PHP asli tetap tersedia untuk pembanding. Lisensi LGPL-3.0-or-later mengikuti upstream.
 
-**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, penyimpanan world, interaksi entity, inventory, dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, penyimpanan world, interaksi entity, serta sebagian besar inventory dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
@@ -51,6 +51,8 @@ Server menghitung SHA-256 saat startup dan membaca potongan 256 KiB saat diminta
 Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [BedrockData](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) berlisensi CC0. Untuk membuat ulang data dari checkout Git yang memuat revisi tersebut, jalankan `python3 rust/tools/registries.py /path/to/BedrockData`. Build normal dan runtime hanya memakai hasilnya.
 
 **Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
+
+**Inventory.** Rust mengirim isi awal inventory utama, armor, offhand, hotbar dan katalog creative. Katalog sementara berisi 589 item blok dalam 52 grup dari mapping PHP dan BedrockData. Jumlah ini belum mencakup semua item upstream. Transaksi mandiri `ItemStackRequest` mendukung ambil, taruh, tukar, pecah dan gabung stack di inventory utama dan kursor. Pembuatan dan penghapusan stack melalui menu creative hanya untuk pemain creative. Transaksi yang gagal dibatalkan. Perubahan item di tangan terlihat oleh pemain lain. Inventory masih di RAM selama sesi. Crafting, drop, transaksi armor dan offhand belum tersedia.
 
 **Batas port saat ini.** Kanal reliable dan unreliable dibuka lewat webrtc-rs. Kanal reliable memeriksa versi, memproses batch DEFLATE atau tanpa kompresi, Login, ClientCacheStatus, NetworkStackLatency dan negosiasi dan pengiriman resource pack. Setelah itu server mengirim StartGame dan data registri. Tes LAN mencakup sampai konfirmasi spawn dan balasan latency setelah spawn. Paket unreliable tidak diteruskan ke gameplay. API signaling kustom, receipt paket, statistik sesi dan integrasi handler game lengkap belum tersedia. Tes loopback memakai peer WebRTC Rust, belum memakai klien Minecraft fisik, jaringan NAT eksternal atau relay TURN sungguhan.
 

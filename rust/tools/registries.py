@@ -7,6 +7,7 @@ import base64
 import io
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -174,6 +175,72 @@ def shapes():
     return result + b"\0\0"
 
 
+def creative():
+    """Include block items with concrete Axolotl mappings and a known network state."""
+    root = OUTPUT.parents[2]
+    php = root / "src/data/bedrock/block/convert/VanillaBlockMappings.php"
+    constants = root / "generated/data/bedrock/block/BlockTypeNames.php"
+    names = dict(re.findall(r'const (\w+) = "([^"]+)"', constants.read_text()))
+    mapped = {names[key] for key in re.findall(r'\bIds::(\w+)', php.read_text()) if key in names}
+    block_ids = {item: block for block, item in json.loads(read("block_id_to_item_id_map.json")).items()}
+    items = json.loads(read("required_item_list.json"))
+    states = {}
+    data = read("canonical_block_states.nbt")
+    nbt = Nbt(data, True)
+    index = 0
+    while nbt.tell() < len(data):
+        fields = nbt.root()
+        name = Nbt(fields[b"name"], True).text().decode()
+        if name in mapped:
+            props = Nbt(fields[b"states"], True).compound()
+            states[(name, tuple(sorted(props)))] = index
+        index += 1
+
+    def lookup(entry):
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        name = entry["name"]
+        if name not in block_ids or "nbt" in entry or "meta" in entry:
+            return None
+        props = ()
+        if "block_states" in entry:
+            tag = Nbt(base64.b64decode(entry["block_states"]))
+            assert tag.take(1) == b"\x0a" and not tag.text()
+            props = tuple(sorted(tag.compound()))
+        block_id = states.get((block_ids[name], props))
+        if block_id is None:
+            return None
+        return items[name]["runtime_id"], block_id
+
+    def stack(pair, icon=None):
+        if not pair:
+            return bytes(6)
+        extra = bytes(10)
+        if icon is not None:
+            key = b"___GroupBugWorkaround___"
+            tag = b"\x03" + struct.pack("<H", len(key)) + key + struct.pack("<i", icon)
+            extra = b"\xff\xff\x01\x0a\0\0" + tag + bytes(9)
+        return signed(pair[0]) + b"\x01\0\0" + signed(pair[1]) + blob(extra)
+
+    groups = []
+    entries = []
+    for category, label in enumerate(("construction", "nature", "equipment", "items"), 1):
+        anonymous = False
+        for group in json.loads(read(f"creative/{label}.json")):
+            supported = list(filter(None, map(lookup, group["items"])))
+            if not supported:
+                continue
+            icon = lookup(group["group_icon"]) if group.get("group_icon") else None
+            if icon or not anonymous:
+                name = group["group_name"] if icon else ""
+                groups.append(bytes([category]) + string(name) + stack(icon, len(groups)))
+            anonymous = not icon
+            for pair in supported:
+                entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
+    print(f"Creative inventory: {len(entries)} block items across {len(groups)} groups")
+    return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
+
+
 def batch(*packets):
     data = b"".join(blob(uint(pid) + payload) for pid, payload in packets)
     encoder = zlib.compressobj(level=9, wbits=-15)
@@ -186,3 +253,4 @@ def batch(*packets):
     (0x139, read("jigsaw_structures_data.nbt")), (0x151, shapes())))
 (OUTPUT / "after.batch").write_bytes(batch(
     (0xa2, items()), (0x77, read("entity_identifiers.nbt")), (0x7a, biomes())))
+(OUTPUT / "creative.bin").write_bytes(creative())

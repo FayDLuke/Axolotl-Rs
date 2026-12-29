@@ -1,0 +1,477 @@
+//! Bedrock InventoryManager and transactional stack requests for block items.
+use super::wire::{Packet, Reader};
+use anyhow::{ensure, Context, Result};
+use std::{collections::BTreeMap, sync::LazyLock};
+
+const CREATIVE: &[u8] = include_bytes!("../../protocol/2259/creative.bin");
+const MAIN: usize = 36;
+const CURSOR: usize = MAIN;
+const SIZE: usize = MAIN + 1;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Item {
+    id: i16,
+    block: u32,
+}
+
+fn catalog() -> Result<Vec<Item>> {
+    fn read(r: &mut Reader<'_>) -> Result<Item> {
+        let id = i16::try_from(r.int()?)?;
+        let _count = r.take(2)?;
+        let _meta = r.uint()?;
+        let block = u32::try_from(r.int()?)?;
+        r.bytes()?;
+        Ok(Item { id, block })
+    }
+    let mut r = Reader(CREATIVE);
+    let groups = r.uint()?;
+    for _ in 0..groups {
+        r.byte()?;
+        r.string()?;
+        read(&mut r)?;
+    }
+    let mut all = Vec::new();
+    for i in 0..r.uint()? {
+        ensure!(r.uint()? == i, "unexpected creative ID");
+        let item = read(&mut r)?;
+        ensure!(item.id != 0 && r.uint()? < groups, "invalid creative item");
+        all.push(item);
+    }
+    r.end()?;
+    Ok(all)
+}
+static CATALOG: LazyLock<Vec<Item>> =
+    LazyLock::new(|| catalog().expect("invalid embedded creative catalog"));
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Stack {
+    item: Item,
+    count: u8,
+    id: i32,
+    request: i32,
+}
+impl Stack {
+    pub fn write(self, p: &mut Packet) {
+        p.raw(&self.item.id.to_le_bytes());
+        p.raw(&u16::from(self.count).to_le_bytes());
+        p.uint(0);
+        p.raw(&[(self.id != 0) as u8]);
+        if self.id != 0 {
+            p.int(self.id)
+        }
+        p.uint(self.item.block);
+        p.bytes(if self.count == 0 { &[] } else { &[0; 10] });
+    }
+    fn remove(&mut self, count: u8) -> Result<Item> {
+        ensure!(count > 0 && count <= self.count, "insufficient items");
+        let item = self.item;
+        self.count -= count;
+        if self.count == 0 {
+            *self = Self::default()
+        }
+        Ok(item)
+    }
+    fn add(&mut self, item: Item, count: u8) -> Result<()> {
+        ensure!(
+            count > 0 && count <= 64 - self.count,
+            "stack exceeds capacity"
+        );
+        ensure!(
+            self.count == 0 || self.item == item,
+            "cannot merge unlike items"
+        );
+        self.item = item;
+        self.count += count;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Hand {
+    slot: u8,
+    pub stack: Stack,
+}
+impl Hand {
+    pub fn equipment(self, actor: u32) -> Packet {
+        let mut p = Packet::new(0x1f);
+        p.uint(actor);
+        self.stack.write(&mut p);
+        p.raw(&[self.slot, self.slot, 0]);
+        p
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    container: u8,
+    slot: u8,
+    expected: i32,
+}
+impl Slot {
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let container = r.byte()?;
+        ensure!(r.byte()? == 0, "dynamic container not open");
+        Ok(Self {
+            container,
+            slot: r.byte()?,
+            expected: i32::from_le_bytes(r.take(4)?.try_into()?),
+        })
+    }
+    fn index(self) -> Result<usize> {
+        match (self.container, self.slot) {
+            (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
+            (59, 0) => Ok(CURSOR),
+            _ => anyhow::bail!("slot not open"),
+        }
+    }
+}
+
+enum Action {
+    Create(u32),
+    Transfer(u8, Slot, Slot),
+    Swap(Slot, Slot),
+    Destroy(u8, Slot),
+    Unsupported,
+}
+struct Request {
+    id: i32,
+    actions: Vec<Action>,
+}
+impl Request {
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.int()?;
+        let count = r.uint()?;
+        ensure!((1..=100).contains(&count), "invalid action count");
+        let mut actions = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let action = match (r.uint()?, r.byte()?) {
+                (0, 0) | (1, 1) => Action::Transfer(r.byte()?, Slot::read(r)?, Slot::read(r)?),
+                (2, 2) => Action::Swap(Slot::read(r)?, Slot::read(r)?),
+                (3, 3) => {
+                    r.byte()?;
+                    Slot::read(r)?;
+                    r.byte()?;
+                    Action::Unsupported
+                }
+                (4, 4) => Action::Destroy(r.byte()?, Slot::read(r)?),
+                (9, 11) => {
+                    r.int()?;
+                    r.int()?;
+                    r.take(4)?;
+                    Action::Unsupported
+                }
+                (12, 14) => {
+                    let index = r.uint()?;
+                    r.byte()?;
+                    Action::Create(index)
+                }
+                _ => anyhow::bail!("unsupported stack action"),
+            };
+            actions.push(action);
+        }
+        let filters = r.uint()?;
+        ensure!(filters <= 100, "too many filters");
+        for _ in 0..filters {
+            ensure!(r.string()?.chars().count() <= 1000, "long filter")
+        }
+        r.take(4)?;
+        Ok(Self { id, actions })
+    }
+}
+
+#[derive(Clone)]
+pub struct Inventory {
+    slots: [Stack; SIZE],
+    selected: u8,
+    next_id: i32,
+}
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            slots: [Stack::default(); SIZE],
+            selected: 0,
+            next_id: 1,
+        }
+    }
+}
+type Changes = BTreeMap<u8, BTreeMap<u8, usize>>;
+impl Inventory {
+    pub fn hand(&self) -> Hand {
+        Hand {
+            slot: self.selected,
+            stack: self.slots[self.selected as usize],
+        }
+    }
+    fn contents(&self, window: u8, count: usize) -> Packet {
+        let mut p = Packet::new(0x31);
+        p.uint(window as u32);
+        p.uint(count as u32);
+        for slot in &self.slots[..count] {
+            if window == 0 { *slot } else { Stack::default() }.write(&mut p);
+        }
+        p.raw(&[0, 0]);
+        Stack::default().write(&mut p);
+        p
+    }
+    pub fn initial(&self, actor: u32, out: &mut Vec<Packet>) {
+        for (window, count) in [(0, MAIN), (119, 1), (120, 4)] {
+            out.push(self.contents(window, count))
+        }
+        out.push(self.hand().equipment(actor));
+        let mut creative = Packet::new(0x91);
+        creative.raw(CREATIVE);
+        out.push(creative);
+    }
+    pub fn select(&mut self, actor: u32, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
+        ensure!(r.uint()? == actor, "wrong actor");
+        // Only the slot is client-selected. Never replace the authoritative stack
+        // with the client-supplied item wrapper.
+        r.take(4)?;
+        r.uint()?;
+        if r.byte()? != 0 {
+            r.int()?;
+        }
+        r.uint()?;
+        r.bytes()?;
+        let _inventory_slot = r.byte()?;
+        let selected = r.byte()?;
+        let window = r.byte()?;
+        r.end()?;
+        if window == 0 {
+            if selected < 9 {
+                self.selected = selected
+            } else {
+                out.push(self.hand().equipment(actor))
+            }
+        }
+        Ok(())
+    }
+    fn apply(&mut self, req: &Request, creative: bool) -> Result<Changes> {
+        ensure!(req.id < 0 && req.id & 1 != 0, "invalid stack request ID");
+        let mut staged = self.slots;
+        let mut updates = Changes::new();
+        let mut changed = [false; SIZE];
+        let mut check = |slot: Slot| -> Result<usize> {
+            let index = slot.index()?;
+            let old = self.slots[index];
+            ensure!(
+                old.id == slot.expected
+                    || slot.expected < 0
+                        && (old.request == slot.expected
+                            || slot.expected == req.id && changed[index]),
+                "stale stack"
+            );
+            updates
+                .entry(slot.container)
+                .or_default()
+                .insert(slot.slot, index);
+            changed[index] = true;
+            Ok(index)
+        };
+        let mut created = None;
+        for action in &req.actions {
+            match *action {
+                Action::Create(index) if creative => {
+                    let item = CATALOG
+                        .get(index as usize)
+                        .context("unknown creative index")?;
+                    created = Some(Stack {
+                        item: *item,
+                        count: 64,
+                        ..Default::default()
+                    });
+                }
+                Action::Transfer(count, source, dest) => {
+                    let item = if (source.container, source.slot) == (60, 50) {
+                        created
+                            .as_mut()
+                            .context("empty creative output")?
+                            .remove(count)?
+                    } else {
+                        staged[check(source)?].remove(count)?
+                    };
+                    staged[check(dest)?].add(item, count)?;
+                }
+                Action::Swap(a, b) => staged.swap(check(a)?, check(b)?),
+                Action::Destroy(count, source) if creative => {
+                    staged[check(source)?].remove(count)?;
+                }
+                _ => anyhow::bail!("unavailable action"),
+            }
+        }
+        let mut next_id = self.next_id;
+        for (index, slot) in staged.iter_mut().enumerate() {
+            if !changed[index] {
+                continue;
+            }
+            slot.request = req.id;
+            slot.id = if slot.count == 0 {
+                0
+            } else if self.slots[index].item == slot.item {
+                self.slots[index].id
+            } else {
+                let id = next_id;
+                next_id = next_id.checked_add(1).context("stack ID limit")?;
+                id
+            }
+        }
+        self.slots = staged;
+        self.next_id = next_id;
+        Ok(updates)
+    }
+    fn response(&mut self, req: Request, creative: bool, p: &mut Packet) {
+        let Ok(changes) = self.apply(&req, creative) else {
+            p.raw(&[1]);
+            p.int(req.id);
+            p.raw(&[0]);
+            return;
+        };
+        p.raw(&[0]);
+        p.int(req.id);
+        p.raw(&[1]);
+        p.uint(changes.len() as u32);
+        for (container, slots) in changes {
+            p.raw(&[container, 0]);
+            p.uint(slots.len() as u32);
+            for (number, index) in slots {
+                let slot = self.slots[index];
+                p.raw(&[number, number, slot.count, 1]);
+                p.int(slot.id);
+                p.raw(&[0, 1, 0, 0]); // name, filtered name, durability
+            }
+        }
+    }
+    pub fn requests(&mut self, r: &mut Reader<'_>, creative: bool) -> Result<Packet> {
+        let count = r.uint()?;
+        ensure!(count <= 80, "too many inventory requests");
+        let mut p = Packet::new(0x94);
+        p.uint(count);
+        for _ in 0..count {
+            let request = Request::read(r)?;
+            self.response(request, creative, &mut p);
+        }
+        r.end()?;
+        Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn slot(slot: u8, expected: i32) -> Slot {
+        Slot {
+            container: 12,
+            slot,
+            expected,
+        }
+    }
+    fn create(count: u8) -> Request {
+        let source = Slot {
+            container: 60,
+            slot: 50,
+            expected: -1,
+        };
+        Request {
+            id: -1,
+            actions: vec![
+                Action::Create(0),
+                Action::Transfer(count, source, slot(0, 0)),
+            ],
+        }
+    }
+    #[test]
+    fn creative_only_and_atomic_failure() -> Result<()> {
+        assert_eq!(catalog()?.len(), 589);
+        let mut inv = Inventory::default();
+        assert!(inv.apply(&create(64), false).is_err());
+        assert!(inv.apply(&create(65), true).is_err());
+        assert_eq!(inv.hand(), Hand::default());
+        inv.apply(&create(64), true)?;
+        let initial = inv.slots;
+        let request = Request {
+            id: -3,
+            actions: vec![
+                Action::Transfer(10, slot(0, 1), slot(1, 0)),
+                Action::Transfer(55, slot(0, -3), slot(2, 0)),
+            ],
+        };
+        assert!(inv.apply(&request, true).is_err());
+        assert_eq!(inv.slots, initial);
+        assert_eq!(inv.next_id, 2);
+        Ok(())
+    }
+    #[test]
+    fn split_swap_merge_destroy_and_stale_rejection() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.apply(&create(20), true)?;
+        inv.apply(
+            &Request {
+                id: -3,
+                actions: vec![Action::Transfer(5, slot(0, -1), slot(1, 0))],
+            },
+            false,
+        )?;
+        assert_eq!([inv.slots[0].count, inv.slots[1].count], [15, 5]);
+        assert!(inv
+            .apply(
+                &Request {
+                    id: -5,
+                    actions: vec![Action::Transfer(5, slot(0, -1), slot(2, 0))]
+                },
+                false
+            )
+            .is_err());
+        inv.apply(
+            &Request {
+                id: -7,
+                actions: vec![Action::Swap(slot(1, 2), slot(2, 0))],
+            },
+            false,
+        )?;
+        inv.apply(
+            &Request {
+                id: -9,
+                actions: vec![Action::Transfer(5, slot(2, -7), slot(0, 1))],
+            },
+            false,
+        )?;
+        assert_eq!(inv.slots[0].count, 20);
+        let remove = Request {
+            id: -11,
+            actions: vec![Action::Destroy(20, slot(0, 1))],
+        };
+        assert!(inv.apply(&remove, false).is_err());
+        inv.apply(&remove, true)?;
+        assert_eq!(inv.slots[0].count, 0);
+        assert_eq!(inv.slots[0].id, 0);
+        Ok(())
+    }
+    #[test]
+    fn stack_request_wire_and_hand_selection() -> Result<()> {
+        let mut p = Packet::default();
+        p.uint(1);
+        p.int(-1);
+        p.uint(2);
+        p.raw(&[12, 14, 0, 1, 0, 0, 12, 60, 0, 50]);
+        p.raw(&(-1i32).to_le_bytes());
+        p.raw(&[28, 0, 2]);
+        p.raw(&[0; 4]);
+        p.raw(&[0; 5]);
+        let mut inv = Inventory::default();
+        let reply = inv.requests(&mut Reader(&p.0), true)?;
+        assert_eq!(
+            reply.0,
+            [0x94, 1, 1, 0, 1, 1, 1, 28, 0, 1, 2, 2, 12, 1, 2, 0, 1, 0, 0]
+        );
+        let hand = Hand {
+            slot: 2,
+            stack: Stack::default(),
+        };
+        let packet = hand.equipment(4);
+        inv.select(4, &mut Reader(&packet.0[1..]), &mut Vec::new())?;
+        assert_eq!(inv.hand().stack.count, 12);
+        let reply = inv.requests(&mut Reader(&p.0), true)?;
+        assert_eq!(reply.0, [0x94, 1, 1, 1, 1, 0]);
+        Ok(())
+    }
+}

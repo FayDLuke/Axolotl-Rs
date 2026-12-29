@@ -119,7 +119,7 @@ fn spawn(slot: &Slot, mode: &GameMode, op: bool) -> Packet {
     p.uint(slot.actor);
     p.string("");
     slot.pose.write(&mut p, true);
-    p.raw(&[0; 8]); // empty hand
+    slot.hand.stack.write(&mut p);
     p.int(world::mode(mode));
     p.raw(&[1, 4, 4, 4]); // one name tag, string metadata with matching inner type
     p.string(&slot.player.name);
@@ -138,7 +138,7 @@ fn despawn(actor: u32) -> Packet {
 #[derive(Default)]
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
-    visible: HashMap<u32, Pose>,
+    visible: HashMap<u32, (Pose, super::inventory::Hand)>,
 }
 impl Peers {
     pub fn update(
@@ -181,14 +181,20 @@ impl Peers {
                 }
                 continue;
             }
-            match self.visible.insert(actor, slot.pose) {
+            match self.visible.insert(actor, (slot.pose, slot.hand)) {
                 None => output.push(spawn(
                     slot,
                     mode,
                     ops.contains(&slot.player.name.to_ascii_lowercase()),
                 )),
-                Some(previous) if previous != slot.pose => output.push(slot.pose.movement(actor)),
-                _ => {}
+                Some((pose, hand)) => {
+                    if pose != slot.pose {
+                        output.push(slot.pose.movement(actor));
+                    }
+                    if hand != slot.hand {
+                        output.push(slot.hand.equipment(actor));
+                    }
+                }
             }
         }
     }
