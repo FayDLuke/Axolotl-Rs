@@ -8,6 +8,7 @@ mod drops;
 mod interaction;
 mod inventory;
 pub mod metrics;
+mod mining;
 mod terrain;
 use terrain::{Pos, Terrain};
 mod packs;
@@ -43,6 +44,7 @@ use wire::Packet;
 struct Slot {
     player: Arc<Player>,
     pose: Pose,
+    mining: Option<mining::Mining>,
     mode: GameMode,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
@@ -177,6 +179,7 @@ impl Game {
             Slot {
                 player: player.clone(),
                 pose: Pose::default(),
+                mining: None,
                 mode: self.settings.mode,
                 inventory: Arc::default(),
                 inventory_dirty: false,
@@ -204,6 +207,7 @@ pub struct Session<'a> {
     player: Option<Arc<Player>>,
     peers: Peers,
     items: drops::Visible,
+    cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
     updates: broadcast::Receiver<Pos>,
     edits: usize,
@@ -247,6 +251,7 @@ impl<'a> Session<'a> {
             player: None,
             peers: Default::default(),
             items: Default::default(),
+            cracks: Default::default(),
             inbox: Default::default(),
             updates: game.terrain.subscribe(),
             edits: 0,
@@ -347,6 +352,7 @@ impl<'a> Session<'a> {
                     slot.mode
                 )));
             }
+            self.cracks.update(&slots, &self.view, &mut output);
             self.items.update(&self.game.drops, &self.view, &mut output);
             self.peers.update(
                 &slots,

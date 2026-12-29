@@ -87,7 +87,7 @@ struct Input {
     pose: Pose,
     placement: Option<Placement>,
     request: Option<Request>,
-    breaks: Vec<Pos>,
+    breaks: Vec<(i32, Pos, i32)>,
 }
 impl Input {
     fn read(r: &mut Reader<'_>) -> Result<Self> {
@@ -121,9 +121,7 @@ impl Input {
                 );
                 let pos = position(r)?;
                 let face = r.int()?;
-                if action == 26 && (0..6).contains(&face) {
-                    breaks.push(pos)
-                }
+                breaks.push((action, pos, face));
             }
         }
         let vehicle = r.flag()?;
@@ -146,10 +144,7 @@ impl Input {
 }
 
 impl Session<'_> {
-    fn creative(&self) -> bool {
-        self.mode() == GameMode::Creative
-    }
-    fn can_reach(&self, pos: Pos) -> bool {
+    pub(super) fn can_reach(&self, pos: Pos) -> bool {
         if !(-64..320).contains(&pos[1]) || !self.view.contains(pos) {
             return false;
         }
@@ -208,16 +203,6 @@ impl Session<'_> {
             out.push(player.inventory.slot_packet(hand.slot as usize));
         }
     }
-    fn destroy(&mut self, pos: Pos, out: &mut Vec<Packet>) {
-        if !self.can_reach(pos) || self.edits >= 32 {
-            return;
-        }
-        self.edits += 1;
-        let terrain = &self.game.terrain;
-        if !self.creative() || !terrain.change(pos, terrain.get(pos), AIR) {
-            out.push(terrain.update(pos));
-        }
-    }
     pub(super) fn transaction(&mut self, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
         header(r)?;
         if r.uint()? != 2 {
@@ -239,9 +224,7 @@ impl Session<'_> {
         position(r)?;
         let face = r.int()?;
         r.end()?;
-        if action == 26 && (0..6).contains(&face) {
-            self.destroy(pos, out)
-        }
+        self.block_action(action, pos, face, out);
         Ok(())
     }
     pub(super) fn input(&mut self, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
@@ -264,8 +247,8 @@ impl Session<'_> {
         if let Some(request) = input.request {
             out.push(self.stacks(vec![request]));
         }
-        for pos in input.breaks {
-            self.destroy(pos, out)
+        for (action, pos, face) in input.breaks {
+            self.block_action(action, pos, face, out)
         }
         Ok(())
     }

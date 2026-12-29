@@ -76,6 +76,7 @@ impl Game {
             return format!("{} is already in {mode:?} mode", target.player.name);
         }
         target.mode = mode;
+        target.mining = None;
         format!("Set {}'s game mode to {mode:?}", target.player.name)
     }
     fn command(&self, sender: &str, line: &str) -> Option<Packet> {

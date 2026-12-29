@@ -881,3 +881,84 @@ async fn drop_and_pickup_share_actor_and_respect_delay() -> Result<()> {
         .contains("Found 1"));
     Ok(())
 }
+
+fn block_action(actor: u32, action: i32, pos: [i32; 3]) -> Result<Vec<u8>> {
+    let mut p = Packet::new(0x24);
+    p.uint(actor);
+    p.int(action);
+    for n in pos {
+        p.int(n)
+    }
+    p.raw(&[0; 3]);
+    p.int(1);
+    wire::encode(&[p])
+}
+
+#[tokio::test]
+async fn mining_cracks_abort_and_single_drop() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let grass = [3, 3, 0];
+    let start = block_action(1, 0, grass)?;
+    let finish = block_action(1, 26, grass)?;
+    let event = |packets: Vec<Packet>| -> Result<i32> {
+        let packet = packets.iter().find(|p| p.0[0] == 0x19).unwrap();
+        wire::Reader(&packet.0[1..]).int()
+    };
+    a.receive(&start).await?;
+    assert_eq!(event(a.tick())?, 3600);
+    assert_eq!(event(b.tick())?, 3600);
+    a.receive(&block_action(1, 1, grass)?).await?;
+    assert_eq!(event(b.tick())?, 3601);
+    for _ in 0..20 {
+        game.tick_entities()
+    }
+    assert_eq!(a.receive(&finish).await?[0].0[0], 0x15);
+    a.receive(&start).await?;
+    for _ in 0..8 {
+        game.tick_entities()
+    }
+    assert_eq!(a.receive(&finish).await?[0].0[0], 0x15);
+    a.receive(&start).await?;
+    b.receive(&block_action(2, 0, grass)?).await?;
+    for _ in 0..18 {
+        game.tick_entities()
+    }
+    assert!(a.receive(&finish).await?.is_empty());
+    assert_eq!(b.receive(&block_action(2, 26, grass)?).await?[0].0[0], 0x15);
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0f).count(), 1);
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x15).count(), 1);
+    }
+    // Stand over the hole for the 10-tick pickup delay.
+    let mut input = Packet::new(0x90);
+    for f in [0., 0., 3.5, 5.62, 0.5, 0., 0., 0.] {
+        input.float(f)
+    }
+    input.raw(&[0; 58]);
+    a.receive(&wire::encode(&[input])?).await?;
+    for _ in 0..9 {
+        game.tick_entities()
+    }
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 0"));
+    game.tick_entities();
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 1"));
+    let bedrock = [1, 0, 0];
+    a.receive(&block_action(1, 0, bedrock)?).await?;
+    for _ in 0..200 {
+        game.tick_entities()
+    }
+    assert_eq!(
+        a.receive(&block_action(1, 26, bedrock)?).await?[0].0[0],
+        0x15
+    );
+    Ok(())
+}

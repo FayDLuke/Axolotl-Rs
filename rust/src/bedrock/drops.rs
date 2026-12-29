@@ -113,10 +113,45 @@ impl Entity {
 }
 
 impl Game {
+    pub(super) fn harvest(
+        &self,
+        pos: super::Pos,
+        original: i32,
+        item: Option<super::inventory::Item>,
+    ) -> bool {
+        let Some(item) = item else {
+            return self.terrain.change(pos, original, AIR);
+        };
+        let mut drops = self.drops.0.lock().unwrap();
+        if drops.len() >= MAX_DROPS || !self.terrain.change(pos, original, AIR) {
+            return false;
+        }
+        let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
+        let offset = getrandom::u32().unwrap_or(0x80008000);
+        let velocity = |x: u16| f32::from(x) / 65535.0 * 0.2 - 0.1;
+        let motion = [
+            velocity(offset as u16),
+            0.2,
+            velocity((offset >> 16) as u16),
+        ];
+        drops.insert(
+            id,
+            Entity::new(
+                Stack::loose(item, 1),
+                pos.map(|n| n as f32 + 0.5),
+                motion,
+                10,
+            ),
+        );
+        true
+    }
     pub fn tick_entities(&self) {
         // Use the same lock order as inventory transactions so a pickup cannot
         // be claimed twice, even by players ticking on different WebRTC workers.
         let mut players = self.players.lock().unwrap();
+        for slot in players.values_mut() {
+            slot.advance_mining(&self.terrain);
+        }
         let mut drops = self.drops.0.lock().unwrap();
         drops.retain(|_, e| {
             e.lifetime = e.lifetime.saturating_sub(1);
