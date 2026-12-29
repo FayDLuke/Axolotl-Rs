@@ -200,7 +200,14 @@ impl State {
                 self.peers.insert(key, tx);
                 let (hub, socket, offer) = (hub.clone(), socket.clone(), body.to_owned());
                 tokio::spawn(async move {
-                    let result = hub.negotiate(addr.ip(), &offer, Some(ice)).await;
+                    let result = hub
+                        .negotiate(
+                            addr.ip(),
+                            &offer,
+                            Some(ice),
+                            crate::bedrock::connection::JoinTrace::new(),
+                        )
+                        .await;
                     let reply = |kind: &str, data: &str| {
                         message(id, sender, &format!("{kind} {cid} {data}"))
                     };

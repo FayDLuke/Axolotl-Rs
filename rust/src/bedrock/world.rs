@@ -232,6 +232,12 @@ impl View {
         }
         packets
     }
+    pub(super) fn sent_count(&self) -> usize {
+        self.sent.len()
+    }
+    pub(super) fn radius(&self) -> i32 {
+        self.radius
+    }
     pub fn spawned(&self) -> bool {
         self.spawned
     }

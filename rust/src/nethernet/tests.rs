@@ -82,9 +82,19 @@ async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
 }
 async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     let key = TempKey::new();
-    let mut s = Settings::parse("server-ip=127.0.0.1\nenable-ipv6=false").unwrap();
+    let mut s = Settings::parse(if online_login {
+        "server-ip=127.0.0.1\nenable-ipv6=false\ngamemode=creative\nview-distance=6\nmax-players=5"
+    } else {
+        "server-ip=127.0.0.1\nenable-ipv6=false"
+    })
+    .unwrap();
     s.online = !lan;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
     let o = Options {
+        ice_udp_mux: online_login,
+        port_range: online_login.then(|| vec![address.port(); 2]),
+        advertise_addresses: online_login.then(|| vec![address.ip()]),
         key_file: Some(key.0.clone()),
         ..Default::default()
     };
@@ -93,8 +103,6 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     let mut game = crate::bedrock::Game::new(&s)?;
     game.load_test_packs(&resources.0)?;
     let hub = Hub::new(&s, &QueryInfo::new(&s), &o, Arc::new(game)).await?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
     tokio::spawn(http::listen(
         listener,
         hub.clone(),
@@ -141,6 +149,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     } else {
         let (code, answer) = post(address, &offer.sdp).await?;
         assert_eq!(code, 200, "{answer}");
+        if online_login {
+            assert!(answer.lines().any(|line| line.starts_with("a=candidate:")
+                && line.contains(&format!("127.0.0.1 {} typ", address.port()))));
+        }
         sdp::Answer {
             sdp: answer,
             trickle: vec![],
@@ -267,7 +279,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(game.int()?, 1);
         let actor = game.uint()?;
         assert_eq!(actor, 1);
-        assert_eq!(game.int()?, 0);
+        assert_eq!(game.int()?, i32::from(online_login));
         assert_eq!(
             [game.float()?, game.float()?, game.float()?],
             [0.5, 5.62, 0.5]
@@ -276,9 +288,24 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(wire::split(&after)?[0].0, 0xa2);
         let state = batch(&mut rx).await?;
         let ids: Vec<_> = wire::split(&state)?.iter().map(|p| p.0).collect();
-        assert_eq!(ids, [0x1d, 0xbb, 0xbc, 0x31, 0x31, 0x31, 0x1f, 0x91]);
+        assert_eq!(
+            ids,
+            [0x1d, 0xbb, 0xbc, 0x27, 0x31, 0x31, 0x31, 0x1f, 0x91, 0x3f]
+        );
+        let mut metadata = wire::split(&state)?.remove(3).1;
+        assert_eq!(metadata.uint()?, actor);
+        assert_eq!(metadata.take(4)?, [1, 0, 7, 7]);
+        let flags = metadata.ulong()? >> 1;
+        assert_ne!(flags & (1 << 16), 0);
+        assert_eq!(metadata.0, [0; 3]);
+        let (packet_id, mut entry) = wire::split(&state)?.pop().unwrap();
+        assert_eq!(packet_id, 0x3f);
+        assert_eq!(entry.take(3)?, [1, 1, 0]);
+        entry.take(16)?;
+        assert_eq!(entry.int()?, actor as i32);
+        assert_eq!(entry.string()?, "Tester");
         let mut radius = Packet::new(0x45);
-        radius.int(2);
+        radius.int(if online_login { 6 } else { 2 });
         radius.raw(&[16]);
         reliable.send(&frame(radius)?).await?;
         let response = batch(&mut rx).await?;
@@ -287,7 +314,8 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(packets[1].0, 0x79);
         let mut chunks = 0;
         let mut spawned = false;
-        while chunks < 13 {
+        let expected_chunks = if online_login { 113 } else { 13 };
+        while chunks < expected_chunks {
             let data = batch(&mut rx).await?;
             for (id, mut body) in wire::split(&data)? {
                 match id {
@@ -305,7 +333,8 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
                         chunks += 1
                     }
                     2 => {
-                        assert!(chunks >= 12);
+                        assert!(!spawned);
+                        assert_eq!(chunks, if online_login { 52 } else { 12 });
                         assert_eq!(body.0, [0, 0, 0, 3]);
                         spawned = true
                     }
@@ -318,13 +347,15 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let mut ack = Packet::new(0x71);
         ack.uint(actor);
         reliable.send(&frame(ack)?).await?;
-        let list = batch(&mut rx).await?;
-        let (packet_id, mut entry) = wire::split(&list)?.pop().unwrap();
-        assert_eq!(packet_id, 0x3f);
-        assert_eq!(entry.take(3)?, [1, 1, 0]);
-        entry.take(16)?;
-        assert_eq!(entry.int()?, actor as i32);
-        assert_eq!(entry.string()?, "Tester");
+        let released = batch(&mut rx).await?;
+        let mut packets = wire::split(&released)?;
+        assert_eq!(packets.len(), 1);
+        let (id, mut data) = packets.pop().unwrap();
+        assert_eq!(id, 0x27);
+        assert_eq!(data.uint()?, actor);
+        assert_eq!(data.take(4)?, [1, 0, 7, 7]);
+        assert_eq!(data.ulong()? >> 1, flags & !(1 << 16));
+        assert_eq!(data.0, [0; 3]);
         let mut ping = Packet::new(0x73);
         ping.raw(&[1; 9]);
         reliable.send(&frame(ping)?).await?;
@@ -353,7 +384,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let reply = batch(&mut rx).await?;
         let (_, mut text) = wire::split(&reply)?.pop().unwrap();
         text.take(3)?;
-        assert_eq!(text.string()?, "There are 1/20 players online: Tester");
+        assert_eq!(
+            text.string()?,
+            format!("There are 1/{} players online: Tester", s.max_players)
+        );
         assert_eq!(
             hub.game.targeted(None, "kick", "Tester test complete"),
             "Kicked Tester"

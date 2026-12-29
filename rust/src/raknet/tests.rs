@@ -162,9 +162,9 @@ async fn exchange() -> Result<()> {
     assert_eq!(remote.read().await?, crate::bedrock::world::BEFORE);
     assert_eq!(wire::split(&remote.batch().await?)?[0].0, 0x0b);
     assert_eq!(remote.read().await?, crate::bedrock::world::AFTER);
-    assert!(wire::split(&remote.batch().await?)?
-        .iter()
-        .any(|p| p.0 == 0x91));
+    let initial = remote.batch().await?;
+    let ids: Vec<_> = wire::split(&initial)?.iter().map(|p| p.0).collect();
+    assert!(ids.ends_with(&[0x91, 0x3f]));
     let mut radius = Packet::new(0x45);
     radius.raw(&[4, 2]);
     remote.packet(radius)?;
@@ -184,7 +184,7 @@ async fn exchange() -> Result<()> {
     let mut ack = Packet::new(0x71);
     ack.uint(1);
     remote.packet(ack)?;
-    assert_eq!(wire::split(&remote.batch().await?)?[0].0, 0x3f);
+    assert_eq!(wire::split(&remote.batch().await?)?[0].0, 0x27);
     assert_eq!(game.names(), ["Tester"]);
     assert_eq!(game.targeted(None, "kick", "Tester done"), "Kicked Tester");
     assert_eq!(wire::split(&remote.batch().await?)?[0].0, 5);

@@ -140,6 +140,7 @@ async fn route(
     config: Arc<Config>,
     ip: IpAddr,
     redirect: bool,
+    trace: crate::bedrock::connection::JoinTrace,
 ) -> Reply {
     let headers = req.headers();
     if redirect {
@@ -227,12 +228,15 @@ async fn route(
         Ok(Ok(data)) => data.to_bytes(),
     };
     let result = match std::str::from_utf8(&data) {
-        Ok(sdp) => hub.negotiate(ip, sdp, None).await,
+        Ok(sdp) => hub.negotiate(ip, sdp, None, trace).await,
         Err(_) => Err(13),
     };
     match result {
         Ok(answer) => response(200, "application/sdp", answer.sdp),
-        Err(code) => response(500, "text/plain; charset=utf-8", code.to_string()),
+        Err(code) => {
+            trace.event(format_args!("SDP rejected code={code}"));
+            response(500, "text/plain; charset=utf-8", code.to_string())
+        }
     }
 }
 
@@ -243,9 +247,27 @@ async fn serve<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ip: IpAddr,
     redirect: bool,
 ) {
-    let service = service_fn(move |req| {
-        let result = route(req, hub.clone(), cfg.clone(), ip, redirect);
-        async move { Ok::<_, Infallible>(result.await) }
+    let service = service_fn(move |req: Request<Incoming>| {
+        use crate::bedrock::connection::JoinTrace;
+        let trace = match (req.method(), req.uri().path()) {
+            (&Method::GET | &Method::HEAD, "/v1/join" | "/v1/join/") => {
+                let trace = JoinTrace::new();
+                trace.event(format_args!("HTTP status probe received"));
+                trace
+            }
+            (&Method::POST, path) if path.starts_with("/v1/join/") => {
+                let trace = JoinTrace::new();
+                trace.event(format_args!("HTTP join POST received"));
+                trace
+            }
+            _ => JoinTrace::default(),
+        };
+        let result = route(req, hub.clone(), cfg.clone(), ip, redirect, trace);
+        async move {
+            let response = result.await;
+            trace.event(format_args!("HTTP response={}", response.status().as_u16()));
+            Ok::<_, Infallible>(response)
+        }
     });
     let _ = http1::Builder::new()
         .keep_alive(false)

@@ -236,7 +236,7 @@ impl Game {
         Ok(actor)
     }
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Login,
     Handshake,
@@ -391,12 +391,15 @@ impl<'a> Session<'a> {
             .as_ref()
             .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()))
     }
-    pub fn initial(&self) -> Vec<Packet> {
+    pub fn initial(&mut self) -> Vec<Packet> {
         let mut packets = Vec::from(player::initial(self.actor, &self.mode(), self.operator()));
-        let inventory = self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid]
+        packets.push(player::metadata(self.actor, true));
+        let player = self.player.as_ref().unwrap();
+        let inventory = self.game.players.lock().unwrap()[&player.uuid]
             .inventory
             .clone();
         inventory.initial(self.actor, &mut packets);
+        self.peers.list_self(self.actor, player, &mut packets);
         packets
     }
     pub fn take_final(&self) -> Option<Packet> {
@@ -567,6 +570,7 @@ impl<'a> Session<'a> {
                         .active = true;
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
+                    output.push(player::metadata(self.actor, false));
                 }
                 0x1f | 0x93 if self.ready() => {
                     if id == 0x1f {

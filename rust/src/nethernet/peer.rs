@@ -4,7 +4,7 @@ use super::{
     Hub,
 };
 use crate::bedrock::{
-    connection::serve,
+    connection::{serve, JoinTrace},
     metrics::{Metrics, Traffic},
     Session,
 };
@@ -46,6 +46,7 @@ impl Hub {
         ip: IpAddr,
         raw: &str,
         lan: Option<LanIce>,
+        trace: JoinTrace,
     ) -> Result<Answer, u8> {
         let permit = self.capacity.clone().try_acquire_owned().map_err(|_| 16)?;
         let slot = {
@@ -68,7 +69,7 @@ impl Hub {
         tokio::spawn(async move {
             let _permit = permit;
             let mut stop = hub.stop.subscribe();
-            let mut peer = Peer::new(pc, offer);
+            let mut peer = Peer::new(pc, offer, trace);
             tokio::select! {
                 _=stop.changed()=>{},
                 _=peer.run(hub,slot,lan,reply)=>{},
@@ -80,17 +81,19 @@ impl Hub {
 }
 
 struct Peer {
+    trace: JoinTrace,
     pc: RTCPeerConnection,
     offer: Offer,
     channels: mpsc::Receiver<Arc<RTCDataChannel>>,
     closed: mpsc::Receiver<()>,
 }
 impl Peer {
-    fn new(pc: RTCPeerConnection, offer: Offer) -> Self {
+    fn new(pc: RTCPeerConnection, offer: Offer, trace: JoinTrace) -> Self {
         let (opened, channels) = mpsc::channel(2);
         let (end, closed) = mpsc::channel(1);
         let failed = end.clone();
         pc.on_peer_connection_state_change(Box::new(move |s| {
+            trace.event(format_args!("WebRTC state={s:?}"));
             if matches!(s, State::Failed | State::Closed) {
                 let _ = failed.try_send(());
             }
@@ -112,6 +115,7 @@ impl Peer {
             Box::pin(async {})
         }));
         Self {
+            trace,
             pc,
             offer,
             channels,
@@ -188,6 +192,10 @@ impl Peer {
         if reply.send(answer).is_err() || !ok {
             return;
         }
+        let trace = self.trace;
+        trace.event(format_args!(
+            "SDP answer ready, waiting for WebRTC channels"
+        ));
         let established = async {
             let mut reliable = None;
             let mut unreliable = None;
@@ -217,11 +225,19 @@ impl Peer {
             }
             Some((reliable?, unreliable?))
         };
-        let Ok(Some((mut reliable, mut unreliable))) =
-            timeout(Duration::from_secs(20), established).await
-        else {
-            return;
-        };
+        let (mut reliable, mut unreliable) =
+            match timeout(Duration::from_secs(20), established).await {
+                Ok(Some(pair)) => pair,
+                Ok(None) => {
+                    trace.event(format_args!("channel establishment failed"));
+                    return;
+                }
+                Err(_) => {
+                    trace.event(format_args!("WebRTC channel timeout"));
+                    return;
+                }
+            };
+        trace.event(format_args!("both data channels open"));
         let ip = slot.1;
         drop(slot);
         drop(lan);
@@ -229,13 +245,13 @@ impl Peer {
         let mut previous = Traffic::default();
         let mut sample = tokio::time::interval(Duration::from_secs(1));
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let serving = serve(session, hub.profile, &mut reliable);
+        let serving = serve(session, hub.profile, &mut reliable, trace);
         tokio::pin!(serving);
         loop {
             tokio::select! {
-                _=self.closed.recv()=>break,
-                _=self.channels.recv()=>break,
-                frame=unreliable.recv()=>if frame.is_err(){break},
+                _=self.closed.recv()=>{trace.event(format_args!("peer closed"));break},
+                _=self.channels.recv()=>{trace.event(format_args!("unexpected data channel"));break},
+                frame=unreliable.recv()=>if frame.is_err(){trace.event(format_args!("unreliable channel closed"));break},
                 _=&mut serving=>break,
                 _=sample.tick()=>account(&self.pc,&hub.game.metrics,&mut previous).await,
             }

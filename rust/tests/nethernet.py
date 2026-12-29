@@ -2,6 +2,7 @@
 import contextlib
 import http.client
 import json
+import os
 from pathlib import Path
 import ssl
 import struct
@@ -16,7 +17,7 @@ SERVER = BUILD / "axolotl-rs"
 
 
 @contextlib.contextmanager
-def running(tmp, extra="", plugins=(), hardcore="yes"):
+def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None):
     (tmp / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=false\n"
         f"motd=§aPlay; test\ngamemode=adventure\nhardcore={hardcore}\nxbox-auth=off\n",
@@ -30,7 +31,12 @@ def running(tmp, extra="", plugins=(), hardcore="yes"):
     args = [SERVER]
     for plugin in plugins:
         args += ["--plugin", plugin]
-    with subprocess.Popen(args, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    env = os.environ.copy()
+    env.pop("AXOLOTL_JOIN_TRACE", None)
+    if trace:
+        env["AXOLOTL_JOIN_TRACE"] = "1"
+    with subprocess.Popen(args, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=stderr, env=env, text=True) as child:
         try:
             message = child.stdout.readline()
             if not message.startswith("Listening on "):
@@ -117,6 +123,24 @@ class NetherNet(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("external change to level.dat", refused.stderr)
         self.assertEqual((world / "level.dat").read_bytes(), b"modified outside server")
+
+    def test_join_trace(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryFile(mode="w+") as log:
+                with running(self.tmp, trace=enabled, stderr=log) as port:
+                    self.assertEqual(query(port, "/v1/join?private-query")[0], 200)
+                    status, _, _ = query(port, "/v1/join/87654321", "POST",
+                                         {"Content-Type": "application/sdp"}, b"private-body")
+                    self.assertEqual(status, 500)
+                log.seek(0)
+                lines = [line.strip() for line in log if line.startswith("[join")]
+                self.assertEqual(lines, [
+                    "[join #1] HTTP status probe received",
+                    "[join #1] HTTP response=200",
+                    "[join #2] HTTP join POST received",
+                    "[join #2] SDP rejected code=13",
+                    "[join #2] HTTP response=500",
+                ] if enabled else [])
 
     def test_route_validation(self):
         with running(self.tmp) as port:

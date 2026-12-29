@@ -209,7 +209,13 @@ impl Driver {
                             tx: sender,
                         };
                         let session = Session::raknet(&game, peer.ip());
-                        let _ = serve(session, 1, &mut channel).await;
+                        let _ = serve(
+                            session,
+                            1,
+                            &mut channel,
+                            crate::bedrock::connection::JoinTrace::new(),
+                        )
+                        .await;
                         let _ = channel
                             .tx
                             .send(Outgoing {

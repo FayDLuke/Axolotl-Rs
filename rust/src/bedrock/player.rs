@@ -2,6 +2,27 @@
 use super::wire::Packet;
 use crate::config::GameMode;
 
+// NetworkSession disables client prediction until the terrain is ready and
+// the local player acknowledges spawn. FLAGS is replaced as a whole.
+pub(super) fn metadata(actor: u32, waiting: bool) -> Packet {
+    const CAN_SHOW_NAMETAG: u64 = 1 << 14;
+    const NO_AI: u64 = 1 << 16;
+    const CAN_CLIMB: u64 = 1 << 19;
+    const BREATHING: u64 = 1 << 35;
+    const HAS_COLLISION: u64 = 1 << 48;
+    const AFFECTED_BY_GRAVITY: u64 = 1 << 49;
+    let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
+    if waiting {
+        flags |= NO_AI;
+    }
+    let mut p = Packet::new(0x27);
+    p.uint(actor);
+    p.raw(&[1, 0, 7, 7]); // FLAGS, LongMetadataProperty with matching inner type
+    p.ulong(flags << 1); // signed VarLong, all flags here have positive values
+    p.raw(&[0; 3]); // empty property lists and zero tick
+    p
+}
+
 fn attributes(actor: u32) -> Packet {
     let mut p = Packet::new(0x1d);
     p.uint(actor);

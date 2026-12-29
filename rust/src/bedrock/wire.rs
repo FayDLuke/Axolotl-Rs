@@ -85,7 +85,10 @@ impl Packet {
     pub fn raw(&mut self, data: &[u8]) {
         self.0.extend_from_slice(data)
     }
-    pub fn uint(&mut self, mut n: u32) {
+    pub fn uint(&mut self, n: u32) {
+        self.ulong(n.into())
+    }
+    pub fn ulong(&mut self, mut n: u64) {
         while n >= 128 {
             self.0.push(n as u8 | 128);
             n >>= 7;

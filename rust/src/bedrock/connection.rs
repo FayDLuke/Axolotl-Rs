@@ -5,6 +5,32 @@ use anyhow::{Context, Result};
 use std::time::Duration;
 use tokio::time::timeout;
 
+// Only process-local sequence numbers, protocol states and fixed reasons.
+// Never log HTTP paths, peer addresses, identities, SDP or packet contents.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JoinTrace(u64);
+impl JoinTrace {
+    pub fn new() -> Self {
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            LazyLock,
+        };
+        static ENABLED: LazyLock<bool> =
+            LazyLock::new(|| std::env::var("AXOLOTL_JOIN_TRACE").as_deref() == Ok("1"));
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if *ENABLED {
+            Self(NEXT.fetch_add(1, Ordering::Relaxed))
+        } else {
+            Self::default()
+        }
+    }
+    pub fn event(self, message: std::fmt::Arguments<'_>) {
+        if self.0 != 0 {
+            eprintln!("[join #{}] {message}", self.0);
+        }
+    }
+}
+
 pub trait Transport {
     async fn recv(&mut self) -> Result<Vec<u8>>;
     async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()>;
@@ -57,19 +83,43 @@ fn login_reason(error: &anyhow::Error) -> &'static str {
 }
 
 pub async fn serve(
+    session: Session<'_>,
+    profile: u8,
+    io: &mut impl Transport,
+    trace: JoinTrace,
+) -> Result<()> {
+    let result = connect(session, trace, profile, io).await;
+    if let Err(error) = &result {
+        trace.event(format_args!(
+            "session stopped reason={}",
+            login_reason(error)
+        ));
+    }
+    result
+}
+
+async fn connect(
     mut session: Session<'_>,
+    trace: JoinTrace,
     profile: u8,
     io: &mut impl Transport,
 ) -> anyhow::Result<()> {
     let mut channel = Link { io, cipher: None };
-    let request = timeout(Duration::from_secs(10), channel.recv()).await??;
+    trace.event(format_args!("waiting for NetworkSettings request"));
+    let request = timeout(Duration::from_secs(10), channel.recv())
+        .await
+        .context("NetworkSettings timeout")??;
     let response = settings_response(&request, profile)
         .ok_or_else(|| anyhow::anyhow!("expected settings request"))?;
     if response[0] == 5 {
+        trace.event(format_args!(
+            "incompatible client protocol, expected {PROTOCOL}"
+        ));
         timeout(Duration::from_secs(1), channel.send_with_receipt(&response)).await??;
         return Ok(());
     }
     channel.send(&response).await?;
+    trace.event(format_args!("NetworkSettings sent protocol={PROTOCOL}"));
     let handshake = async {
         // A large resource pack can take longer than the login timeout. Only
         // reset the deadline on transfer progress, never on idle latency pings.
@@ -81,7 +131,11 @@ pub async fn serve(
                 .await
                 .context("waiting for the next client batch timed out")?
                 .context("receiving the client batch failed")?;
+            let before = session.phase;
             let output = session.receive(&frame).await?;
+            if session.phase != before {
+                trace.event(format_args!("phase={:?}", session.phase));
+            }
             let progress = output
                 .iter()
                 .any(|p| matches!(p.0.first(), Some(3 | 6 | 7 | 0x52)));
@@ -102,7 +156,7 @@ pub async fn serve(
         Ok::<_, anyhow::Error>(())
     };
     let message = match timeout(Duration::from_secs(900), handshake).await {
-        Ok(Ok(())) => return play(session, &mut channel).await,
+        Ok(Ok(())) => return play(session, &mut channel, trace).await,
         Ok(Err(error)) => {
             let transport = match session.transport {
                 super::auth::LoginTransport::WebRtc(_) => "NetherNet",
@@ -128,6 +182,7 @@ pub async fn serve(
 async fn play(
     mut session: Session<'_>,
     channel: &mut Link<'_, impl Transport>,
+    trace: JoinTrace,
 ) -> anyhow::Result<()> {
     use crate::bedrock::world;
     use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
@@ -135,15 +190,32 @@ async fn play(
     channel
         .send(&wire::encode(&[session.start_game()])?)
         .await?;
+    trace.event(format_args!("StartGame sent"));
     channel.send(world::AFTER).await?;
     channel.send(&wire::encode(&session.initial())?).await?;
+    trace.event(format_args!(
+        "initial state sent, waiting for RequestChunkRadius"
+    ));
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deadline = Instant::now() + Duration::from_secs(30);
     let mut received = 0usize;
     loop {
+        let was_playing = session.playing();
+        let was_spawned = session.view.spawned();
+        let old_radius = session.view.radius();
         let output = tokio::select! {
-            _=sleep_until(deadline)=>break,
+            _=sleep_until(deadline)=>{
+                if !session.playing() {
+                    let waiting = if old_radius == 0 {"RequestChunkRadius"} else if was_spawned {"SetLocalPlayerAsInitialized"} else {"terrain"};
+                    trace.event(format_args!("spawn timeout waiting for {waiting}"));
+                    let data = wire::encode(&[disconnect("Spawn timed out")])?;
+                    timeout(Duration::from_secs(1),channel.send_with_receipt(&data)).await??;
+                } else {
+                    trace.event(format_args!("idle timeout"));
+                }
+                break;
+            },
             _=timer.tick()=>{received=0; session.tick()},
             frame=channel.recv()=>{
                 let frame=frame?;
@@ -162,6 +234,20 @@ async fn play(
         // Many pickups can emit both TakeItemActor and RemoveActor in one tick.
         for batch in output.chunks(512) {
             channel.send(&wire::encode(batch)?).await?;
+        }
+        if !was_playing {
+            if old_radius != session.view.radius() {
+                trace.event(format_args!("chunk radius={}", session.view.radius()));
+            }
+            if !was_spawned && session.view.spawned() {
+                trace.event(format_args!(
+                    "PlayerSpawn sent chunks={}",
+                    session.view.sent_count()
+                ));
+            }
+            if session.playing() {
+                trace.event(format_args!("spawn confirmed by client"));
+            }
         }
     }
     Ok(())

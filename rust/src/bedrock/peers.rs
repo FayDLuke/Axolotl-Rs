@@ -164,6 +164,13 @@ pub struct Peers {
     visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
 }
 impl Peers {
+    pub(super) fn list_self(&mut self, actor: u32, player: &Player, output: &mut Vec<Packet>) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.listed.entry(actor) {
+            output.push(addition(actor, player));
+            entry.insert(player.uuid);
+        }
+    }
+
     pub fn update(
         &mut self,
         slots: &[Slot],
