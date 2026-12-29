@@ -32,6 +32,9 @@ impl JoinTrace {
 }
 
 pub trait Transport {
+    fn pending_bytes(&self) -> Option<usize> {
+        None
+    }
     async fn recv(&mut self) -> Result<Vec<u8>>;
     async fn transmit(&mut self, data: &[u8], confirm: bool) -> Result<()>;
 }
@@ -190,17 +193,24 @@ async fn play(
     channel
         .send(&wire::encode(&[session.start_game()])?)
         .await?;
-    trace.event(format_args!("StartGame sent"));
+    trace.event(format_args!("StartGame queued"));
     channel.send(world::AFTER).await?;
     channel.send(&wire::encode(&session.initial())?).await?;
     trace.event(format_args!(
-        "initial state sent, waiting for RequestChunkRadius"
+        "initial state queued, waiting for RequestChunkRadius"
     ));
+    // Keep receiving client packets while SCTP drains. A transport receipt
+    // does not mean that the client decoded StartGame.
+    let mut watch_initial = trace.0 != 0 && channel.io.pending_bytes().is_some();
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deadline = Instant::now() + Duration::from_secs(30);
     let mut received = 0usize;
     loop {
+        if watch_initial && channel.io.pending_bytes() == Some(0) {
+            trace.event(format_args!("initial SCTP send queue drained"));
+            watch_initial = false;
+        }
         let was_playing = session.playing();
         let was_spawned = session.view.spawned();
         let old_radius = session.view.radius();
@@ -209,8 +219,12 @@ async fn play(
                 if !session.playing() {
                     let waiting = if old_radius == 0 {"RequestChunkRadius"} else if was_spawned {"SetLocalPlayerAsInitialized"} else {"terrain"};
                     trace.event(format_args!("spawn timeout waiting for {waiting}"));
+                    if let Some(pending) = channel.io.pending_bytes() {
+                        trace.event(format_args!("SCTP pending bytes={pending}"));
+                    }
                     let data = wire::encode(&[disconnect("Spawn timed out")])?;
-                    timeout(Duration::from_secs(1),channel.send_with_receipt(&data)).await??;
+                    timeout(Duration::from_secs(1),channel.send_with_receipt(&data)).await
+                        .context("disconnect receipt timed out")??;
                 } else {
                     trace.event(format_args!("idle timeout"));
                 }
@@ -237,6 +251,7 @@ async fn play(
         }
         if !was_playing {
             if old_radius != session.view.radius() {
+                watch_initial = false;
                 trace.event(format_args!("chunk radius={}", session.view.radius()));
             }
             if !was_spawned && session.view.spawned() {

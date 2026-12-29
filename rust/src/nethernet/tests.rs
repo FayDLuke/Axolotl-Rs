@@ -80,6 +80,67 @@ async fn batch(rx: &mut mpsc::Receiver<Bytes>) -> Result<Vec<u8>> {
         expected = Some(frame[0] - 1);
     }
 }
+// Model a UDP path that starts dropping large outbound datagrams during
+// pre-spawn. Both ICE peers must go through the relay, including retransmits.
+struct TestPath {
+    port: u16,
+    limited: Arc<std::sync::atomic::AtomicBool>,
+    forwarded: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for TestPath {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl TestPath {
+    async fn new(server: SocketAddr, offer: &mut String) -> Result<Self> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = socket.local_addr()?.port();
+        let client_port = offer
+            .lines()
+            .find(|s| s.starts_with("a=candidate:") && s.contains(" 127.0.0.1 "))
+            .and_then(|s| s.split_whitespace().nth(5))
+            .context("missing loopback candidate")?
+            .parse()?;
+        let client = SocketAddr::new(server.ip(), client_port);
+        *offer = offer.replace(
+            &format!("127.0.0.1 {client_port} typ"),
+            &format!("127.0.0.1 {port} typ"),
+        );
+        let limited = Arc::new(AtomicBool::new(false));
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let (active, count) = (limited.clone(), forwarded.clone());
+        let task = tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+                let dest = if from == server {
+                    if active.load(Ordering::Relaxed) {
+                        if n > 1200 {
+                            eprintln!("dropped oversized datagram {n}");
+                            continue;
+                        }
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    client
+                } else if from == client {
+                    server
+                } else {
+                    continue;
+                };
+                socket.send_to(&buf[..n], dest).await.unwrap();
+            }
+        });
+        Ok(Self {
+            port,
+            limited,
+            forwarded,
+            task,
+        })
+    }
+}
+
 async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     let key = TempKey::new();
     let mut s = Settings::parse(if online_login {
@@ -124,7 +185,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
             }),
         )
         .await?;
-    let (tx, mut rx) = mpsc::channel(128);
+    let (tx, mut rx) = mpsc::channel(512);
     reliable.on_message(Box::new(move |msg| {
         let _ = tx.try_send(msg.data);
         Box::pin(async {})
@@ -141,6 +202,11 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
     if s.online {
         assert_eq!(post(address, &raw).await?, (500, "37".into()));
     }
+    let path = if online_login {
+        Some(TestPath::new(address, &mut raw).await?)
+    } else {
+        None
+    };
     let own = TempKey::new();
     let signer = Identity::load(&own.0, "client".into())?;
     let offer = sdp::answer(&raw, &signer, lan, &[]).unwrap();
@@ -158,8 +224,14 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
             trickle: vec![],
         }
     };
-    let parsed = sdp::Offer::parse(&answer.sdp, true).expect("verify server signature");
+    let mut parsed = sdp::Offer::parse(&answer.sdp, true).expect("verify server signature");
     assert!(parsed.key.is_some());
+    if let Some(path) = &path {
+        parsed.sdp = parsed.sdp.replace(
+            &format!("127.0.0.1 {} typ", address.port()),
+            &format!("127.0.0.1 {} typ", path.port),
+        );
+    }
     client
         .set_remote_description(Sdp::answer(parsed.sdp)?)
         .await?;
@@ -270,6 +342,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let mut done = Packet::new(8);
         done.uint(3);
         done.string("resourcepackstackfinished");
+        if let Some(path) = &path {
+            path.limited
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         reliable.send(&frame(done)?).await?;
         let before = batch(&mut rx).await?;
         assert_eq!(wire::split(&before)?[0].0, 0x139);
@@ -343,6 +419,9 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
             }
         }
         assert!(spawned);
+        if let Some(path) = &path {
+            assert!(path.forwarded.load(std::sync::atomic::Ordering::Relaxed) > 10);
+        }
         assert!(hub.game.names().is_empty());
         let mut ack = Packet::new(0x71);
         ack.uint(actor);

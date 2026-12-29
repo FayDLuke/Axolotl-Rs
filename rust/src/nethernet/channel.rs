@@ -7,6 +7,22 @@ use webrtc::data::data_channel::DataChannel;
 pub const RELIABLE: &str = "ReliableDataChannel";
 pub const UNRELIABLE: &str = "UnreliableDataChannel";
 const MAX_PAYLOAD: usize = 256 * 9999;
+const MAX_SEGMENTS: usize = 255;
+
+// webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
+// IPv6/UDP, DTLS, one SCTP DATA chunk (including padding) and our countdown.
+// This is a target, not a datagram cap: SCTP may bundle several small writes.
+const OVERHEAD: usize = 128 + 1;
+fn segment_size(len: usize, target: usize, remote: usize) -> Result<usize> {
+    ensure!(len > 0 && target > 0, "empty NetherNet message or segment");
+    // For very large batches preserve the 255-fragment limit without ever
+    // exceeding the remote peer's negotiated maximum.
+    let limit = target.min(remote).max(len.div_ceil(MAX_SEGMENTS));
+    ensure!(limit <= remote, "too many fragments");
+    // Spread the tail across all fragments to avoid a short final write
+    // being bundled with the next batch's full-size first fragment.
+    Ok(len.div_ceil(len.div_ceil(limit)))
+}
 
 #[derive(Default)]
 struct Assembler {
@@ -36,11 +52,12 @@ pub struct Channel {
     drained: Arc<Notify>,
     reliable: bool,
     limit: usize,
+    target: usize,
     assembler: Assembler,
     buf: Vec<u8>,
 }
 impl Channel {
-    pub fn new(inner: Arc<DataChannel>, reliable: bool, limit: usize) -> Self {
+    pub fn new(inner: Arc<DataChannel>, reliable: bool, limit: usize, mtu: usize) -> Self {
         let drained = Arc::new(Notify::new());
         let notify = drained.clone();
         inner.set_buffered_amount_low_threshold(0);
@@ -48,16 +65,21 @@ impl Channel {
             notify.notify_one();
             Box::pin(async {})
         }));
+        let limit = limit.min(u16::MAX as usize - 1);
         Self {
             inner,
             drained,
             reliable,
             // Non-detached webrtc-rs peers have a 65535 byte receive buffer
             // even when the negotiated SCTP maximum is larger. Count the header.
-            limit: limit.min(u16::MAX as usize - 1),
+            limit,
+            target: limit.min(mtu - OVERHEAD),
             assembler: Assembler::default(),
             buf: vec![0; 262144],
         }
+    }
+    pub fn target_payload(&self) -> usize {
+        self.target
     }
     pub async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
@@ -79,16 +101,21 @@ impl Channel {
         Ok(())
     }
     pub async fn send(&self, packet: &[u8]) -> Result<()> {
-        let total = packet.len().div_ceil(self.limit);
-        ensure!(
-            total <= 255 && (self.reliable || total <= 1),
-            "too many fragments"
-        );
+        let size = if self.reliable {
+            segment_size(packet.len(), self.target, self.limit)?
+        } else {
+            ensure!(
+                !packet.is_empty() && packet.len() <= self.limit,
+                "invalid unreliable length"
+            );
+            packet.len()
+        };
+        let total = packet.len().div_ceil(size);
         ensure!(
             self.inner.buffered_amount() + packet.len() + total <= 4194304,
             "send queue full"
         );
-        for (i, part) in packet.chunks(self.limit).enumerate() {
+        for (i, part) in packet.chunks(size).enumerate() {
             let mut frame = Vec::with_capacity(part.len() + 1);
             frame.push((total - i - 1) as u8);
             frame.extend(part);
@@ -99,6 +126,9 @@ impl Channel {
 }
 
 impl crate::bedrock::connection::Transport for Channel {
+    fn pending_bytes(&self) -> Option<usize> {
+        Some(self.inner.buffered_amount())
+    }
     async fn recv(&mut self) -> Result<Vec<u8>> {
         Channel::recv(self).await
     }
@@ -114,6 +144,21 @@ impl crate::bedrock::connection::Transport for Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sizes_respect_mtu_target_countdown_and_negotiated_limit() {
+        let target = 1200 - OVERHEAD;
+        for len in [1, target, target + 1, 10000, 262144 + 256, 255 * target] {
+            let size = segment_size(len, target, 9999).unwrap();
+            assert!(size <= target && len.div_ceil(size) <= 255);
+        }
+        assert_eq!(
+            segment_size(255 * target + 1, target, 9999).unwrap(),
+            target + 1
+        );
+        assert_eq!(segment_size(1000, target, 500).unwrap(), 500);
+        assert!(segment_size(255 * 500 + 1, target, 500).is_err());
+        assert!(segment_size(0, target, 9999).is_err());
+    }
     #[test]
     fn countdown_and_reset() {
         let mut a = Assembler::default();

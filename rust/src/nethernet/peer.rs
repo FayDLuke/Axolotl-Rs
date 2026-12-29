@@ -211,7 +211,7 @@ impl Peer {
                             _=>return None
                         };
                         if dest.is_some(){return None}
-                        *dest=Some(Channel::new(ch.detach().await.ok()?,ordered,self.offer.max_segment));
+                        *dest=Some(Channel::new(ch.detach().await.ok()?,ordered,self.offer.max_segment,hub.mtu));
                     },
                     Some(value)=async{lan.as_mut()?.remote.recv().await}, if lan.is_some()=>{
                         if value.is_empty(){return None}
@@ -237,7 +237,10 @@ impl Peer {
                     return;
                 }
             };
-        trace.event(format_args!("both data channels open"));
+        trace.event(format_args!(
+            "both data channels open, target segment payload={} bytes",
+            reliable.target_payload()
+        ));
         let ip = slot.1;
         drop(slot);
         drop(lan);
