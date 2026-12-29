@@ -55,6 +55,24 @@ fn lookup(chunk: Option<&Edits>, pos: Pos) -> i32 {
         .unwrap_or_else(|| generated(pos[1]))
 }
 impl Terrain {
+    // Search the destination column for two free blocks, as in World::getSafeSpawn.
+    // The flat-world subset treats non-air blocks as full cubes.
+    pub fn safe_spawn(&self, [x, y, z]: Pos) -> super::Pose {
+        let mut y = y.clamp(-64, 318);
+        let chunks = self.chunks.lock().unwrap();
+        let chunk = chunks.get(&coords([x, y, z]));
+        let air = |y| lookup(chunk, [x, y, z]) == AIR;
+        while y > -64 && air(y) {
+            y -= 1;
+        }
+        while y < 320 && (!air(y) || !air(y + 1)) {
+            y += 1;
+        }
+        super::Pose {
+            position: [x as f32 + 0.5, y as f32 + world::EYE_HEIGHT, z as f32 + 0.5],
+            rotation: [0.0; 3],
+        }
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<Pos> {
         self.updates.subscribe()
     }

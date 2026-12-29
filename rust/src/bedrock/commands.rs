@@ -97,6 +97,8 @@ pub fn targeted(cmd: &str) -> bool {
     matches!(
         cmd,
         "tp" | "teleport"
+            | "setworldspawn"
+            | "spawnpoint"
             | "time"
             | "difficulty"
             | "give"
@@ -146,7 +148,10 @@ impl Game {
         if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
             return Err("You do not have permission to use this command");
         }
-        if matches!(cmd, "tp" | "teleport") {
+        if matches!(cmd, "setworldspawn" | "spawnpoint") {
+            return self.spawn_command(sender, cmd, args);
+        }
+        if matches!(cmd, "tp" | "teleport" | "setworldspawn" | "spawnpoint") {
             return self.teleport(sender, args);
         }
         if cmd == "time" {

@@ -4,6 +4,7 @@ use crate::config::difficulty;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Environment {
+    pub spawn: super::Pos,
     pub time: i64,
     pub difficulty: u8,
     stopped: bool,
@@ -14,6 +15,7 @@ pub(super) struct Environment {
 impl Environment {
     pub fn new(time: i64, difficulty: u8) -> Self {
         Self {
+            spawn: super::world::SPAWN,
             time,
             difficulty,
             stopped: false,
@@ -44,6 +46,9 @@ impl Environment {
             p.uint(current.difficulty.into());
             out.push(p);
         }
+        if self.spawn != current.spawn {
+            out.push(super::world::spawn_update(current.spawn, false));
+        }
         *self = current;
     }
 
@@ -61,7 +66,11 @@ impl Environment {
         if args.next().is_some() {
             return Err(USAGE);
         }
-        let number = |s: &str| s.parse::<i64>().ok().filter(|i| *i >= 0).ok_or(USAGE);
+        let number = |s: &str| {
+            s.parse::<i64>()
+                .map(|i| i.clamp(0, 30_000_000))
+                .map_err(|_| USAGE)
+        };
         let message = match (action, value) {
             ("query", None) => return Ok(format!("Time is {}", self.time)),
             ("start", None) => {
@@ -102,12 +111,16 @@ mod tests {
     #[test]
     fn time_wrap_and_invalid_parameters() {
         let mut state = Environment::new(i64::MAX, 2);
-        for args in ["set -1", "add 1", "add -1", "set dusk", "stop extra", ""] {
+        for args in ["add 1", "set dusk", "stop extra", ""] {
             assert!(state.time_command(args).is_err());
         }
         assert_eq!(state.revision, 0);
         state.tick();
         assert_eq!(state.time, i64::MIN);
+        state.time_command("set -1").unwrap();
+        assert_eq!(state.time, 0);
+        state.time_command("add 30000001").unwrap();
+        assert_eq!(state.time, 30_000_000);
         assert!(state.set_difficulty("harder", false).is_err());
         assert_eq!(state.difficulty, 2);
         state.set_difficulty("p", true).unwrap();

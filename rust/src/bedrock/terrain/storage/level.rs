@@ -14,6 +14,7 @@ pub(super) struct Level {
     path: PathBuf,
     marker: PathBuf,
     bytes: Vec<u8>,
+    spawn: [usize; 3],
     difficulty: usize,
     time: usize,
     played: usize,
@@ -50,6 +51,7 @@ impl Level {
             size == r.0.len() && r.take(3)? == [10, 0, 0],
             "bad level header"
         );
+        let mut spawn = [None; 3];
         let (mut difficulty, mut time, mut played) = (None, None, None);
         loop {
             let width = match r.byte()? {
@@ -68,6 +70,11 @@ impl Level {
                     env.difficulty = n as u8;
                     difficulty = Some(offset);
                 }
+                b"SpawnX" | b"SpawnY" | b"SpawnZ" => {
+                    let axis = (key[5] - b'X') as usize;
+                    env.spawn[axis] = i32::from_le_bytes(value.try_into()?);
+                    spawn[axis] = Some(offset);
+                }
                 b"Time" => {
                     env.time = i64::from_le_bytes(value.try_into()?);
                     time = Some(offset);
@@ -76,7 +83,15 @@ impl Level {
                 _ => {}
             }
         }
+        let [Some(x), Some(y), Some(z)] = spawn else {
+            anyhow::bail!("missing spawn coordinates")
+        };
+        ensure!(
+            crate::bedrock::world::valid_spawn(env.spawn),
+            "invalid world spawn"
+        );
         Ok(Self {
+            spawn: [x, y, z],
             path,
             marker,
             bytes,
@@ -112,6 +127,9 @@ impl Level {
     pub fn save(&mut self, env: Environment) -> Result<()> {
         self.verify()?;
         let mut next = self.bytes.clone();
+        for (offset, value) in self.spawn.into_iter().zip(env.spawn) {
+            next[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
         next[self.time..self.time + 8].copy_from_slice(&env.time.to_le_bytes());
         next[self.difficulty..self.difficulty + 4]
             .copy_from_slice(&i32::from(env.difficulty).to_le_bytes());
@@ -146,9 +164,9 @@ fn level_dat(name: &str, env: Environment) -> Result<Vec<u8>> {
         ("GameType", 0),
         ("Generator", 2),
         ("NetworkVersion", 2168),
-        ("SpawnX", 0),
-        ("SpawnY", 4),
-        ("SpawnZ", 0),
+        ("SpawnX", env.spawn[0]),
+        ("SpawnY", env.spawn[1]),
+        ("SpawnZ", env.spawn[2]),
         ("StorageVersion", 10),
         ("lightningTime", 0),
         ("rainTime", 0),

@@ -76,6 +76,7 @@ fn atomic_write(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
 struct Slot {
     player: Arc<Player>,
     pose: Pose,
+    spawn: Option<Pos>,
     teleport_id: u64,
     mining: Option<mining::Mining>,
     mode: GameMode,
@@ -217,7 +218,10 @@ impl Game {
             player.uuid,
             Slot {
                 player: player.clone(),
-                pose: Pose::default(),
+                pose: self
+                    .terrain
+                    .safe_spawn(self.terrain.environment.lock().unwrap().spawn),
+                spawn: None,
                 teleport_id: 0,
                 mining: None,
                 mode: self.settings.mode,
@@ -258,6 +262,7 @@ pub struct Session<'a> {
     phase: Phase,
     environment: Environment,
     sent_mode: GameMode,
+    sent_spawn: Option<Pos>,
     sent_teleport: u64,
     awaiting_move: bool,
     actor: u32,
@@ -307,6 +312,7 @@ impl<'a> Session<'a> {
             phase: Phase::Login,
             environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
+            sent_spawn: None,
             sent_teleport: 0,
             awaiting_move: false,
             actor: 0,
@@ -335,8 +341,11 @@ impl<'a> Session<'a> {
                 slot.mode = profile.mode.unwrap_or(self.game.settings.mode);
                 self.sent_mode = slot.mode;
             }
+            slot.spawn = profile.spawn;
             slot.profile = Some(Arc::new(profile));
-            slot.pose = pose;
+            if let Some(pose) = pose {
+                slot.pose = pose;
+            }
             slot.inventory = Arc::new(inventory);
         }
         self.phase = Phase::Packs;
@@ -420,6 +429,12 @@ impl<'a> Session<'a> {
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
+                if self.sent_spawn != slot.spawn {
+                    self.sent_spawn = slot.spawn;
+                    if let Some(pos) = slot.spawn {
+                        output.push(world::spawn_update(pos, true));
+                    }
+                }
                 if self.sent_teleport != slot.teleport_id {
                     self.sent_teleport = slot.teleport_id;
                     self.awaiting_move = true;

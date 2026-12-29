@@ -41,6 +41,14 @@ struct Data {
     #[serde(rename = "playerGameType")]
     mode: i32,
     level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_z: Option<i32>,
     pos: [f64; 3],
     motion: [f64; 3],
     rotation: [f32; 2],
@@ -77,9 +85,18 @@ fn decode(bytes: &[u8], xuid: &str, verify: bool) -> Result<Data> {
     Ok(data)
 }
 impl Data {
-    fn pose(&self, world: &str) -> Result<Pose> {
+    fn spawn(&self, world: &str) -> Result<Option<super::Pos>> {
+        match (&self.spawn_level, self.spawn_x, self.spawn_y, self.spawn_z) {
+            (None, None, None, None) => Ok(None),
+            (Some(level), Some(x), Some(y), Some(z)) if world::valid_spawn([x, y, z]) => {
+                Ok((level == world).then_some([x, y, z]))
+            }
+            _ => anyhow::bail!("invalid saved spawn"),
+        }
+    }
+    fn pose(&self, world: &str) -> Result<Option<Pose>> {
         if self.level != world {
-            return Ok(Pose::default());
+            return Ok(None);
         }
         let [x, y, z] = self.pos.map(|v| v as f32);
         let y = y + world::EYE_HEIGHT;
@@ -92,10 +109,10 @@ impl Data {
                 && yaw.is_finite(),
             "invalid saved pose"
         );
-        Ok(Pose {
+        Ok(Some(Pose {
             position: [x, y, z],
             rotation: [pitch, yaw, yaw],
-        })
+        }))
     }
 }
 
@@ -109,6 +126,7 @@ pub(super) struct Profile {
     path: PathBuf,
     first: i64,
     pub mode: Option<GameMode>,
+    pub spawn: Option<super::Pos>,
     revision: Mutex<Option<[u8; 32]>>,
 }
 impl Store {
@@ -123,7 +141,7 @@ impl Store {
             writes: Mutex::new(()),
         }))
     }
-    pub fn load(&self, player: &Player, world: &str) -> Result<(Profile, Pose, Inventory)> {
+    pub fn load(&self, player: &Player, world: &str) -> Result<(Profile, Option<Pose>, Inventory)> {
         let path = self
             .dir
             .join(format!("{}.dat", player.name.to_ascii_lowercase()));
@@ -131,13 +149,15 @@ impl Store {
             path,
             first: now(),
             mode: None,
+            spawn: None,
             revision: Mutex::new(None),
         };
         let Some(raw) = read(&profile.path)? else {
-            return Ok((profile, Pose::default(), Inventory::default()));
+            return Ok((profile, None, Inventory::default()));
         };
         let data = decode(&raw, &player.xuid, self.verify)?;
         let pose = data.pose(world)?;
+        profile.spawn = data.spawn(world)?;
         let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
         profile.first = data.first;
         profile.mode = GameMode::from_id(data.mode);
@@ -195,6 +215,10 @@ impl Slot {
                 _ => world::mode(&self.mode),
             },
             level: settings.world.clone(),
+            spawn_level: self.spawn.map(|_| settings.world.clone()),
+            spawn_x: self.spawn.map(|p| p[0]),
+            spawn_y: self.spawn.map(|p| p[1]),
+            spawn_z: self.spawn.map(|p| p[2]),
             pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),
             motion: [0.0; 3],
             rotation: [yaw, pitch],
@@ -247,6 +271,10 @@ mod tests {
             mode: 0,
             health: 20.0,
             level: "flat".into(),
+            spawn_level: None,
+            spawn_x: None,
+            spawn_y: None,
+            spawn_z: None,
             pos: [-35.0, 10.0, 2.25],
             rotation: [10.0, 15.0],
             motion: [0.0; 3],
@@ -266,8 +294,11 @@ mod tests {
             fields["Pos"],
             fastnbt::Value::List(data.pos.into_iter().map(fastnbt::Value::Double).collect())
         );
-        assert_eq!(store.load(&player, "flat")?.1.block(), [-35, 10, 2]);
-        assert_eq!(store.load(&player, "other")?.1, Pose::default());
+        assert_eq!(
+            store.load(&player, "flat")?.1.unwrap().block(),
+            [-35, 10, 2]
+        );
+        assert_eq!(store.load(&player, "other")?.1, None);
         player.xuid.clear();
         assert!(store.load(&player, "flat").is_err());
         store.verify = false;

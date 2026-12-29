@@ -19,7 +19,7 @@ include!("../../protocol/2259/ids.rs");
 pub const BEFORE: &[u8] = include_bytes!("../../protocol/2259/before.batch");
 pub const AFTER: &[u8] = include_bytes!("../../protocol/2259/after.batch");
 const BLOCKS: &[u8] = include_bytes!("../../protocol/2259/blocks.bin");
-const SPAWN: [i32; 3] = [0, 4, 0];
+pub(super) const SPAWN: [i32; 3] = [0, 4, 0];
 pub const EYE_HEIGHT: f32 = 1.62;
 
 pub fn spawn_position() -> [f32; 3] {
@@ -38,6 +38,19 @@ fn position(p: &mut Packet, coords: [i32; 3]) {
     }
 }
 
+pub(super) fn valid_spawn([x, y, z]: [i32; 3]) -> bool {
+    x.unsigned_abs() <= 30_000_000 && z.unsigned_abs() <= 30_000_000 && (-64..=320).contains(&y)
+}
+
+pub(super) fn spawn_update(pos: [i32; 3], personal: bool) -> Packet {
+    let mut p = Packet::new(0x2b);
+    p.int(if personal { 0 } else { 1 });
+    position(&mut p, pos);
+    p.int(0);
+    position(&mut p, if personal { pos } else { [i32::MIN; 3] });
+    p
+}
+
 fn level_settings(p: &mut Packet, s: &Settings, env: Environment) {
     p.raw(&(-1i64).to_le_bytes());
     p.raw(&[0; 4]); // default biome, empty biome name, overworld
@@ -45,7 +58,7 @@ fn level_settings(p: &mut Packet, s: &Settings, env: Environment) {
     p.int(mode(&s.mode));
     p.raw(&[s.hardcore as u8]);
     p.int(env.difficulty.into());
-    position(p, SPAWN);
+    position(p, env.spawn);
     p.raw(&[1, 0, 0, 0, 0]); // achievements disabled, editor settings
     p.int(env.time as i32);
     p.raw(&[0, 1, 0]); // education features required for education items

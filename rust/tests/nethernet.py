@@ -93,7 +93,7 @@ class NetherNet(unittest.TestCase):
             self.assertEqual(level[8:11], b"\x0a\x00\x00")
             self.assertIn(b"generatorName\x04\x00flat", level)
             self.assertTrue((world / "db" / "CURRENT").is_file())
-        result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\ntime stop\ntime set noon\ntime add 42\ntime query\ndifficulty e\nsave-all\nsave-on\nstop\n",
+        result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\ntime stop\ntime set noon\ntime add 42\ntime query\ndifficulty e\nsetworldspawn -20.5 6 256\nsave-all\nsave-on\nstop\n",
                                 timeout=8, text=True, capture_output=True, check=True)
         self.assertIn("Saved 0 changed chunks", result.stdout)
         self.assertIn("NetherNet upload", result.stdout)
@@ -109,6 +109,8 @@ class NetherNet(unittest.TestCase):
         restored = (world / "level.dat").read_bytes()
         self.assertGreater(struct.unpack_from("<q", restored, restored.index(time_field) + len(time_field))[0], 6042)
         self.assertIn(difficulty_field + struct.pack("<i", 1), restored)
+        for key, coord in ((b"SpawnX", -21), (b"SpawnY", 6), (b"SpawnZ", 256)):
+            self.assertIn(b"\x03\x06\x00" + key + struct.pack("<i", coord), restored)
         (world / "level.dat").write_bytes(b"modified outside server")
         refused = subprocess.run([SERVER], cwd=self.tmp, input="stop\n",
                                  timeout=8, text=True, capture_output=True)

@@ -1080,3 +1080,60 @@ async fn teleports_update_viewers_and_discard_old_movement() -> Result<()> {
     assert_eq!(alice.tick()[0].0[0], 0x0c);
     Ok(())
 }
+
+#[tokio::test]
+async fn spawn_points_sync_and_persist_without_moving_existing_players() -> Result<()> {
+    let settings = Settings::parse("xbox-auth=off").unwrap();
+    let profiles = TempKey::new();
+    let mut game = crate::bedrock::Game::new(&settings)?;
+    game.open_profiles(&profiles.0, Default::default())?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    alice.tick();
+    assert!(game
+        .targeted(Some("Alice"), "setworldspawn", "")
+        .contains("permission"));
+    assert!(game
+        .targeted(None, "setworldspawn", "")
+        .starts_with("Usage"));
+    assert_eq!(
+        game.targeted(None, "setworldspawn", "-20.25 10 30"),
+        "Set world spawn to -21, 10, 30"
+    );
+    let packets = alice.tick();
+    assert_eq!(packets.len(), 1);
+    let mut r = wire::Reader(&packets[0].0);
+    assert_eq!(r.uint()?, 0x2b);
+    for n in [1, -21, 10, 30, 0, i32::MIN, i32::MIN, i32::MIN] {
+        assert_eq!(r.int()?, n)
+    }
+    r.end()?;
+    let mut bob = spawn_player(&game, "Bob Two", "b2", 2).await?;
+    let start = bob.start_game();
+    let mut pos = wire::Reader(&start.0[4..]);
+    assert_eq!(
+        [pos.float()?, pos.float()?, pos.float()?],
+        [-20.5, 5.62, 30.5]
+    );
+    let mut spawn = wire::Reader(&start.0[40..]);
+    assert_eq!([spawn.int()?, spawn.int()?, spawn.int()?], [-21, 10, 30]);
+    bob.tick();
+    alice.tick();
+    assert_eq!(
+        game.targeted(None, "spawnpoint", "Al ~1 ~-6 ~-32"),
+        "Set spawn for Alice to -20, 4, -2"
+    );
+    assert!(bob.tick().is_empty());
+    let expected = [0x2b, 0, 39, 8, 3, 0, 39, 8, 3];
+    assert_eq!(alice.tick()[0].0, expected);
+    assert!(alice.tick().is_empty());
+    drop(alice);
+    let mut again = spawn_player(&game, "Alice", "a1", 3).await?;
+    assert_eq!(again.tick()[0].0, expected);
+    let start = again.start_game();
+    let mut pos = wire::Reader(&start.0[4..]);
+    assert_eq!([pos.float()?, pos.float()?, pos.float()?], [0.5, 5.62, 0.5]);
+    drop(again);
+    drop(bob);
+    fs::remove_dir_all(&profiles.0)?;
+    Ok(())
+}

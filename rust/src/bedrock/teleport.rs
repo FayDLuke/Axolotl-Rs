@@ -105,3 +105,79 @@ impl Game {
         Ok(format!("Teleported {} to {destination}", slot.player.name))
     }
 }
+
+impl Game {
+    pub(super) fn spawn_command(
+        &self,
+        sender: Option<&str>,
+        cmd: &str,
+        args: &str,
+    ) -> Result<String, &'static str> {
+        let personal = cmd == "spawnpoint";
+        let usage = if personal {
+            "Usage: /spawnpoint [player] [x y z]"
+        } else {
+            "Usage: /setworldspawn [x y z]"
+        };
+        let mut players = self.players.lock().unwrap();
+        let find = |prefix: &str| by_prefix(players.values(), prefix).ok_or("Player not found");
+        let origin = sender.map(find).transpose()?.map(|slot| slot.pose);
+        let (target, rest) = if personal {
+            let (name, rest) = if args.is_empty() {
+                ("@s", "")
+            } else {
+                argument(args).ok_or(usage)?
+            };
+            let name = if name == "@s" {
+                sender.ok_or(usage)?
+            } else {
+                name
+            };
+            (Some(find(name)?.player.uuid), rest)
+        } else {
+            (None, args)
+        };
+        let pos = if rest.is_empty() {
+            origin.ok_or(usage)?.block()
+        } else {
+            let coords = rest.split_whitespace().collect::<Vec<_>>();
+            if coords.len() != 3 {
+                return Err(usage);
+            }
+            let [x, y, z] = if let Some(pose) = origin {
+                let [x, y, z] = pose.position;
+                [x, y - EYE_HEIGHT, z]
+            } else if personal {
+                self.terrain
+                    .environment
+                    .lock()
+                    .unwrap()
+                    .spawn
+                    .map(|n| n as f32)
+            } else {
+                [0.0; 3]
+            };
+            [
+                coordinate(coords[0], x, -LIMIT, LIMIT)?,
+                coordinate(coords[1], y, -64.0, 320.0)?,
+                coordinate(coords[2], z, -LIMIT, LIMIT)?,
+            ]
+            .map(|v| v.floor() as i32)
+        };
+        if !super::world::valid_spawn(pos) {
+            return Err("Spawn outside world");
+        }
+        let [x, y, z] = pos;
+        if let Some(uuid) = target {
+            let slot = players.get_mut(&uuid).unwrap();
+            slot.spawn = Some(pos);
+            Ok(format!(
+                "Set spawn for {} to {x}, {y}, {z}",
+                slot.player.name
+            ))
+        } else {
+            self.terrain.environment.lock().unwrap().spawn = pos;
+            Ok(format!("Set world spawn to {x}, {y}, {z}"))
+        }
+    }
+}
