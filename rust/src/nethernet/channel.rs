@@ -1,4 +1,4 @@
-use crate::bedrock::connection::{Delivery, Transport};
+use crate::bedrock::connection::{Delivery, JoinTrace, Transport};
 use anyhow::{ensure, Result};
 use bytes::Bytes;
 use std::sync::Arc;
@@ -11,7 +11,12 @@ const MAX_PAYLOAD: usize = 256 * 9999;
 const MAX_SEGMENTS: usize = 255;
 // Limit the startup burst without imposing per-window round trips on normal
 // gameplay or on the already receipt-gated resource pack transfer.
-const SPAWN_WINDOW: usize = 4;
+// Leave 128 bytes under a 1 KiB budget for the countdown and transport
+// headers. A pair of writes lets delayed-ACK peers respond to the second
+// message without having to wait for their acknowledgement timer.
+const SPAWN_PAYLOAD: usize = 896;
+const SPAWN_WINDOW: usize = 2;
+const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(12);
 
 // webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
 // IPv6/UDP, DTLS, one SCTP DATA chunk (including padding) and our countdown.
@@ -82,8 +87,8 @@ impl Channel {
             buf: vec![0; 262144],
         }
     }
-    pub fn target_payload(&self) -> usize {
-        self.target
+    pub fn spawn_target(&self) -> usize {
+        self.target.min(SPAWN_PAYLOAD)
     }
     pub async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
@@ -108,7 +113,11 @@ impl Channel {
             "receipt requires reliable channel"
         );
         let size = if self.reliable {
-            segment_size(packet.len(), self.target, self.limit)?
+            let target = match delivery {
+                Delivery::PreSpawn { .. } => self.spawn_target(),
+                _ => self.target,
+            };
+            segment_size(packet.len(), target, self.limit)?
         } else {
             ensure!(
                 !packet.is_empty() && packet.len() <= self.limit,
@@ -141,10 +150,13 @@ impl Channel {
             };
             let sent = i + 1;
             if sent != total && !sent.is_multiple_of(SPAWN_WINDOW) {
+                // Avoid back-to-back DATA datagrams on a slow path. A receipt
+                // can release us early when the peer is local or the RTT is low.
+                let _ = tokio::time::timeout(SPAWN_SPACING, self.drain()).await;
                 continue;
             }
             // Preserve the original NetherNet countdown across windows.
-            // Only advance on SCTP receipts, never on a fixed sleep.
+            // Each new pair still requires a receipt for the previous pair.
             if tokio::time::timeout_at(deadline, self.drain())
                 .await
                 .is_err()
@@ -168,6 +180,14 @@ impl Channel {
 }
 
 impl Transport for Channel {
+    fn trace_receive_timeout(&self, trace: JoinTrace) {
+        trace.event(format_args!(
+            "SCTP receive timeout partial bytes={} remaining segments={} send pending bytes={}",
+            self.assembler.buffer.len(),
+            self.assembler.expected.map_or(0, |n| usize::from(n) + 1),
+            self.inner.buffered_amount()
+        ));
+    }
     fn pending_bytes(&self) -> Option<usize> {
         Some(self.inner.buffered_amount())
     }

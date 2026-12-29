@@ -43,6 +43,7 @@ pub(crate) enum Delivery {
 }
 
 pub trait Transport {
+    fn trace_receive_timeout(&self, _trace: JoinTrace) {}
     fn pending_bytes(&self) -> Option<usize> {
         None
     }
@@ -141,10 +142,13 @@ async fn connect(
         let mut deadline = tokio::time::Instant::now() + window;
         while !session.ready() {
             session.login_packet = None;
-            let frame = tokio::time::timeout_at(deadline, channel.recv())
-                .await
-                .context("waiting for the next client batch timed out")?
-                .context("receiving the client batch failed")?;
+            let frame = match tokio::time::timeout_at(deadline, channel.recv()).await {
+                Ok(result) => result.context("receiving the client batch failed")?,
+                Err(_) => {
+                    channel.io.trace_receive_timeout(trace);
+                    anyhow::bail!("waiting for the next client batch timed out");
+                }
+            };
             let before = session.phase;
             let output = session.receive(&frame).await?;
             if session.phase != before {

@@ -1,0 +1,236 @@
+"""Independent NetherNet client for the release binary. Requires aiortc 1.14."""
+import asyncio
+import base64
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+import zlib
+
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+from nethernet import SERVER, query
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def url(value):
+    return base64.urlsafe_b64encode(compact(value)).rstrip(b"=")
+
+
+def uint(n):
+    if n < 128:
+        return bytes([n])
+    return bytes([128 | (n & 127)]) + uint(n >> 7)
+
+
+def blob(data):
+    return uint(len(data)) + data
+
+
+def signed_login(protocol):
+    # Local test identity only. An incompressible skin makes the Login packet
+    # span several 9999-byte NetherNet fragments and multiple SCTP DATA chunks.
+    key = ec.generate_private_key(ec.SECP384R1())
+    pub = key.public_key().public_bytes(serialization.Encoding.DER,
+                                        serialization.PublicFormat.SubjectPublicKeyInfo)
+    cpk = base64.b64encode(pub).decode()
+
+    def token(claims):
+        body = url({"alg": "ES384", "x5u": cpk}) + b"." + url(claims)
+        r, s = utils.decode_dss_signature(key.sign(body, ec.ECDSA(hashes.SHA384())))
+        raw = r.to_bytes(48, "big") + s.to_bytes(48, "big")
+        return body + b"." + base64.urlsafe_b64encode(raw).rstrip(b"=")
+
+    jwt = token({"aud": "api://auth-minecraft-services/multiplayer", "cpk": cpk,
+                 "xname": "", "leguuid": str(uuid.uuid4())})
+    info = compact({"AuthenticationType": 2, "Token": jwt.decode()})
+    client = token({"ThirdPartyName": "Interop", "SkinId": "local",
+                    "SkinData": base64.b64encode(os.urandom(16384)).decode()})
+    payload = b"".join(struct.pack("<I", len(v)) + v for v in (info, client))
+    return b"\x01" + struct.pack(">I", protocol) + blob(payload)
+
+
+def send(channel, packet):
+    data = b"\0" + zlib.compress(blob(packet), wbits=-15)
+    chunks = [data[i:i+9999] for i in range(0, len(data), 9999)]
+    for i, chunk in enumerate(chunks):
+        channel.send(bytes([len(chunks) - i - 1]) + chunk)
+
+
+async def batch(queue):
+    first = await queue.get()
+    data = bytearray(first[1:])
+    for expected in reversed(range(first[0])):
+        part = await queue.get()
+        if part[0] != expected:
+            raise ValueError("NetherNet countdown out of order")
+        data.extend(part[1:])
+    if data[0] == 0:
+        return zlib.decompress(data[1:], wbits=-15)
+    if data[0] == 255:
+        return bytes(data[1:])
+    raise ValueError("unknown compression")
+
+
+def read_uint(stream):
+    value = 0
+    for i in range(5):
+        b = stream.read(1)
+        if not b:
+            raise ValueError("truncated varint")
+        value |= (b[0] & 127) << (7 * i)
+        if b[0] < 128:
+            return value
+    raise ValueError("invalid varint")
+
+
+def packets(data):
+    stream = BytesIO(data)
+    result = []
+    while stream.tell() < len(data):
+        size = read_uint(stream)
+        raw = stream.read(size)
+        if len(raw) != size:
+            raise ValueError("truncated packet")
+        packet = BytesIO(raw)
+        result.append((read_uint(packet), packet.read()))
+    return result
+
+
+class Relay(asyncio.DatagramProtocol):
+    """Local NAT simulation with delay and one dropped datagram in each direction."""
+
+    def __init__(self, server, client):
+        self.server = ("127.0.0.1", server)
+        self.client = ("127.0.0.1", client)
+        self.active = False
+        self.counts = {self.client: 0, self.server: 0}
+        self.dropped = set()
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        if addr not in self.counts:
+            return
+        target = self.client if addr == self.server else self.server
+        delay = 0.035
+        if self.active and len(data) >= 800:
+            self.counts[addr] += 1
+            if self.counts[addr] == 2:
+                self.dropped.add(addr)
+                return
+            if self.counts[addr] % 5 == 1:
+                delay += 0.025
+        loop = asyncio.get_running_loop()
+        loop.call_later(delay, self.forward, data, target)
+
+    def forward(self, data, target):
+        if not self.transport.is_closing():
+            self.transport.sendto(data, target)
+
+
+class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_join(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            Path(tmp, "server.properties").write_text(
+                f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
+                "gamemode=creative\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
+            Path(tmp, "pocketmine.yml").write_text(
+                "transport:\n  name: nethernet\n  nethernet:\n    ice-udp-mux: true\n"
+                f"    port-range: [{port}, {port}]\n    advertise-addresses: [127.0.0.1]\n")
+            proc = await asyncio.create_subprocess_exec(
+                SERVER, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, "AXOLOTL_JOIN_TRACE": "1"})
+            pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+            try:
+                async with asyncio.timeout(50):
+                    while b"NetherNet LAN UDP" not in (line := await proc.stderr.readline()):
+                        if not line:
+                            self.fail("server did not start")
+                    await self.join(pc, port)
+            finally:
+                await pc.close()
+                _, log = await asyncio.wait_for(proc.communicate(b"stop\n"), 5)
+                print(log.decode())
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn(b"spawn confirmed by client", log)
+
+    async def join(self, pc, port):
+        protocol = json.loads(query(port)[2])["protocol"]
+        reliable = pc.createDataChannel("ReliableDataChannel")
+        other = pc.createDataChannel("UnreliableDataChannel", ordered=False, maxRetransmits=0)
+        opened = [asyncio.Event(), asyncio.Event()]
+        for channel, ready in zip((reliable, other), opened):
+            channel.on("open", ready.set)
+        rx = asyncio.Queue()
+        reliable.on("message", rx.put_nowait)
+        with patch("aioice.ice.get_host_addresses", return_value=["127.0.0.1"]):
+            await pc.setLocalDescription(await pc.createOffer())
+        # NetherNet uses a single SHA-256 fingerprint.
+        offer = "".join(line + "\r\n" for line in pc.localDescription.sdp.splitlines()
+                        if not line.startswith(("a=fingerprint:sha-384", "a=fingerprint:sha-512")))
+        candidate = next(line for line in offer.splitlines() if line.startswith("a=candidate:"))
+        client_port = int(candidate.split()[5])
+        transport, relay = await asyncio.get_running_loop().create_datagram_endpoint(
+            lambda: Relay(port, client_port), local_addr=("127.0.0.1", 0))
+        self.addCleanup(transport.close)
+        relay_port = transport.get_extra_info("sockname")[1]
+        offer = offer.replace(f"127.0.0.1 {client_port} typ", f"127.0.0.1 {relay_port} typ")
+        status, _, answer = query(port, "/v1/join/7", "POST",
+                                  {"Content-Type": "application/sdp"}, offer.encode())
+        self.assertEqual(status, 200, answer[:10])
+        await pc.setRemoteDescription(RTCSessionDescription(
+            answer.decode().replace(f"127.0.0.1 {port} typ", f"127.0.0.1 {relay_port} typ"), "answer"))
+        await asyncio.gather(*(event.wait() for event in opened))
+        reliable.send(b"\0\x06\xc1\x01" + struct.pack(">I", protocol))
+        self.assertEqual((await rx.get())[:4], b"\0\x0d\x8f\x01")
+        relay.active = True
+        send(reliable, signed_login(protocol))
+        self.assertEqual([pid for pid, _ in packets(await batch(rx))], [2, 6])
+        send(reliable, b"\x08\x02" + blob(b"downloadingfinished"))
+        self.assertEqual(packets(await batch(rx))[0][0], 7)
+        send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
+        for pid in (0x139, 0x0b, 0xa2, 0x1d):
+            self.assertEqual(packets(await batch(rx))[0][0], pid)
+        send(reliable, b"\x45\x0c\x10")
+        # Time sync packets can arrive before the radius reply on slower paths.
+        radius = False
+        chunks = 0
+        spawned = False
+        initialized = False
+        while not initialized or chunks < 113:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x46:
+                    self.assertEqual(body, b"\x0c")
+                    radius = True
+                elif pid == 0x3a:
+                    self.assertTrue(radius)
+                    chunks += 1
+                elif pid == 2 and body == b"\0\0\0\x03":
+                    self.assertFalse(spawned)
+                    self.assertGreaterEqual(chunks, 50)
+                    spawned = True
+                    send(reliable, b"\x71\x01")
+                elif pid == 0x27 and spawned:
+                    initialized = True
+        self.assertEqual(chunks, 113)
+        self.assertEqual(relay.dropped, {relay.client, relay.server})
+
+
+if __name__ == "__main__":
+    unittest.main()

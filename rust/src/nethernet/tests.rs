@@ -120,20 +120,20 @@ impl TestPath {
             while let Ok((n, from)) = socket.recv_from(&mut buf).await {
                 let dest = if from == server {
                     if active.load(Ordering::Relaxed) {
-                        if n > 1200 {
+                        if n > 1024 {
                             eprintln!("dropped oversized datagram {n}");
                             continue;
                         }
-                        // Lose the last DATA datagram of the second four-segment
-                        // window. The sender must recover without restarting the
+                        // Lose the last DATA datagram of the fifth pair.
+                        // The sender must recover without restarting the
                         // NetherNet countdown or sending a second copy of the batch.
                         if n > 800 {
                             count += 1;
-                            if count == 8 {
+                            if count == 10 {
                                 lost = n;
                                 continue;
                             }
-                            if count == 9 {
+                            if count == 11 {
                                 let _ = report.take().unwrap().send((lost, n));
                             }
                         }
@@ -366,13 +366,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(before, wire::decode(crate::bedrock::world::BEFORE)?);
         assert_eq!(wire::split(&before)?[0].0, 0x139);
         if let Some(path) = path.as_mut() {
-            // Fragment nine is shorter than eight. A full-sized retransmit must
+            // Fragment eleven is shorter than ten. A full-sized retransmit must
             // precede it, even when the earlier fragments have been acknowledged.
             let (lost, next) = (&mut path.recovery).await?;
-            assert_eq!(
-                lost, next,
-                "ninth fragment sent before the eighth recovered"
-            );
+            assert_eq!(lost, next, "final fragment sent before the tenth recovered");
         }
         let start = batch(&mut rx).await?;
         let (id, mut game) = wire::split(&start)?.pop().unwrap();

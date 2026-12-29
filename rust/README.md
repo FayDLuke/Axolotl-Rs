@@ -72,8 +72,10 @@ transport:
 - Jika hanya muncul `HTTP status probe received`, server baru melihat permintaan informasi. Periksa versi game, sesi Microsoft/Xbox dan koneksi klien.
 - Jika `HTTP join POST received` diikuti `HTTP response=200` tetapi WebRTC tidak terhubung, periksa alamat publik yang diiklankan, port UDP ICE di firewall VPS dan aturan jaringan penyedia cloud.
 - Setelah `NetworkSettings sent`, perhatikan pesan `[login]` dan perubahan fase. Sesudah `phase=Ready`, NetherNet mengirim data dalam empat tahap. Tahap `shapes` membawa struktur jigsaw dan bentuk voxel, `StartGame` membawa pengaturan world, `registries` membawa data item, entity dan biome, lalu `player` membawa data awal pemain.
-- Server mengirim maksimal empat segmen per kelompok selama empat tahap ini. Server menunggu konfirmasi SCTP untuk setiap kelompok sebelum melanjutkan. Seluruh proses dari pengiriman awal sampai konfirmasi spawn memakai satu batas waktu 30 detik. Log `SCTP StartGame acknowledged` berarti transport di sisi klien mengonfirmasi data. Minecraft masih harus membaca paket itu.
-- Contoh `SCTP shapes timeout queued=8/9 pending bytes=1013` berarti server sudah mengantrekan delapan dari sembilan segmen untuk tahap ini. Masih ada 1013 byte di antrean kanal reliable ketika waktu habis. Periksa kondisi jalur jaringan dan bandingkan percobaan di Wi-Fi dan data seluler. Jangan menghapus world atau kunci server.
+- Jika login berhenti sebelum ada paket lengkap, `SCTP receive timeout` menampilkan ukuran data yang sudah dirakit, jumlah segmen NetherNet yang masih ditunggu dan ukuran antrean kirim. Nilai `partial bytes=0` bisa berarti SCTP belum menyerahkan satu pesan lengkap. Angka ini tidak mencakup fragmen SCTP internal.
+- Selama empat tahap awal spawn, server menargetkan muatan maksimal 896 byte per segmen atau lebih kecil jika konfigurasi MTU atau batas klien mengharuskannya. Dalam setiap pasangan, server memberi waktu sampai 12 ms untuk konfirmasi segmen pertama sebelum mengirim yang kedua. Server menunggu konfirmasi keduanya sebelum melanjutkan. Transfer pack dan gameplay biasa tetap memakai pengaturan sebelumnya.
+- Seluruh proses dari pengiriman awal sampai konfirmasi spawn memakai satu batas waktu 30 detik. Log `SCTP StartGame acknowledged` berarti transport di sisi klien mengonfirmasi data. Minecraft masih harus membaca paket itu.
+- Contoh `SCTP shapes timeout queued=2/11 pending bytes=829` berarti server sudah mengantrekan dua dari sebelas segmen untuk tahap ini. Masih ada 829 byte di antrean kanal reliable ketika waktu habis. Periksa kondisi jalur jaringan dan bandingkan percobaan di Wi-Fi dan data seluler. Jangan menghapus world atau kunci server.
 - Setelah `SCTP player acknowledged`, server menunggu `RequestChunkRadius`. Jika tahap ini kehabisan waktu dengan `SCTP pending bytes=0`, periksa versi klien dan format paket awal. Jika sudah ada `chunk radius`, cari `PlayerSpawn sent` lalu `spawn confirmed by client` untuk memastikan klien membalas.
 
 Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak mencetak alamat, isi SDP, identitas atau token. Trafik pada `status` hanya mencakup sampel terbaru.
@@ -162,7 +164,17 @@ Pengujian UDP memerlukan PHP CLI dengan Phar dan yaml, Python 3, serta socket lo
 
 Tes lain mencakup token Query salah, IPv6, kedua plugin sekaligus, dan listener PHP yang gagal. Unit test Rust mencakup konfigurasi, paket terpotong, Query nonaktif, dan penjadwalan tugas. Seluruh tes dijalankan secara lokal tanpa klien Minecraft.
 
-Tes NetherNet membuka dua peer WebRTC lokal melalui HTTP dan LAN. Keduanya mengirim permintaan Bedrock dalam dua fragmen. Tes HTTP dengan issuer lokal memakai relay UDP yang membuang datagram server berukuran lebih dari 1200 byte mulai dari akhir tahap resource pack. Relay juga membuang datagram data besar kedelapan satu kali. Tes memeriksa urutan retransmisi, isi data awal, permintaan radius 6, penerimaan 113 chunk dan konfirmasi spawn. Tes Python NetherNet untuk Linux membutuhkan OpenSSL CLI dan port loopback UDP 7551 yang kosong. Tes ini memeriksa status GET/HEAD, TLS, redirect, penolakan rute yang tidak valid, persistensi identitas dan integrasi plugin native.
+Tes NetherNet membuka dua peer WebRTC lokal melalui HTTP dan LAN. Keduanya mengirim permintaan Bedrock dalam dua fragmen. Tes HTTP dengan issuer lokal memakai relay UDP yang membuang datagram server berukuran lebih dari 1024 byte mulai dari akhir tahap resource pack. Relay juga membuang datagram data besar kesepuluh satu kali. Tes memeriksa urutan retransmisi, isi data awal, permintaan radius 6, penerimaan 113 chunk dan konfirmasi spawn. Tes Python NetherNet untuk Linux membutuhkan OpenSSL CLI dan port loopback UDP 7551 yang kosong. Tes ini memeriksa status GET/HEAD, TLS, redirect, penolakan rute yang tidak valid, persistensi identitas dan integrasi plugin native.
+
+Tes tambahan memakai klien Python independen dengan aiortc pada loopback. Gunakan Python 3.11 atau lebih baru dengan binary release yang sudah dibangun. Jalankan terpisah dari tes lain yang memakai UDP 7551.
+
+~~~sh
+python3 -m venv /tmp/axolotl-rtc
+/tmp/axolotl-rtc/bin/python -m pip install aiortc==1.14.0
+/tmp/axolotl-rtc/bin/python rust/tests/webrtc_interop.py -v
+~~~
+
+Klien uji membuat identitas sementara dan mengirim login dalam beberapa segmen. Relay memberi jeda 35 ms per arah dengan variasi waktu pengiriman dan membuang satu datagram besar per arah. Tes memeriksa radius 6, 113 chunk dan konfirmasi spawn. Server sementara hanya mendengarkan di loopback dengan autentikasi lokal. Tes ini tidak memerlukan akun Xbox dan tidak mengubah konfigurasi VPS.
 
 Untuk membandingkan JSON, datagram LAN dan tanda tangan dua arah dengan PHP upstream, gunakan PHP dengan openssl dan ctype. Sesuaikan lokasi source NetherNet 0.4.0 jika tidak memakai vendor Composer.
 
