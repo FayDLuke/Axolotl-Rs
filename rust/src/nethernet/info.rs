@@ -34,11 +34,7 @@ impl Info {
             level: "Axolotl-PM",
             players: q.players as i32,
             max_players: q.max_players as i32,
-            game_type: match s.mode {
-                GameMode::Survival => 0,
-                GameMode::Adventure => 2,
-                _ => 1,
-            },
+            game_type: crate::bedrock::world::mode(&s.mode),
             editor: false,
             hardcore: s.hardcore,
             online_auth: s.online,
@@ -47,6 +43,9 @@ impl Info {
             transport_layer: 2,
             connection: 4,
         }
+    }
+    pub fn set_mode(&mut self, mode: GameMode) {
+        self.game_type = crate::bedrock::world::mode(&mode);
     }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![self.data_version];

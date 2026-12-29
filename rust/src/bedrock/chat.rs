@@ -55,7 +55,7 @@ pub fn list(names: &[String], maximum: i64) -> String {
 
 impl Game {
     pub fn gamemode(&self, sender: Option<&str>, args: &str) -> String {
-        if sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
+        if sender.is_some_and(|s| !self.is_op(s)) {
             return "You do not have permission to use this command".into();
         }
         let mut parts = args.trim().splitn(2, char::is_whitespace);
@@ -83,7 +83,7 @@ impl Game {
         let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
         let result = match cmd.to_ascii_lowercase().as_str() {
             cmd if super::targeted(cmd) => self.targeted(Some(sender), cmd, args),
-            "status" if self.operators.contains(&sender.to_ascii_lowercase()) => self.status(),
+            "status" if self.is_op(sender) => self.status(),
             "list" => list(&self.names(), self.settings.max_players),
             "version" | "ver" | "about" => format!(
                 "Axolotl-RS {} targeting {ENGINE}",
@@ -93,10 +93,7 @@ impl Game {
                 self.announce(format!("* {sender} {args}"));
                 return None;
             }
-            "say"
-                if self.operators.contains(&sender.to_ascii_lowercase())
-                    && !args.trim().is_empty() =>
-            {
+            "say" if self.is_op(sender) && !args.trim().is_empty() => {
                 self.announce(format!("[{sender}] {args}"));
                 return None;
             }
@@ -145,7 +142,7 @@ mod tests {
     #[test]
     fn chat_uses_session_name_and_respects_tick_limit() -> Result<()> {
         let mut game = Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
-        game.operators.clear();
+        game.access.get_mut().unwrap().operators.clear();
         let mut listener = game.messages.subscribe();
         let mut chat = Packet::default();
         chat.raw(&[0, 1, 1]);
@@ -162,7 +159,7 @@ mod tests {
     #[test]
     fn gamemode_requires_operator_and_exact_active_target() -> Result<()> {
         let mut game = Game::new(&Settings::parse("").unwrap())?;
-        game.operators.clear();
+        game.access.get_mut().unwrap().operators.clear();
         let player = std::sync::Arc::new(super::super::Player {
             uuid: uuid::Uuid::nil(),
             name: "Test User".into(),
@@ -184,7 +181,11 @@ mod tests {
             .gamemode(Some("Test User"), "creative")
             .contains("permission"));
         assert_eq!(game.gamemode(None, "creative Test"), "Player not found");
-        game.operators.insert("test user".into());
+        game.access
+            .get_mut()
+            .unwrap()
+            .operators
+            .insert("test user".into());
         assert!(game.gamemode(Some("Test User"), "1").starts_with("Set"));
         assert!(game
             .gamemode(None, "view \"TEST USER\"")

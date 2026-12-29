@@ -52,7 +52,7 @@ pub(super) fn attributes(actor: u32, health: f32) -> Packet {
     p
 }
 
-fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
+pub(super) fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
     let mut p = Packet::new(0xbb);
     write_abilities(&mut p, actor, mode, op);
     p

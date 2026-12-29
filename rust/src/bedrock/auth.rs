@@ -220,6 +220,13 @@ pub(super) enum LoginTransport {
     RakNet,
 }
 
+pub(super) fn valid_username(name: &str) -> bool {
+    (1..=16).contains(&name.len())
+        && !matches!(name.to_ascii_lowercase().as_str(), "console" | "rcon")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_'))
+}
 impl Auth {
     pub async fn login(
         &self,
@@ -300,14 +307,7 @@ impl Auth {
             }
             Uuid::parse_str(field(claims, "leguuid")?)?
         };
-        ensure!(
-            (1..=16).contains(&name.len())
-                && !matches!(name.to_ascii_lowercase().as_str(), "console" | "rcon")
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_')),
-            "invalid username"
-        );
+        ensure!(valid_username(name), "invalid username");
         Ok((
             Player {
                 name: name.into(),

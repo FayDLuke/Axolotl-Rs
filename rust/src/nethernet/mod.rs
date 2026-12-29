@@ -255,10 +255,14 @@ impl Service {
     pub fn status(&self) -> String {
         self.game.status()
     }
-    pub fn update(&self, q: &QueryInfo) {
+    pub fn refresh_settings(&self, settings: &mut Settings) {
+        self.game.refresh_settings(settings);
+    }
+    pub fn update(&self, q: &QueryInfo, settings: &Settings) {
         self.game.metrics.rotate();
         let Some(hub) = &self.hub else { return };
         let mut info = hub.info.write().unwrap();
+        info.set_mode(settings.mode);
         info.players = q.players as i32;
         info.max_players = q.max_players as i32;
     }

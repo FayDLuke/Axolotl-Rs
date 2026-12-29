@@ -1,4 +1,5 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
+mod access;
 mod auth;
 pub mod chat;
 mod commands;
@@ -40,10 +41,10 @@ use crate::config::{GameMode, Settings};
 use anyhow::{bail, ensure, Context, Result};
 use auth::{Auth, Player};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     net::IpAddr,
-    sync::Mutex,
+    sync::{Mutex, RwLock},
 };
 use uuid::Uuid;
 use wire::Packet;
@@ -54,9 +55,21 @@ fn atomic_write(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
         ".axolotl.{}.tmp",
         getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))?
     ));
-    let mut file = File::create_new(&temp)?;
+    let mut options = File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
     let result = (|| -> Result<()> {
         file.write_all(bytes)?;
+        if replace {
+            let old = fs::symlink_metadata(path)?;
+            ensure!(old.is_file(), "refusing to replace a non-regular file");
+            file.set_permissions(old.permissions())?;
+        }
         file.sync_all()?;
         drop(file);
         if replace {
@@ -75,6 +88,7 @@ fn atomic_write(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
 
 #[derive(Clone)]
 struct Slot {
+    ip: IpAddr,
     player: Arc<Player>,
     pose: Pose,
     spawn: Option<Pos>,
@@ -100,23 +114,7 @@ pub struct Game {
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
     messages: broadcast::Sender<String>,
-    operators: HashSet<String>,
-    allowed: HashSet<String>,
-    banned: Mutex<HashSet<String>>,
-    ban_path: std::path::PathBuf,
-    banned_ips: HashSet<String>,
-}
-fn entries(path: &str) -> Result<HashSet<String>> {
-    let input = match fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        other => other?,
-    };
-    Ok(input
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.split('|').next().unwrap().trim().to_ascii_lowercase())
-        .collect())
+    access: RwLock<access::Access>,
 }
 impl Game {
     pub fn open_profiles(&mut self, dir: &std::path::Path, opts: PlayerOptions) -> Result<()> {
@@ -144,16 +142,6 @@ impl Game {
         Ok(())
     }
     pub fn new(settings: &Settings) -> Result<Self> {
-        let ban_path = if std::path::Path::new("banned.txt").exists()
-            && !std::path::Path::new("banned-players.txt").exists()
-        {
-            "banned.txt"
-        } else {
-            "banned-players.txt"
-        };
-        let mut allowed = entries("white-list.txt")?;
-        let operators = entries("ops.txt")?;
-        allowed.extend(operators.iter().cloned());
         let mut terrain = Terrain::default();
         terrain.environment.get_mut().unwrap().difficulty = settings.difficulty;
         Ok(Self {
@@ -166,12 +154,8 @@ impl Game {
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
-            allowed,
-            operators,
+            access: RwLock::new(access::Access::open(std::path::Path::new("."), settings)?),
             messages: broadcast::channel(128).0,
-            banned: Mutex::new(entries(ban_path)?),
-            ban_path: ban_path.into(),
-            banned_ips: entries("banned-ips.txt")?,
         })
     }
     pub fn status(&self) -> String {
@@ -199,16 +183,9 @@ impl Game {
     }
     fn reserve(&self, player: &Arc<Player>, ip: IpAddr, inbox: Arc<Mutex<Inbox>>) -> Result<u32> {
         let name = player.name.to_ascii_lowercase();
-        ensure!(
-            !self.settings.whitelist || self.allowed.contains(&name),
-            "not whitelisted"
-        );
-        ensure!(
-            !self.banned.lock().unwrap().contains(&name)
-                && !self.banned_ips.contains(&ip.to_string()),
-            "banned"
-        );
         let mut players = self.players.lock().unwrap();
+        let acl = self.access.read().unwrap();
+        acl.check(&name, ip)?;
         ensure!(
             (players.len() as i64) < self.settings.max_players,
             "server full"
@@ -225,6 +202,7 @@ impl Game {
         players.insert(
             player.uuid,
             Slot {
+                ip,
                 player: player.clone(),
                 pose: self
                     .terrain
@@ -232,7 +210,7 @@ impl Game {
                 spawn: None,
                 teleport_id: 0,
                 mining: None,
-                mode: self.settings.mode,
+                mode: acl.mode,
                 inventory: Arc::default(),
                 inventory_dirty: false,
                 inbox,
@@ -272,6 +250,7 @@ pub struct Session<'a> {
     login_packet: Option<u32>,
     environment: Environment,
     sent_mode: GameMode,
+    sent_operator: bool,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
     awaiting_move: bool,
@@ -324,6 +303,7 @@ impl<'a> Session<'a> {
             login_packet: None,
             environment: *game.terrain.environment.lock().unwrap(),
             sent_mode: game.settings.mode,
+            sent_operator: false,
             sent_spawn: None,
             sent_teleport: 0,
             awaiting_move: false,
@@ -353,7 +333,7 @@ impl<'a> Session<'a> {
             let mut players = self.game.players.lock().unwrap();
             let slot = players.get_mut(&player.uuid).unwrap();
             if !self.game.settings.force_mode {
-                slot.mode = profile.mode.unwrap_or(self.game.settings.mode);
+                slot.mode = profile.mode.unwrap_or(slot.mode);
                 self.sent_mode = slot.mode;
             }
             slot.spawn = profile.spawn;
@@ -395,8 +375,10 @@ impl<'a> Session<'a> {
     }
     pub fn start_game(&mut self) -> Packet {
         self.environment = *self.game.terrain.environment.lock().unwrap();
+        let mut settings = self.game.settings.clone();
+        self.game.refresh_settings(&mut settings);
         world::start_game(
-            &self.game.settings,
+            &settings,
             self.actor,
             self.pose(),
             self.mode(),
@@ -406,10 +388,16 @@ impl<'a> Session<'a> {
     fn operator(&self) -> bool {
         self.player
             .as_ref()
-            .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()))
+            .is_some_and(|p| self.game.is_op(&p.name))
     }
     pub fn initial(&mut self) -> Vec<Packet> {
-        let mut packets = Vec::from(player::initial(self.actor, &self.mode(), self.operator()));
+        self.sent_operator = self.operator();
+        self.sent_mode = self.mode();
+        let mut packets = Vec::from(player::initial(
+            self.actor,
+            &self.sent_mode,
+            self.sent_operator,
+        ));
         packets.push(player::metadata(self.actor, true));
         let player = self.player.as_ref().unwrap();
         let inventory = self.game.players.lock().unwrap()[&player.uuid]
@@ -469,9 +457,21 @@ impl<'a> Session<'a> {
                 if slot.inventory_dirty {
                     slot.inventory.sync(self.actor, &mut output);
                 }
+                let op = self.operator();
+                if op != self.sent_operator {
+                    self.sent_operator = op;
+                    if slot.mode == self.sent_mode {
+                        output.push(player::abilities(self.actor, &slot.mode, op));
+                    }
+                    output.push(chat::raw(if op {
+                        "You are now an operator"
+                    } else {
+                        "You are no longer an operator"
+                    }));
+                }
                 if slot.mode != self.sent_mode {
                     self.sent_mode = slot.mode;
-                    output.extend(player::mode_change(self.actor, &slot.mode, self.operator()));
+                    output.extend(player::mode_change(self.actor, &slot.mode, op));
                     output.push(Inventory::creative_catalog());
                     output.push(chat::raw(&format!(
                         "Your game mode has been updated to {:?}",
@@ -486,7 +486,7 @@ impl<'a> Session<'a> {
                 &slots,
                 self.actor,
                 &self.view,
-                &self.game.operators,
+                &self.game.access.read().unwrap().operators,
                 &mut output,
             );
         } else {

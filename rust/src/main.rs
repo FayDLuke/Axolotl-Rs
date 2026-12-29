@@ -41,10 +41,11 @@ impl Server {
         self.service.names()
     }
     fn regenerate(&mut self) {
+        self.service.refresh_settings(&mut self.settings);
         let players = self.names();
         let (mut query, names) = self.plugins.regenerate(&self.settings, players.len());
         query.names = players;
-        self.service.update(&query);
+        self.service.update(&query, &self.settings);
         match Responses::build(&self.settings, &query, &names, self.id) {
             Ok(next) => *self.cache.write().unwrap() = next,
             Err(e) => eprintln!("Keeping previous responses: {e}"),
@@ -81,7 +82,7 @@ fn main() -> Result<()> {
             _ => return Err(format!("Unknown argument {arg:?}").into()),
         }
     }
-    let data = match config {
+    let data = match &config {
         Some(path) => fs::read_to_string(path)?,
         None => match fs::read_to_string("server.properties") {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -89,6 +90,9 @@ fn main() -> Result<()> {
         },
     };
     let mut s = Settings::parse(&data)?;
+    if let Some(path) = config {
+        s.properties = path;
+    }
     let nethernet::Config {
         transport,
         player,

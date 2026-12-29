@@ -37,37 +37,6 @@ impl Game {
         pose
     }
 
-    fn hardcore_ban(&self, name: &str) -> Result<()> {
-        let mut names = self.banned.lock().unwrap();
-        let name = name.to_ascii_lowercase();
-        if names.contains(&name) {
-            return Ok(());
-        }
-        let mut file = match std::fs::read(&self.ban_path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e.into()),
-        };
-        if !file.is_empty() && !file.ends_with(b"\n") {
-            file.push(b'\n');
-        }
-        let now = time::OffsetDateTime::now_utc();
-        let stamp = format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} +0000",
-            now.year(),
-            u8::from(now.month()),
-            now.day(),
-            now.hour(),
-            now.minute(),
-            now.second()
-        );
-        file.extend_from_slice(
-            format!("{name}|{stamp}|Server|Forever|Died in hardcore mode\n").as_bytes(),
-        );
-        super::atomic_write(&self.ban_path, &file, self.ban_path.exists())?;
-        names.insert(name);
-        Ok(())
-    }
     pub(super) fn kill(&self, sender: Option<&str>, args: &str) -> Result<String, &'static str> {
         let name = match argument(args) {
             None if args.is_empty() => sender,
@@ -78,10 +47,7 @@ impl Game {
         .ok_or("Usage: /kill [player]")?;
         let mut players = self.players.lock().unwrap();
         let target = by_prefix(players.values(), name).ok_or("Player not found")?;
-        if sender.is_some_and(|s| {
-            !s.eq_ignore_ascii_case(&target.player.name)
-                && !self.operators.contains(&s.to_ascii_lowercase())
-        }) {
+        if sender.is_some_and(|s| !s.eq_ignore_ascii_case(&target.player.name) && !self.is_op(s)) {
             return Err("You do not have permission to use this command");
         }
         let uuid = target.player.uuid;
@@ -187,9 +153,11 @@ mod tests {
     #[tokio::test]
     async fn hardcore_respawn_bans_only_the_dead_player() -> Result<()> {
         let mut game = Game::new(&Settings::parse("xbox-auth=off\nhardcore=on").unwrap())?;
-        game.ban_path =
-            std::env::temp_dir().join(format!("axolotl-bans-{}", getrandom::u64().unwrap()));
-        fs::write(&game.ban_path, "prior")?;
+        let dir = std::env::temp_dir().join(format!("axolotl-bans-{}", getrandom::u64().unwrap()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("banned-players.txt");
+        fs::write(&path, "prior")?;
+        *game.access.get_mut().unwrap() = super::super::access::Access::open(&dir, &game.settings)?;
         let player = Arc::new(super::super::Player {
             name: "Player One".into(),
             uuid: uuid::Uuid::nil(),
@@ -221,11 +189,12 @@ mod tests {
             .await?;
         assert_eq!(session.take_final().unwrap().0[0], 5);
         drop(session);
-        let saved = fs::read_to_string(&game.ban_path)?;
+        let saved = fs::read_to_string(&path)?;
         assert!(saved.starts_with("prior\nplayer one|"));
         assert!(saved.ends_with("|Server|Forever|Died in hardcore mode\n"));
         assert!(game.reserve(&player, ip, Default::default()).is_err());
-        fs::remove_file(game.ban_path)?;
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)?;
         Ok(())
     }
 }

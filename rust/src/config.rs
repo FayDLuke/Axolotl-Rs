@@ -34,6 +34,7 @@ impl GameMode {
 }
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub properties: std::path::PathBuf,
     pub motd: String,
     pub max_players: i64,
     pub mode: GameMode,
@@ -93,6 +94,7 @@ impl Settings {
         };
         let hardcore = flag("hardcore", false);
         Ok(Self {
+            properties: "server.properties".into(),
             motd: get("motd", "Axolotl-PM Server").into(),
             max_players: get("max-players", "20")
                 .parse()

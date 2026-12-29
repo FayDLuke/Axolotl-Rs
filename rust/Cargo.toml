@@ -29,7 +29,7 @@ percent-encoding = "2"
 flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 uuid = "1"
-time = "0.3"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 rusty-leveldb = "4.0.2"
 fastnbt = "2.6"

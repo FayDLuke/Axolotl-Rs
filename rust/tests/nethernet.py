@@ -17,7 +17,7 @@ SERVER = BUILD / "axolotl-rs"
 
 
 @contextlib.contextmanager
-def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None):
+def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None, console=None):
     (tmp / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=false\n"
         f"motd=§aPlay; test\ngamemode=adventure\nhardcore={hardcore}\nxbox-auth=off\n",
@@ -41,6 +41,8 @@ def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None)
             message = child.stdout.readline()
             if not message.startswith("Listening on "):
                 raise RuntimeError("No ready message from server")
+            if console is not None:
+                console(child)
             yield int(message.split()[2].rsplit(":", 1)[1])
         finally:
             if child.poll() is None:
@@ -69,6 +71,24 @@ class NetherNet(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+
+    def test_runtime_properties_and_admin_files(self):
+        def commands(child):
+            child.stdin.write('op "Player One"\nwhitelist on\ndefaultgamemode survival\nban Bob testing\n')
+            child.stdin.flush()
+
+        with running(self.tmp, console=commands) as port:
+            deadline = time.monotonic() + 4
+            while json.loads(query(port)[2])["gameType"] != 0:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.1)
+        props = (self.tmp / "server.properties").read_text()
+        self.assertIn("white-list=on", props)
+        self.assertIn("gamemode=survival", props)
+        self.assertNotIn("gamemode=adventure", props)
+        self.assertIn("motd=§aPlay; test", props)
+        self.assertEqual((self.tmp / "ops.txt").read_text(), "player one\n")
+        self.assertIn("|CONSOLE|Forever|testing", (self.tmp / "banned-players.txt").read_text())
 
     def test_probe_and_persistence(self):
         with running(self.tmp) as port:

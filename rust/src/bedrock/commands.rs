@@ -16,7 +16,7 @@ impl Inbox {
     pub fn take_final(&mut self) -> Option<Packet> {
         self.last.take()
     }
-    fn deliver(&mut self, packet: Packet, close: bool) -> Result<(), &'static str> {
+    pub(super) fn deliver(&mut self, packet: Packet, close: bool) -> Result<(), &'static str> {
         if self.closing {
             return Err("Player disconnected");
         }
@@ -94,26 +94,27 @@ fn transfer(args: &str) -> Option<Packet> {
 }
 
 pub fn targeted(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "kill"
-            | "suicide"
-            | "tp"
-            | "teleport"
-            | "setworldspawn"
-            | "spawnpoint"
-            | "time"
-            | "difficulty"
-            | "give"
-            | "clear"
-            | "gamemode"
-            | "tell"
-            | "msg"
-            | "w"
-            | "title"
-            | "kick"
-            | "transferserver"
-    )
+    super::access::handles(cmd)
+        || matches!(
+            cmd,
+            "kill"
+                | "suicide"
+                | "tp"
+                | "teleport"
+                | "setworldspawn"
+                | "spawnpoint"
+                | "time"
+                | "difficulty"
+                | "give"
+                | "clear"
+                | "gamemode"
+                | "tell"
+                | "msg"
+                | "w"
+                | "title"
+                | "kick"
+                | "transferserver"
+        )
 }
 
 // Match Server::getPlayerByPrefix, breaking equal length ties by join order.
@@ -151,8 +152,11 @@ impl Game {
             return Ok(self.gamemode(sender, args));
         }
         let whisper = matches!(cmd, "tell" | "msg" | "w");
-        if !whisper && sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
+        if !whisper && sender.is_some_and(|s| !self.is_op(s)) {
             return Err("You do not have permission to use this command");
+        }
+        if super::access::handles(cmd) {
+            return self.access_command(sender, cmd, args);
         }
         if matches!(cmd, "setworldspawn" | "spawnpoint") {
             return self.spawn_command(sender, cmd, args);
@@ -293,7 +297,7 @@ mod tests {
             uuid: uuid::Uuid::nil(),
             xuid: String::new(),
         });
-        game.operators.clear();
+        game.access.get_mut().unwrap().operators.clear();
         game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
         game.players
             .lock()
@@ -305,7 +309,11 @@ mod tests {
         assert!(game
             .dispatch(Some("Player One"), "transferserver", "host")
             .is_err());
-        game.operators.insert("player one".into());
+        game.access
+            .get_mut()
+            .unwrap()
+            .operators
+            .insert("player one".into());
         assert!(game
             .dispatch(Some("Player One"), "transferserver", "host 25565")
             .is_ok());

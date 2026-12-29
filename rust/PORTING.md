@@ -22,7 +22,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | item | 154 | `bedrock/inventory/` menangani subset item blok | alat, makanan, enchantment, durability, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
-| permission | 14 | `bedrock/mod.rs` memuat ops, whitelist dan daftar ban | attachment, inheritance, wildcard, izin per plugin dan pembaruan runtime |
+| permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |
 | player | 16 | `bedrock/player.rs`, `bedrock/profiles.rs`, `bedrock/interaction.rs` dan `bedrock/death.rs` menangani login, mode, profil, gerakan, interaksi dasar, kematian dan respawn | sumber damage, hunger, XP, validasi gerak penuh |
 | plugin | 22 | `plugins.rs`, SDK C ABI dan bridge PHAR untuk plugin terpilih | dependensi, API Rust tambahan dan adapter PHAR yang dipilih sesuai kebutuhan |
 | promise | 3 | Tokio dan future Rust untuk operasi async | integrasi dengan lifecycle plugin |
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Clear, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version |
-| Belum | Ban, BanIp, BanList, DefaultGamemode, Deop, DumpMemory, Effect, Enchant, GarbageCollector, Help, Op, Pardon, PardonIp, Particle, Plugins, Seed, Timings, Whitelist, Xp |
+| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Gamemode, Give, Kick, Kill, List, Me, Op, Pardon, PardonIp, Save, SaveOff, SaveOn, Say, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist |
+| Belum | DumpMemory, Effect, Enchant, GarbageCollector, Help, Particle, Plugins, Seed, Timings, Xp |
 
 ## NetherNet
 
@@ -63,4 +63,4 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 - `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes HTTP dengan issuer lokal memeriksa token RS256, tanda tangan klien ES384, pencocokan identitas WebRTC dan konversi skin Persona sampai spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
 - `rust/src/raknet/tests.rs` menguji login dan spawn lewat sesi UDP terenkripsi dengan klien Rust, serta receipt saat retransmisi.
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
-- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji VPS dari klien Bedrock melaporkan MOTD tampil lalu `Login failed` pada build `8d66f92a8`. Login Xbox dan spawn dari perangkat asli belum terkonfirmasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.
+- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji VPS dari klien Bedrock mencapai `phase=Ready` lalu timeout di `SCTP shapes` dengan 3.039 byte tertunda. Uji lokal `rust/tests/webrtc_interop.py` dengan aiortc dan relay pembatas ukuran datagram mencapai konfirmasi spawn setelah perubahan segmentasi. Hasil di HP pada jalur VPS tersebut belum terkonfirmasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.
