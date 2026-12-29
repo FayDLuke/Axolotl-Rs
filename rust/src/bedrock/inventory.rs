@@ -224,9 +224,12 @@ impl Inventory {
             out.push(self.contents(window, count))
         }
         out.push(self.hand().equipment(actor));
+        out.push(Self::creative_catalog());
+    }
+    pub fn creative_catalog() -> Packet {
         let mut creative = Packet::new(0x91);
         creative.raw(CREATIVE);
-        out.push(creative);
+        creative
     }
     pub fn select(&mut self, actor: u32, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
         ensure!(r.uint()? == actor, "wrong actor");

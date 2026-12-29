@@ -108,6 +108,7 @@ pub(super) struct Store {
 pub(super) struct Profile {
     path: PathBuf,
     first: i64,
+    pub mode: Option<GameMode>,
     revision: Mutex<Option<[u8; 32]>>,
 }
 impl Store {
@@ -129,6 +130,7 @@ impl Store {
         let mut profile = Profile {
             path,
             first: now(),
+            mode: None,
             revision: Mutex::new(None),
         };
         let Some(raw) = read(&profile.path)? else {
@@ -138,6 +140,7 @@ impl Store {
         let pose = data.pose(world)?;
         let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
         profile.first = data.first;
+        profile.mode = GameMode::from_id(data.mode);
         *profile.revision.get_mut().unwrap() = Some(Sha256::digest(&raw).into());
         Ok((profile, pose, inventory))
     }
@@ -183,9 +186,9 @@ impl Slot {
             xuid: self.player.xuid.clone(),
             first: profile.first,
             last: now(),
-            mode: match settings.mode {
+            mode: match self.mode {
                 GameMode::Spectator => 3,
-                _ => world::mode(&settings.mode),
+                _ => world::mode(&self.mode),
             },
             level: settings.world.clone(),
             pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),

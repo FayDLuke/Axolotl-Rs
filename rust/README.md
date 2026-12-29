@@ -15,7 +15,7 @@ cargo build --release --locked --workspace
 
 Konfigurasi contoh membatasi koneksi ke 127.0.0.1. Ketik `version`, `list`, `say pesan`, atau `stop` di console. Ctrl+C juga menghentikan proses. Tanpa argumen, server membaca server.properties dari direktori kerja. Default upstream membuka semua antarmuka. Gunakan loopback untuk pengujian karena pembatasan trafik RakLib belum di-port.
 
-Properti yang dibaca meliputi motd, gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Konfigurasi tidak ditulis ulang.
+Properti yang dibaca meliputi motd, gamemode, force-gamemode, max-players, level-name, white-list, hardcore, xbox-auth, enable-query, enable-ipv6, server-ip, server-ipv6, server-port, dan server-portv6. Nama world berasal dari level-name. Rust belum membaca direktori world PHP. Nilai view-distance dibatasi 2–32, default 16. Konfigurasi tidak ditulis ulang.
 
 ## NetherNet
 
@@ -50,13 +50,13 @@ Server menghitung SHA-256 saat startup dan membaca potongan 256 KiB saat diminta
 
 Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [BedrockData](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) berlisensi CC0. Untuk membuat ulang data dari checkout Git yang memuat revisi tersebut, jalankan `python3 rust/tools/registries.py /path/to/BedrockData`. Build normal dan runtime hanya memakai hasilnya.
 
-**Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
+**Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Operator bisa memakai `/gamemode <mode> [pemain]`. Dari console gunakan `gamemode <mode> <pemain>`. Nama pemain harus lengkap. Perubahan mode mengatur izin dan visibilitas spectator. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
 
 **Penyimpanan world.** Saat NetherNet aktif, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
 
 Gunakan `save-all` untuk menyimpan profil pemain aktif dan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal.
 
-**Profil pemain.** Saat keluar, autosave, dan `save-all`, server menyimpan file `players/<nama huruf kecil>.dat` dalam NBT big-endian dengan kompresi gzip. Saat masuk lagi, server memulihkan inventory utama, slot hotbar, posisi dan arah pandang. Jika nama world berubah, pemain kembali ke spawn. Mode permainan masih mengikuti `server.properties`. File pemain PHP dan file rusak ditolak saat login untuk menghindari penimpaan. Dukungan impor profil PHP belum tersedia.
+**Profil pemain.** Saat keluar, autosave, dan `save-all`, server menyimpan file `players/<nama huruf kecil>.dat` dalam NBT big-endian dengan kompresi gzip. Saat masuk lagi, server memulihkan inventory utama, slot hotbar, posisi dan arah pandang. Jika nama world berubah, pemain kembali ke spawn. Mode permainan mengikuti profil kecuali `force-gamemode=true` di `server.properties`. Pemain baru memakai `gamemode` dari konfigurasi. File pemain PHP dan file rusak ditolak saat login untuk menghindari penimpaan. Dukungan impor profil PHP belum tersedia.
 
 Di `pocketmine.yml`, `player.save-player-data` dan `player.verify-xuid` aktif secara bawaan. Saat penyimpanan aktif, server memeriksa kecocokan XUID dengan profil yang dimuat, termasuk saat beralih dari login Xbox ke offline. Menonaktifkan penyimpanan juga menonaktifkan pembacaan profil. Pemain offline sama-sama memakai XUID kosong, jadi pengecekan ini tidak mengamankan nama dalam mode offline.
 

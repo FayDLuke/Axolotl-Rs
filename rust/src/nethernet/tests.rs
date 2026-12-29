@@ -461,6 +461,70 @@ async fn join<'a>(
     Ok(session)
 }
 
+async fn spawn_player<'a>(
+    game: &'a crate::bedrock::Game,
+    name: &str,
+    id: &str,
+    actor: u32,
+) -> Result<crate::bedrock::Session<'a>> {
+    let mut session = join(game, name, id).await?;
+    let mut request = Packet::new(0x45);
+    request.int(2);
+    request.raw(&[2]);
+    session.receive(&wire::encode(&[request])?).await?;
+    for _ in 0..4 {
+        session.tick();
+    }
+    let mut ack = Packet::new(0x71);
+    ack.uint(actor);
+    session.receive(&wire::encode(&[ack])?).await?;
+    Ok(session)
+}
+
+#[tokio::test]
+async fn mode_changes_sync_and_restore() -> Result<()> {
+    use crate::bedrock::Game;
+    let mut settings = Settings::parse("xbox-auth=off\ngamemode=survival").unwrap();
+    let profiles = TempKey::new();
+    {
+        let mut game = Game::new(&settings)?;
+        game.open_profiles(&profiles.0, Default::default())?;
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+        alice.tick();
+        bob.tick();
+        let mut change = Packet::new(0x3e);
+        change.int(1);
+        let rollback = bob.receive(&wire::encode(&[change])?).await?;
+        assert_eq!(rollback.len(), 3);
+        assert_eq!(rollback[0].0, [0x3e, 0]);
+        assert!(game.gamemode(None, "v bob").contains("Spectator"));
+        assert_eq!(alice.tick()[0].0, [0x0e, 4]);
+        let spectator = bob.tick();
+        assert_eq!(spectator[0].0, [0x3e, 2]);
+        assert_eq!(&spectator[1].0[..2], &[0xbb, 1]);
+        assert_eq!(&spectator[3].0[..2], &[0x91, 1]);
+        assert!(alice.tick().is_empty());
+        assert!(bob.tick().is_empty());
+        assert!(game.gamemode(None, "c Bob").contains("Creative"));
+        assert_eq!(alice.tick()[0].0[0], 0x0c);
+        bob.tick();
+        assert!(game.gamemode(None, "2 Bob").contains("Adventure"));
+        assert_eq!(alice.tick()[0].0, [0x97, 1, 4, 4, 0]);
+        assert_eq!(bob.tick()[0].0, [0x3e, 4]);
+        assert_eq!(alice.start_game().0[3], 0);
+    }
+    for (force, expected) in [(false, 4), (true, 0)] {
+        settings.force_mode = force;
+        let mut game = Game::new(&settings)?;
+        game.open_profiles(&profiles.0, Default::default())?;
+        let bob = join(&game, "Bob", "b2").await?;
+        assert_eq!(bob.start_game().0[3], expected);
+    }
+    fs::remove_dir_all(&profiles.0)?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn two_player_visibility_and_disconnect() -> Result<()> {
     use crate::bedrock::Game;
@@ -470,17 +534,7 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     game.open_profiles(&profiles.0, Default::default())?;
     let mut sessions = Vec::new();
     for (name, id, actor) in [("Alice", "a1", 1), ("Bob", "b2", 2)] {
-        let mut session = join(&game, name, id).await?;
-        let mut request = Packet::new(0x45);
-        request.int(2);
-        request.raw(&[2]);
-        session.receive(&wire::encode(&[request])?).await?;
-        for _ in 0..4 {
-            session.tick();
-        }
-        let mut ack = Packet::new(0x71);
-        ack.uint(actor);
-        session.receive(&wire::encode(&[ack])?).await?;
+        let session = spawn_player(&game, name, id, actor).await?;
         sessions.push(session);
     }
     let mut bob = sessions.pop().unwrap();

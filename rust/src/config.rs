@@ -4,7 +4,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameMode {
     Survival,
     Creative,
@@ -12,11 +12,32 @@ pub enum GameMode {
     Spectator,
 }
 
+impl GameMode {
+    pub fn parse(input: &str) -> Option<Self> {
+        match input.to_ascii_lowercase().as_str() {
+            "0" | "s" | "survival" => Some(Self::Survival),
+            "1" | "c" | "creative" => Some(Self::Creative),
+            "2" | "a" | "adventure" => Some(Self::Adventure),
+            "3" | "v" | "view" | "spectator" => Some(Self::Spectator),
+            _ => None,
+        }
+    }
+    pub fn from_id(id: i32) -> Option<Self> {
+        match id {
+            0 => Some(Self::Survival),
+            1 => Some(Self::Creative),
+            2 => Some(Self::Adventure),
+            3 => Some(Self::Spectator),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub motd: String,
     pub max_players: i64,
     pub mode: GameMode,
+    pub force_mode: bool,
     pub ip: Ipv4Addr,
     pub ip6: Ipv6Addr,
     pub port: u16,
@@ -64,12 +85,8 @@ impl Settings {
             max_players: get("max-players", "20")
                 .parse()
                 .map_err(|_| "invalid max-players")?,
-            mode: match get("gamemode", "survival").to_ascii_lowercase().as_str() {
-                "1" | "c" | "creative" => GameMode::Creative,
-                "2" | "a" | "adventure" => GameMode::Adventure,
-                "3" | "v" | "view" | "spectator" => GameMode::Spectator,
-                _ => GameMode::Survival,
-            },
+            mode: GameMode::parse(get("gamemode", "survival")).unwrap_or(GameMode::Survival),
+            force_mode: flag("force-gamemode", false),
             ip: address("server-ip", "0.0.0.0")
                 .parse()
                 .map_err(|_| "invalid server-ip")?,

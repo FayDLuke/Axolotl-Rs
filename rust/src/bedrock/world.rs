@@ -68,11 +68,16 @@ fn level_settings(p: &mut Packet, s: &Settings) {
     p.raw(&[1, 0, 0, 0, 0, 0, 0, 0]); // new Nether, empty edu URI, no overrides
 }
 
-pub(super) fn start_game(s: &Settings, actor: u32, pose: super::Pose) -> Packet {
+pub(super) fn start_game(
+    s: &Settings,
+    actor: u32,
+    pose: super::Pose,
+    player_mode: GameMode,
+) -> Packet {
     let mut p = Packet::new(0x0b);
     p.int(actor as i32);
     p.uint(actor);
-    p.int(mode(&s.mode));
+    p.int(mode(&player_mode));
     for f in pose
         .position
         .into_iter()

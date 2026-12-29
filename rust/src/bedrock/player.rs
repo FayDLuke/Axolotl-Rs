@@ -73,9 +73,21 @@ pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: b
     }
 }
 pub fn initial(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
+    [
+        attributes(actor),
+        abilities(actor, mode, op),
+        adventure_settings(),
+    ]
+}
+pub fn mode_change(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
+    let mut packet = Packet::new(0x3e);
+    packet.int(super::world::mode(mode));
+    [packet, abilities(actor, mode, op), adventure_settings()]
+}
+fn adventure_settings() -> Packet {
     let mut adventure = Packet::new(0xbc);
     adventure.raw(&[0, 0, 0, 1, 1]);
-    [attributes(actor), abilities(actor, mode, op), adventure]
+    adventure
 }
 
 #[cfg(test)]

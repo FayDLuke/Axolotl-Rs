@@ -54,9 +54,34 @@ pub fn list(names: &[String], maximum: i64) -> String {
 }
 
 impl Game {
+    pub fn gamemode(&self, sender: Option<&str>, args: &str) -> String {
+        if sender.is_some_and(|s| !self.operators.contains(&s.to_ascii_lowercase())) {
+            return "You do not have permission to use this command".into();
+        }
+        let mut parts = args.trim().splitn(2, char::is_whitespace);
+        let Some(mode) = crate::config::GameMode::parse(parts.next().unwrap_or_default()) else {
+            return "Usage: /gamemode <mode> [player]".into();
+        };
+        let Some(name) = parts.next().map(|s| s.trim().trim_matches('"')).or(sender) else {
+            return "Specify a player".into();
+        };
+        let mut players = self.players.lock().unwrap();
+        let Some(target) = players
+            .values_mut()
+            .find(|p| p.active && p.player.name.eq_ignore_ascii_case(name))
+        else {
+            return "Player not found".into();
+        };
+        if target.mode == mode {
+            return format!("{} is already in {mode:?} mode", target.player.name);
+        }
+        target.mode = mode;
+        format!("Set {}'s game mode to {mode:?}", target.player.name)
+    }
     fn command(&self, sender: &str, line: &str) -> Option<Packet> {
         let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
         let result = match cmd.to_ascii_lowercase().as_str() {
+            "gamemode" => self.gamemode(Some(sender), args),
             "list" => list(&self.names(), self.settings.max_players),
             "version" | "ver" | "about" => format!(
                 "Axolotl-RS {} targeting {ENGINE}",
@@ -130,6 +155,39 @@ mod tests {
         assert_eq!(listener.try_recv()?, "<Tester> hi");
         assert!(listener.try_recv().is_err());
         assert_eq!(replies[0].0, raw("Unknown command").0);
+        Ok(())
+    }
+    #[test]
+    fn gamemode_requires_operator_and_exact_active_target() -> Result<()> {
+        let mut game = Game::new(&Settings::parse("").unwrap())?;
+        game.operators.clear();
+        let player = std::sync::Arc::new(super::super::Player {
+            uuid: uuid::Uuid::nil(),
+            name: "Test User".into(),
+            xuid: String::new(),
+            skin: vec![],
+        });
+        game.reserve(&player, "127.0.0.1".parse()?)?;
+        assert_eq!(
+            game.gamemode(None, "creative Test User"),
+            "Player not found"
+        );
+        game.players
+            .lock()
+            .unwrap()
+            .get_mut(&player.uuid)
+            .unwrap()
+            .active = true;
+        assert!(game
+            .gamemode(Some("Test User"), "creative")
+            .contains("permission"));
+        assert_eq!(game.gamemode(None, "creative Test"), "Player not found");
+        game.operators.insert("test user".into());
+        assert!(game.gamemode(Some("Test User"), "1").starts_with("Set"));
+        assert!(game
+            .gamemode(None, "view \"TEST USER\"")
+            .contains("Spectator"));
+        assert!(game.gamemode(None, "unknown Test User").contains("Usage"));
         Ok(())
     }
     #[test]

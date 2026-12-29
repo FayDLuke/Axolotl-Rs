@@ -147,7 +147,7 @@ impl Input {
 
 impl Session<'_> {
     fn creative(&self) -> bool {
-        self.game.settings.mode == GameMode::Creative
+        self.mode() == GameMode::Creative
     }
     fn can_reach(&self, pos: Pos) -> bool {
         if !(-64..320).contains(&pos[1]) || !self.view.contains(pos) {
@@ -155,9 +155,14 @@ impl Session<'_> {
         }
         let players = self.game.players.lock().unwrap();
         let actor = &players[&self.player.as_ref().unwrap().uuid];
-        actor
-            .pose
-            .reaches(pos, if self.creative() { 13.0 } else { 7.0 })
+        actor.pose.reaches(
+            pos,
+            if actor.mode == GameMode::Creative {
+                13.0
+            } else {
+                7.0
+            },
+        )
     }
     fn place(&mut self, placement: Placement, out: &mut Vec<Packet>) {
         let Placement {
@@ -180,13 +185,9 @@ impl Session<'_> {
         let new = self.inventory.hand().placement(slot, item);
         if self.creative() && terrain.get(pos) != AIR {
             if let Some(block) = new {
-                let occupied = self
-                    .game
-                    .players
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .any(|s| s.active && s.pose.intersects(target));
+                let occupied = self.game.players.lock().unwrap().values().any(|s| {
+                    s.active && s.mode != GameMode::Spectator && s.pose.intersects(target)
+                });
                 if !occupied && terrain.change(target, AIR, block) {
                     return;
                 }

@@ -125,7 +125,8 @@ fn removal(id: Uuid) -> Packet {
     p
 }
 
-fn spawn(slot: &Slot, mode: &GameMode, op: bool) -> Packet {
+fn spawn(slot: &Slot, op: bool) -> Packet {
+    let mode = &slot.mode;
     let mut p = Packet::new(0x0c);
     uuid(&mut p, slot.player.uuid);
     p.string(&slot.player.name);
@@ -151,7 +152,7 @@ fn despawn(actor: u32) -> Packet {
 #[derive(Default)]
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
-    visible: HashMap<u32, (Pose, super::inventory::Hand)>,
+    visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode)>,
 }
 impl Peers {
     pub fn update(
@@ -159,7 +160,6 @@ impl Peers {
         slots: &[Slot],
         viewer: u32,
         view: &View,
-        mode: &GameMode,
         ops: &HashSet<String>,
         output: &mut Vec<Packet>,
     ) {
@@ -188,7 +188,7 @@ impl Peers {
             if viewer == actor {
                 continue;
             }
-            if *mode == GameMode::Spectator || !view.contains(slot.pose.block()) {
+            if slot.mode == GameMode::Spectator || !view.contains(slot.pose.block()) {
                 if self.visible.remove(&actor).is_some() {
                     output.push(despawn(actor));
                 }
@@ -196,14 +196,20 @@ impl Peers {
             }
             match self
                 .visible
-                .insert(actor, (slot.pose, slot.inventory.hand()))
+                .insert(actor, (slot.pose, slot.inventory.hand(), slot.mode))
             {
                 None => output.push(spawn(
                     slot,
-                    mode,
                     ops.contains(&slot.player.name.to_ascii_lowercase()),
                 )),
-                Some((pose, hand)) => {
+                Some((pose, hand, mode)) => {
+                    if mode != slot.mode {
+                        let mut update = Packet::new(0x97);
+                        update.int(world::mode(&slot.mode));
+                        update.int(actor as i32);
+                        update.uint(0);
+                        output.push(update);
+                    }
                     if pose != slot.pose {
                         output.push(slot.pose.movement(actor));
                     }

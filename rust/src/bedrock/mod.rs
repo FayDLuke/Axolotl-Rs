@@ -22,7 +22,7 @@ use tokio::sync::broadcast;
 pub mod wire;
 pub mod world;
 
-use crate::config::Settings;
+use crate::config::{GameMode, Settings};
 use anyhow::{bail, ensure, Result};
 use auth::{Auth, Player};
 use std::{
@@ -38,6 +38,7 @@ use wire::Packet;
 struct Slot {
     player: Arc<Player>,
     pose: Pose,
+    mode: GameMode,
     inventory: Arc<Inventory>,
     profile: Option<Arc<profiles::Profile>>,
     actor: u32,
@@ -156,6 +157,7 @@ impl Game {
             Slot {
                 player: player.clone(),
                 pose: Pose::default(),
+                mode: self.settings.mode,
                 inventory: Arc::default(),
                 profile: None,
                 actor,
@@ -184,6 +186,7 @@ pub struct Session<'a> {
     edits: usize,
     download: packs::Download,
     phase: Phase,
+    sent_mode: GameMode,
     actor: u32,
     view: world::View,
     chat_budget: usize,
@@ -225,6 +228,7 @@ impl<'a> Session<'a> {
             edits: 0,
             download: Default::default(),
             phase: Phase::Login,
+            sent_mode: game.settings.mode,
             actor: 0,
             view: Default::default(),
             chat_budget: 2,
@@ -236,6 +240,9 @@ impl<'a> Session<'a> {
     }
     pub fn playing(&self) -> bool {
         self.phase == Phase::Playing
+    }
+    fn mode(&self) -> GameMode {
+        self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid].mode
     }
     fn pose(&self) -> Pose {
         self.game.players.lock().unwrap()[&self.player.as_ref().unwrap().uuid].pose
@@ -251,14 +258,15 @@ impl<'a> Session<'a> {
             .inventory = self.inventory.clone();
     }
     pub fn start_game(&self) -> Packet {
-        world::start_game(&self.game.settings, self.actor, self.pose())
+        world::start_game(&self.game.settings, self.actor, self.pose(), self.mode())
+    }
+    fn operator(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()))
     }
     pub fn initial(&self) -> Vec<Packet> {
-        let op = self
-            .player
-            .as_ref()
-            .is_some_and(|p| self.game.operators.contains(&p.name.to_ascii_lowercase()));
-        let mut packets = Vec::from(player::initial(self.actor, &self.game.settings.mode, op));
+        let mut packets = Vec::from(player::initial(self.actor, &self.mode(), self.operator()));
         self.inventory.initial(self.actor, &mut packets);
         packets
     }
@@ -290,11 +298,22 @@ impl<'a> Session<'a> {
                 .filter(|s| s.active)
                 .cloned()
                 .collect();
+            if let Some(slot) = slots
+                .iter()
+                .find(|s| s.actor == self.actor && s.mode != self.sent_mode)
+            {
+                self.sent_mode = slot.mode;
+                output.extend(player::mode_change(self.actor, &slot.mode, self.operator()));
+                output.push(Inventory::creative_catalog());
+                output.push(chat::raw(&format!(
+                    "Your game mode has been updated to {:?}",
+                    slot.mode
+                )));
+            }
             self.peers.update(
                 &slots,
                 self.actor,
                 &self.view,
-                &self.game.settings.mode,
                 &self.game.operators,
                 &mut output,
             );
@@ -330,6 +349,10 @@ impl<'a> Session<'a> {
                         self.inventory = Arc::new(inventory);
                         let mut players = self.game.players.lock().unwrap();
                         let slot = players.get_mut(&player.uuid).unwrap();
+                        if !self.game.settings.force_mode {
+                            slot.mode = profile.mode.unwrap_or(self.game.settings.mode);
+                            self.sent_mode = slot.mode;
+                        }
                         slot.profile = Some(Arc::new(profile));
                         slot.pose = pose;
                         slot.inventory = self.inventory.clone();
@@ -391,8 +414,7 @@ impl<'a> Session<'a> {
                             &mut output,
                         )?;
                     } else {
-                        let creative = self.playing()
-                            && self.game.settings.mode == crate::config::GameMode::Creative;
+                        let creative = self.playing() && self.mode() == GameMode::Creative;
                         output.push(Arc::make_mut(&mut self.inventory).requests(&mut r, creative)?);
                     }
                     self.sync_inventory();
@@ -401,6 +423,13 @@ impl<'a> Session<'a> {
                     let name = &self.player.as_ref().unwrap().name;
                     self.game
                         .chat(name, id, &mut r, &mut self.chat_budget, &mut output)?;
+                }
+                0x3e if self.playing() => {
+                    let requested = r.int()?;
+                    let current = self.mode();
+                    if requested != world::mode(&current) {
+                        output.extend(player::mode_change(self.actor, &current, self.operator()));
+                    }
                 }
                 0x90 if self.playing() => self.input(&mut r, &mut output)?,
                 0x1e if self.playing() => self.transaction(&mut r, &mut output)?,
