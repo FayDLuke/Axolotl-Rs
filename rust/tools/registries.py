@@ -175,7 +175,7 @@ def shapes():
     return result + b"\0\0"
 
 
-def creative():
+def creative(save_ids):
     """Include block items with concrete Axolotl mappings and a known network state."""
     root = OUTPUT.parents[2]
     php = root / "src/data/bedrock/block/convert/VanillaBlockMappings.php"
@@ -236,9 +236,48 @@ def creative():
                 groups.append(bytes([category]) + string(name) + stack(icon, len(groups)))
             anonymous = not icon
             for pair in supported:
+                save_ids.add(pair[1])
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
     print(f"Creative inventory: {len(entries)} block items across {len(groups)} groups")
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
+
+
+def persisted_states(save_ids):
+    """BlockStateData::toNbt, using the upstream disk schema and LE NBT."""
+    def text(raw):
+        return struct.pack("<H", len(raw)) + raw
+
+    def entry(tag, name, data):
+        return bytes([tag]) + text(name) + data
+
+    def state(tag, key, value):
+        if tag == 3:
+            value = struct.pack("<i", Nbt(value, True).number())
+        elif tag == 8:
+            value = text(Nbt(value, True).text())
+        else:
+            assert tag == 1
+        return entry(tag, key, value)
+
+    data = read("canonical_block_states.nbt")
+    nbt = Nbt(data, True)
+    result = bytearray()
+    index = -1
+    while nbt.tell() < len(data):
+        fields = nbt.root()
+        index += 1
+        name = Nbt(fields[b"name"], True).text()
+        if index not in save_ids and name not in {b"minecraft:air", b"minecraft:bedrock",
+                                                  b"minecraft:dirt", b"minecraft:grass_block"}:
+            continue
+        props = Nbt(fields[b"states"], True).compound()
+        states = b"".join(state(*prop) for prop in props) + b"\0"
+        tag = (b"\x0a\0\0" + entry(8, b"name", text(name))
+               + entry(3, b"version", bytes([33, 60, 21, 1]))
+               + entry(10, b"states", states)
+               + entry(4, b"PMMPDataVersion", struct.pack("<q", 1)) + b"\0")
+        result += uint(index) + blob(tag)
+    return zlib.compress(result, 9)
 
 
 def batch(*packets):
@@ -253,4 +292,6 @@ def batch(*packets):
     (0x139, read("jigsaw_structures_data.nbt")), (0x151, shapes())))
 (OUTPUT / "after.batch").write_bytes(batch(
     (0xa2, items()), (0x77, read("entity_identifiers.nbt")), (0x7a, biomes())))
-(OUTPUT / "creative.bin").write_bytes(creative())
+save_ids = set()
+(OUTPUT / "creative.bin").write_bytes(creative(save_ids))
+(OUTPUT / "states.zlib").write_bytes(persisted_states(save_ids))

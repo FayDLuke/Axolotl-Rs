@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import ssl
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -82,6 +83,25 @@ class NetherNet(unittest.TestCase):
             again = json.loads(query(port)[2])
             self.assertNotEqual(info["nonce"], again["nonce"])
             self.assertEqual(again["maxPlayers"], 19)
+
+    def test_world_storage_and_stop(self):
+        with running(self.tmp):
+            world = self.tmp / "worlds" / "world"
+            level = (world / "level.dat").read_bytes()
+            self.assertEqual(struct.unpack("<II", level[:8]), (10, len(level) - 8))
+            self.assertEqual(level[8:11], b"\x0a\x00\x00")
+            self.assertIn(b"generatorName\x04\x00flat", level)
+            self.assertTrue((world / "db" / "CURRENT").is_file())
+        result = subprocess.run([SERVER], cwd=self.tmp, input="save-off\nsave-all\nsave-on\nstop\n",
+                                timeout=8, text=True, capture_output=True, check=True)
+        self.assertIn("Saved 0 changed chunks", result.stdout)
+        self.assertEqual((world / "level.dat").read_bytes(), level)
+        (world / "level.dat").write_bytes(b"modified outside server")
+        refused = subprocess.run([SERVER], cwd=self.tmp, input="stop\n",
+                                 timeout=8, text=True, capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("external change to level.dat", refused.stderr)
+        self.assertEqual((world / "level.dat").read_bytes(), b"modified outside server")
 
     def test_route_validation(self):
         with running(self.tmp) as port:

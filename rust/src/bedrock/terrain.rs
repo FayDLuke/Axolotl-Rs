@@ -1,12 +1,14 @@
 //! Sparse edits on top of the flat generator. Encode only modified subchunks.
+mod storage;
 use super::{
     wire::Packet,
     world::{self, AIR, BEDROCK, DIRT, GRASS_BLOCK},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Mutex,
 };
+use storage::Storage;
 use tokio::sync::broadcast;
 
 pub type Pos = [i32; 3];
@@ -15,11 +17,15 @@ type Edits = BTreeMap<i32, BTreeMap<usize, i32>>;
 pub struct Terrain {
     chunks: Mutex<HashMap<Coords, Edits>>,
     updates: broadcast::Sender<Pos>,
+    dirty: Mutex<HashSet<Coords>>,
+    storage: Mutex<Option<Storage>>,
 }
 impl Default for Terrain {
     fn default() -> Self {
         Self {
             chunks: Mutex::default(),
+            dirty: Mutex::default(),
+            storage: Mutex::default(),
             updates: broadcast::channel(2048).0,
         }
     }
@@ -75,6 +81,7 @@ impl Terrain {
         } else {
             sub.insert(index(pos), new);
         }
+        self.dirty.lock().unwrap().insert(coord);
         let _ = self.updates.send(pos);
         true
     }
@@ -102,17 +109,7 @@ impl Terrain {
                     data.raw(&[8, 0]);
                     continue;
                 }
-                let mut blocks = [AIR; 4096];
-                if sy == 0 {
-                    for column in blocks.as_chunks_mut::<16>().0 {
-                        column[..4].copy_from_slice(&[BEDROCK, DIRT, DIRT, GRASS_BLOCK]);
-                    }
-                }
-                if let Some(changes) = edits.get(&sy) {
-                    for (&i, &block) in changes {
-                        blocks[i] = block;
-                    }
-                }
+                let blocks = blocks(&edits, sy);
                 encode_subchunk(&mut data, &blocks);
             }
             world::biomes(&mut data);
@@ -128,9 +125,30 @@ impl Terrain {
     }
 }
 
+fn blocks(edits: &Edits, sy: i32) -> [i32; 4096] {
+    let mut blocks = [AIR; 4096];
+    if sy == 0 {
+        for column in blocks.as_chunks_mut::<16>().0 {
+            column[..4].copy_from_slice(&[BEDROCK, DIRT, DIRT, GRASS_BLOCK]);
+        }
+    }
+    if let Some(changes) = edits.get(&sy) {
+        for (&i, &block) in changes {
+            blocks[i] = block;
+        }
+    }
+    blocks
+}
+
 // Network subchunk v8 uses complete palette indices per word. E.g. three
 // bits per block leaves two unused bits at the high end of every 32-bit word.
 fn encode_subchunk(p: &mut Packet, blocks: &[i32; 4096]) {
+    let palette = write_words(p, blocks, true);
+    for block in palette {
+        p.int(block)
+    }
+}
+fn write_words(p: &mut Packet, blocks: &[i32; 4096], network: bool) -> Vec<i32> {
     let mut palette = Vec::new();
     let mut map = HashMap::new();
     let mut values = [0u16; 4096];
@@ -145,7 +163,7 @@ fn encode_subchunk(p: &mut Packet, blocks: &[i32; 4096]) {
         .into_iter()
         .find(|bits| palette.len() <= (1 << bits))
         .unwrap();
-    p.raw(&[8, 1, ((bits << 1) | 1) as u8]);
+    p.raw(&[8, 1, ((bits << 1) as u8) | network as u8]);
     if let Some(per_word) = 32usize.checked_div(bits) {
         for group in values.chunks(per_word) {
             let mut word = 0u32;
@@ -154,11 +172,13 @@ fn encode_subchunk(p: &mut Packet, blocks: &[i32; 4096]) {
             }
             p.raw(&word.to_le_bytes());
         }
-        p.int(palette.len() as i32);
+        if network {
+            p.int(palette.len() as i32)
+        } else {
+            p.raw(&(palette.len() as u32).to_le_bytes())
+        }
     }
-    for block in palette {
-        p.int(block)
-    }
+    palette
 }
 
 #[cfg(test)]

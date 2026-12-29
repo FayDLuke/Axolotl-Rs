@@ -193,6 +193,7 @@ fn main() -> Result<()> {
     };
     let mut tasks = Scheduler::default();
     let query_task = tasks.schedule(20, 20, Server::regenerate);
+    let mut autosave = true;
     let (tx, rx) = mpsc::sync_channel(16);
     thread::spawn(move || {
         for line in io::stdin()
@@ -211,6 +212,18 @@ fn main() -> Result<()> {
         for line in rx.try_iter().take(16) {
             let line = line.trim().trim_start_matches('/');
             match line.to_ascii_lowercase().as_str() {
+                "save-on" | "save-off" => {
+                    autosave = line.eq_ignore_ascii_case("save-on");
+                    println!("World autosave enabled: {autosave}");
+                }
+                "save-all" => {
+                    if let Some(service) = &server.nethernet {
+                        match service.save() {
+                            Ok(count) => println!("Saved {count} changed chunks"),
+                            Err(error) => eprintln!("World save failed: {error:#}"),
+                        }
+                    }
+                }
                 "stop" => running.store(false, Ordering::Relaxed),
                 "version" | "ver" | "about" => println!(
                     "Axolotl-RS {} targeting {ENGINE}",
@@ -234,13 +247,18 @@ fn main() -> Result<()> {
         }
         tick += 1;
         tasks.heartbeat(tick, &mut server);
+        if autosave && tick % 6000 == 0 {
+            if let Some(service) = &server.nethernet {
+                service.autosave()
+            }
+        }
         next = (next + TICK).max(Instant::now());
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     tasks.cancel(query_task);
     tasks.shutdown();
     if let Some(service) = server.nethernet.take() {
-        service.shutdown();
+        service.shutdown()?;
     }
     for worker in workers {
         worker.join().map_err(|_| "network worker panicked")?

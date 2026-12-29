@@ -66,6 +66,13 @@ fn entries(path: &str) -> Result<HashSet<String>> {
         .collect())
 }
 impl Game {
+    pub fn open_world(&mut self) -> Result<()> {
+        self.terrain
+            .attach(std::path::Path::new("worlds"), &self.settings.world)
+    }
+    pub fn save(&self) -> Result<usize> {
+        self.terrain.save()
+    }
     #[cfg(test)]
     pub fn load_test_packs(&mut self, dir: &std::path::Path) -> Result<()> {
         self.packs = packs::Packs::load(dir)?;

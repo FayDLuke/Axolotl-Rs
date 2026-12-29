@@ -1,0 +1,441 @@
+//! Flat-world subset of Axolotl-PM's LevelDB provider. Only open worlds this
+//! implementation created. Reject unsupported data before accepting players.
+use super::{blocks, generated, write_words, Coords, Edits, Packet, Terrain};
+use crate::bedrock::wire::Reader;
+use anyhow::{ensure, Context, Result};
+use flate2::{
+    read::{DeflateDecoder, ZlibDecoder},
+    write::DeflateEncoder,
+    Compression,
+};
+use rusty_leveldb::{Compressor, CompressorList, LdbIterator, Options, WriteBatch, DB};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    path::{Component, Path},
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const VERSION: u8 = 42;
+const RAW_DEFLATE: u8 = 4;
+const MARKER: &str = ".axolotl-rs-flat-v1";
+struct RawDeflate;
+impl Compressor for RawDeflate {
+    fn encode(&self, block: Vec<u8>) -> rusty_leveldb::Result<Vec<u8>> {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&block)?;
+        Ok(encoder.finish()?)
+    }
+    fn decode(&self, block: Vec<u8>) -> rusty_leveldb::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        DeflateDecoder::new(&block[..])
+            .take(8_388_609)
+            .read_to_end(&mut data)?;
+        if data.len() > 8_388_608 {
+            return Err(std::io::Error::other("oversized LevelDB block").into());
+        }
+        Ok(data)
+    }
+}
+
+fn level_dat(name: &str) -> Result<Vec<u8>> {
+    fn string(value: &str) -> Vec<u8> {
+        let mut data = (value.len() as u16).to_le_bytes().to_vec();
+        data.extend(value.bytes());
+        data
+    }
+    ensure!(name.len() <= u16::MAX as usize, "world name too long");
+    let mut nbt = vec![10, 0, 0];
+    let mut tag = |kind: u8, key: &str, value: &[u8]| {
+        nbt.push(kind);
+        nbt.extend(string(key));
+        nbt.extend_from_slice(value);
+    };
+    for (k, v) in [
+        ("DayCycleStopTime", -1i32),
+        ("Difficulty", 2),
+        ("GameType", 0),
+        ("Generator", 2),
+        ("NetworkVersion", 2168),
+        ("SpawnX", 0),
+        ("SpawnY", 4),
+        ("SpawnZ", 0),
+        ("StorageVersion", 10),
+        ("lightningTime", 0),
+        ("rainTime", 0),
+    ] {
+        tag(3, k, &v.to_le_bytes());
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    for (k, v) in [
+        ("LastPlayed", now),
+        ("RandomSeed", u64::MAX),
+        ("Time", 0),
+        ("PMMPDataVersion", 1),
+    ] {
+        tag(4, k, &v.to_le_bytes());
+    }
+    for k in [
+        "ForceGameType",
+        "eduLevel",
+        "immutableWorld",
+        "texturePacksRequired",
+    ] {
+        tag(1, k, &[0])
+    }
+    for k in [
+        "falldamage",
+        "firedamage",
+        "hasBeenLoadedInCreative",
+        "pvp",
+        "spawnMobs",
+        "commandsEnabled",
+    ] {
+        tag(1, k, &[1])
+    }
+    for k in ["rainLevel", "lightningLevel"] {
+        tag(5, k, &[0; 4])
+    }
+    for (k, v) in [
+        ("LevelName", name),
+        ("generatorName", "flat"),
+        ("generatorOptions", "2;bedrock,2xdirt,grass;1;"),
+    ] {
+        tag(8, k, &string(v));
+    }
+    let mut versions = vec![3, 5, 0, 0, 0];
+    for n in [1i32, 26, 44, 3, 0] {
+        versions.extend(n.to_le_bytes())
+    }
+    tag(9, "lastOpenedWithVersion", &versions);
+    nbt.push(0);
+    let mut data = 10i32.to_le_bytes().to_vec();
+    data.extend((nbt.len() as u32).to_le_bytes());
+    data.extend(nbt);
+    Ok(data)
+}
+
+type States = HashMap<i32, Vec<u8>>;
+fn states() -> Result<States> {
+    let mut raw = Vec::new();
+    ZlibDecoder::new(&include_bytes!("../../../protocol/2259/states.zlib")[..])
+        .read_to_end(&mut raw)?;
+    let mut r = Reader(&raw);
+    let mut states = HashMap::new();
+    while !r.0.is_empty() {
+        let id = r.uint()? as i32;
+        states.insert(id, r.bytes()?.to_owned());
+    }
+    Ok(states)
+}
+pub(super) struct Storage {
+    db: DB,
+    states: States,
+}
+fn key((x, z): Coords, suffix: &[u8]) -> Vec<u8> {
+    [
+        x.to_le_bytes().as_slice(),
+        z.to_le_bytes().as_slice(),
+        suffix,
+    ]
+    .concat()
+}
+fn biome_data() -> Vec<u8> {
+    let mut data = vec![0; 512];
+    for _ in -4..20 {
+        data.extend([0, 1, 0, 0, 0]);
+    }
+    data
+}
+
+impl Storage {
+    fn open(root: &Path, name: &str) -> Result<Self> {
+        ensure!(
+            matches!(
+                Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            ) && !name.contains(['/', '\\']),
+            "invalid level-name"
+        );
+        fs::create_dir_all(root)?;
+        let directory = root.join(name);
+        let level = directory.join("level.dat");
+        let marker = directory.join(MARKER);
+        let db = directory.join("db");
+        let new = match fs::create_dir(&directory) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
+        if !new {
+            ensure!(
+                !directory.is_symlink()
+                    && !db.is_symlink()
+                    && marker.is_file()
+                    && db.join("CURRENT").is_file(),
+                "refusing to modify existing or incomplete world {}",
+                directory.display()
+            );
+            let hash = openssl::sha::sha256(&fs::read(&level)?);
+            ensure!(
+                fs::read(&marker)? == hash,
+                "external change to level.dat, refusing write"
+            );
+        }
+        let mut compressors = CompressorList::default();
+        compressors.set_with_id(RAW_DEFLATE, RawDeflate);
+        let options = Options {
+            block_size: 65536,
+            compressor: RAW_DEFLATE,
+            compressor_list: Rc::new(compressors),
+            paranoid_checks: true,
+            create_if_missing: new,
+            // create_dir above reserves a new world exclusively. The library's
+            // logger creates db/ before it checks error_if_exists.
+            error_if_exists: false,
+            ..Default::default()
+        };
+        let storage = Self {
+            db: DB::open(db, options)?,
+            states: states()?,
+        };
+        if new {
+            let bytes = level_dat(name)?;
+            fs::write(&level, &bytes)?;
+            fs::write(&marker, openssl::sha::sha256(&bytes))?;
+        }
+        Ok(storage)
+    }
+
+    fn restore(&mut self) -> Result<HashMap<Coords, Edits>> {
+        let mut chunks = HashMap::<Coords, Edits>::new();
+        let mut iter = self.db.new_iter()?;
+        while let Some((key, data)) = iter.next() {
+            ensure!(key.len() >= 9, "short chunk key");
+            let coords = (
+                i32::from_le_bytes(key[..4].try_into()?),
+                i32::from_le_bytes(key[4..8].try_into()?),
+            );
+            match &key[8..] {
+                [0x2c] => ensure!(data == [VERSION], "unsupported chunk version"),
+                [0x2b] => ensure!(data == biome_data(), "unsupported biome palette"),
+                [0x36] => ensure!(data == [2], "unpopulated chunk"),
+                b"PMMPDataVersion" => {
+                    ensure!(data == 1i64.to_le_bytes(), "unsupported world data version")
+                }
+                [0x2f, y] => {
+                    let sy = *y as i8 as i32;
+                    ensure!((-4..20).contains(&sy), "subchunk outside world");
+                    let edits = decode(&data, sy, &self.states)?;
+                    if !edits.is_empty() {
+                        chunks.entry(coords).or_default().insert(sy, edits);
+                    }
+                }
+                _ => anyhow::bail!("unsupported world record"),
+            }
+        }
+        Ok(chunks)
+    }
+    fn write(&mut self, coords: Coords, edits: &Edits) -> Result<()> {
+        let mut batch = WriteBatch::default();
+        batch.put(&key(coords, &[0x2c]), &[VERSION]);
+        batch.put(&key(coords, b"PMMPDataVersion"), &1i64.to_le_bytes());
+        batch.put(&key(coords, &[0x2b]), &biome_data());
+        batch.put(&key(coords, &[0x36]), &[2]);
+        for sy in -4..20 {
+            let k = key(coords, &[0x2f, sy as u8]);
+            if sy != 0 && !edits.contains_key(&sy) {
+                batch.delete(&k);
+                continue;
+            }
+            let mut p = Packet::default();
+            let palette = write_words(&mut p, &blocks(edits, sy), false);
+            for block in palette {
+                p.raw(
+                    self.states
+                        .get(&block)
+                        .context("unknown persistent state")?,
+                );
+            }
+            batch.put(&k, &p.0);
+        }
+        self.db.write(batch, false)?;
+        Ok(())
+    }
+}
+
+fn decode(data: &[u8], sy: i32, states: &States) -> Result<std::collections::BTreeMap<usize, i32>> {
+    let mut r = Reader(data);
+    ensure!(
+        r.take(2)? == [8, 1],
+        "unsupported subchunk version or layers"
+    );
+    let flags = r.byte()?;
+    let bits = usize::from(flags >> 1);
+    ensure!(
+        flags & 1 == 0 && matches!(bits, 0..=6 | 8 | 16),
+        "invalid disk palette"
+    );
+    let per_word = 32usize.checked_div(bits).unwrap_or(4096);
+    let (words, size) = if bits == 0 {
+        (&[][..], 1)
+    } else {
+        let words = r.take(4096usize.div_ceil(per_word) * 4)?;
+        (words, u32::from_le_bytes(r.take(4)?.try_into()?) as usize)
+    };
+    ensure!(
+        size > 0 && size <= 4096 && size <= 1 << bits,
+        "invalid palette size"
+    );
+    let mut palette = Vec::with_capacity(size);
+    // Only exact little-endian compounds generated from our pinned registry
+    // are accepted. Never guess at a palette entry from another schema.
+    for _ in 0..size {
+        let (&id, tag) = states
+            .iter()
+            .find(|(_, tag)| r.0.starts_with(tag))
+            .context("unsupported block state")?;
+        r.take(tag.len())?;
+        palette.push(id);
+    }
+    r.end()?;
+    let mut edits = std::collections::BTreeMap::new();
+    for i in 0usize..4096 {
+        let index = if bits == 0 {
+            0
+        } else {
+            let start = i / per_word * 4;
+            let word = u32::from_le_bytes(words[start..start + 4].try_into()?);
+            (word as usize >> ((i % per_word) * bits)) & ((1 << bits) - 1)
+        };
+        let id = *palette.get(index).context("bad block index")?;
+        if id != generated(sy * 16 + (i & 15) as i32) {
+            edits.insert(i, id);
+        }
+    }
+    Ok(edits)
+}
+impl Terrain {
+    pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
+        let mut storage = Storage::open(root, name)?;
+        *self.chunks.get_mut().unwrap() = storage.restore()?;
+        *self.storage.get_mut().unwrap() = Some(storage);
+        Ok(())
+    }
+    pub fn save(&self) -> Result<usize> {
+        let mut storage = self.storage.lock().unwrap();
+        let Some(storage) = storage.as_mut() else {
+            return Ok(0);
+        };
+        let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
+        let result = (|| -> Result<()> {
+            for coords in &dirty {
+                let snapshot = self
+                    .chunks
+                    .lock()
+                    .unwrap()
+                    .get(coords)
+                    .cloned()
+                    .unwrap_or_default();
+                storage.write(*coords, &snapshot)?;
+            }
+            if !dirty.is_empty() {
+                storage.db.flush()?
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.dirty.lock().unwrap().extend(dirty);
+            return Err(e);
+        }
+        Ok(dirty.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bedrock::world::{AIR, DIRT, GRASS_BLOCK};
+    use std::path::PathBuf;
+
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Result<Self> {
+            let id = getrandom::u64().map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let path = std::env::temp_dir().join(format!("axolotl-world-{id}"));
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn save_reload_and_restore_flat_chunks() -> Result<()> {
+        let root = Root::new()?;
+        let path = &root.0;
+        let initial;
+        let modified;
+        {
+            let mut terrain = Terrain::default();
+            terrain.attach(path, "world")?;
+            initial = terrain.chunk(-1, 1).0;
+            assert!(terrain.change([-1, 3, 17], GRASS_BLOCK, AIR));
+            assert!(terrain.change([-3, -20, 17], AIR, DIRT));
+            assert!(terrain.change([3, 319, -1], AIR, GRASS_BLOCK));
+            modified = terrain.chunk(-1, 1).0;
+            assert_eq!(terrain.save()?, 2);
+            assert_eq!(terrain.save()?, 0);
+            let mut lock = terrain.storage.lock().unwrap();
+            let db = &mut lock.as_mut().unwrap().db;
+            assert_eq!(&db.get(&key((-1, 1), &[0x2c])).unwrap()[..], &[42]);
+            assert_eq!(&db.get(&key((-1, 1), &[0x2f, 0])).unwrap()[..3], &[8, 1, 4]);
+            db.compact_range(&[0], &[255; 32])?;
+        }
+        {
+            let mut terrain = Terrain::default();
+            terrain.attach(path, "world")?;
+            assert_eq!(terrain.chunk(-1, 1).0, modified);
+            assert_eq!(terrain.get([3, 319, -1]), GRASS_BLOCK);
+            assert!(terrain.change([-1, 3, 17], AIR, GRASS_BLOCK));
+            assert!(terrain.change([-3, -20, 17], DIRT, AIR));
+            assert_eq!(terrain.save()?, 1);
+        }
+        let mut terrain = Terrain::default();
+        terrain.attach(path, "world")?;
+        assert_eq!(terrain.chunk(-1, 1).0, initial);
+        assert_eq!(terrain.get([3, 319, -1]), GRASS_BLOCK);
+        Ok(())
+    }
+    #[test]
+    fn existing_world_is_not_modified() -> Result<()> {
+        let root = Root::new()?;
+        let dir = root.0.join("world");
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("level.dat"), b"existing level")?;
+        assert!(Storage::open(&root.0, "world").is_err());
+        assert!(!dir.join("db").exists());
+        assert_eq!(fs::read(dir.join("level.dat"))?, b"existing level");
+        for invalid in ["", "..", "../another", "a/b", "a\\b"] {
+            assert!(Storage::open(&root.0, invalid).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn invalid_block_palette_is_rejected() -> Result<()> {
+        let states = states()?;
+        for raw in [
+            &[8, 1, 0][..],
+            &[8, 1, 1, 10, 0, 0, 0],
+            &[8, 2, 0],
+            &[8, 1, 32, 0],
+        ] {
+            assert!(decode(raw, 0, &states).is_err());
+        }
+        Ok(())
+    }
+}

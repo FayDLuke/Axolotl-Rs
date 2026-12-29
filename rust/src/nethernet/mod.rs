@@ -156,7 +156,11 @@ impl Service {
             .build()?;
         let hub = runtime.block_on(async {
             let http = http::Config::new(&o.builtin_signaling)?;
-            let hub = Hub::new(s, q, o).await?;
+            let mut hub = Hub::new(s, q, o).await?;
+            Arc::get_mut(&mut hub)
+                .context("world must open before accepting sessions")?
+                .game
+                .open_world()?;
             let port = match o.builtin_signaling.port {
                 0 => s.port,
                 v => v,
@@ -208,7 +212,18 @@ impl Service {
         info.players = q.players as i32;
         info.max_players = q.max_players as i32;
     }
-    pub fn shutdown(self) {
+    pub fn save(&self) -> Result<usize> {
+        self.hub.game.save()
+    }
+    pub fn autosave(&self) {
+        let hub = self.hub.clone();
+        self.runtime.spawn_blocking(move || {
+            if let Err(error) = hub.game.save() {
+                eprintln!("World autosave failed: {error:#}")
+            }
+        });
+    }
+    pub fn shutdown(self) -> Result<()> {
         self.hub.stop.send_replace(true);
         self.runtime.block_on(async {
             let _ =
@@ -216,6 +231,8 @@ impl Service {
                     .await;
         });
         self.runtime.shutdown_timeout(Duration::from_secs(1));
+        self.hub.game.save()?;
+        Ok(())
     }
 }
 

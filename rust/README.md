@@ -2,7 +2,7 @@
 
 Port bertahap dari [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21) ke Rust. Targetnya mempertahankan perilaku upstream tanpa penambahan mekanik vanilla. Source PHP asli tetap tersedia untuk pembanding. Lisensi LGPL-3.0-or-later mengikuti upstream.
 
-**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, penyimpanan world, interaksi entity, serta sebagian besar inventory dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
+**Status percobaan.** Daftar server Bedrock, Query dan transport NetherNet berfungsi sampai spawn di world flat dalam pengujian lokal. Sesi RakNet, pembacaan world lama, interaksi entity, serta sebagian besar inventory dan gameplay masih perlu di-port. Belum ada pengukuran RAM/CPU yang sebanding dengan server lengkap.
 
 ## Coba di Linux
 
@@ -52,7 +52,11 @@ Data protokol 2259 disertakan di [protocol/2259](protocol/2259), berasal dari [B
 
 **Pemain dan chat.** Server mengirim atribut awal dan izin untuk survival, adventure, creative dan spectator. Spectator memakai mode creative dengan lapisan izin terbang dan tanpa collision sesuai TypeConverter upstream. Chat memakai nama dari sesi dan dibatasi dua baris per tick. Perintah pemain yang tersedia meliputi `/list`, `/version`, `/me` serta `/say` untuk nama di ops.txt. Dalam mode offline, nama operator bisa dipakai orang lain. Jangan membuka mode tersebut ke publik.
 
-**Interaksi blok.** Pemain creative bisa meletakkan blok dari slot aktif dan menghancurkan blok dalam jangkauan. Server memeriksa posisi, isi slot dan tabrakan dengan pemain, lalu mengirim pembaruan ke pemain yang memuat chunk itu. Perubahan tersimpan di RAM sampai server berhenti. Perilaku khusus seperti arah tangga, redstone, tile dan fisika blok belum tersedia. Survival belum mendukung penambangan.
+**Penyimpanan world.** Saat NetherNet aktif, server membuat world flat di `worlds/<level-name>/`. Pakai nama folder baru. Versi Rust hanya membuka world yang dibuat oleh versi ini dan menolak direktori milik server lain. Jangan hapus penanda `.axolotl-rs-flat-v1` atau mengedit `level.dat`. Untuk uji coba, jalankan dari direktori terpisah. Penyimpanan mengikuti susunan key LevelDB, palet blok NBT little-endian dan subchunk versi 8 dari upstream. Pengujian meliputi buka ulang di Rust. Pembacaan hasil simpan dengan server PHP asli belum diverifikasi.
+
+Gunakan `save-all` untuk menyimpan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal. Inventori dan posisi pemain belum disimpan.
+
+**Interaksi blok.** Pemain creative bisa meletakkan blok dari slot aktif dan menghancurkan blok dalam jangkauan. Server memeriksa posisi, isi slot dan tabrakan dengan pemain, lalu mengirim pembaruan ke pemain yang memuat chunk itu. Server menyimpan perubahan chunk di LevelDB. Perilaku khusus seperti arah tangga, redstone, tile dan fisika blok belum tersedia. Survival belum mendukung penambangan.
 
 **Inventory.** Rust mengirim isi awal inventory utama, armor, offhand, hotbar dan katalog creative. Katalog sementara berisi 589 item blok dalam 52 grup dari mapping PHP dan BedrockData. Jumlah ini belum mencakup semua item upstream. Transaksi `ItemStackRequest` mandiri maupun di dalam `PlayerAuthInput` mendukung ambil, taruh, tukar, pecah dan gabung stack di inventory utama dan kursor. Pembuatan dan penghapusan stack melalui menu creative hanya untuk pemain creative. Transaksi yang gagal dibatalkan. Perubahan item di tangan terlihat oleh pemain lain. Inventory masih di RAM selama sesi. Crafting, drop, transaksi armor dan offhand belum tersedia.
 
