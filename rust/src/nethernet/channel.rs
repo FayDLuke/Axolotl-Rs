@@ -42,7 +42,9 @@ impl Channel {
         Self {
             inner,
             reliable,
-            limit,
+            // Non-detached webrtc-rs peers have a 65535 byte receive buffer
+            // even when the negotiated SCTP maximum is larger. Count the header.
+            limit: limit.min(u16::MAX as usize - 1),
             assembler: Assembler::default(),
             buf: vec![0; 262144],
         }

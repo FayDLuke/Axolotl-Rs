@@ -244,16 +244,31 @@ async fn serve(mut session: Session<'_>, profile: u8, channel: &mut Channel) -> 
         return Ok(());
     }
     let handshake = async {
+        // A large resource pack can take longer than the login timeout. Only
+        // reset the deadline on transfer progress, never on idle latency pings.
+        let window = Duration::from_secs(30);
+        let mut deadline = tokio::time::Instant::now() + window;
         while !session.ready() {
-            let frame = channel.recv().await?;
+            let frame = tokio::time::timeout_at(deadline, channel.recv()).await??;
             let output = session.receive(&frame).await?;
+            let progress = output
+                .iter()
+                .any(|p| matches!(p.0.first(), Some(6 | 7 | 0x52 | 0x53)));
             if !output.is_empty() {
-                channel.send(&wire::encode(&output)?).await?;
+                let data = if output.iter().any(|p| p.0.len() >= 65536) {
+                    tokio::task::spawn_blocking(move || wire::encode(&output)).await??
+                } else {
+                    wire::encode(&output)?
+                };
+                channel.send(&data).await?;
+            }
+            if progress {
+                deadline = tokio::time::Instant::now() + window;
             }
         }
         Ok::<_, anyhow::Error>(())
     };
-    let message = match timeout(Duration::from_secs(30), handshake).await {
+    let message = match timeout(Duration::from_secs(900), handshake).await {
         Ok(Ok(())) => return play(session, channel).await,
         Ok(Err(_)) => "Login failed",
         Err(_) => "Login timed out",

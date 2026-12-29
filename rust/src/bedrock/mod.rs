@@ -1,6 +1,9 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod auth;
 pub mod chat;
+mod packs;
+#[cfg(test)]
+pub use packs::fixture;
 mod peers;
 mod player;
 use peers::{Peers, Pose};
@@ -12,7 +15,7 @@ use tokio::sync::broadcast;
 pub mod wire;
 pub mod world;
 
-use crate::{config::Settings, network::NETWORK_VERSION};
+use crate::config::Settings;
 use anyhow::{bail, ensure, Result};
 use auth::{Auth, Player};
 use std::{
@@ -34,6 +37,7 @@ struct Slot {
 pub struct Game {
     auth: Auth,
     settings: Settings,
+    packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
     messages: broadcast::Sender<String>,
@@ -55,6 +59,11 @@ fn entries(path: &str) -> Result<HashSet<String>> {
         .collect())
 }
 impl Game {
+    #[cfg(test)]
+    pub fn load_test_packs(&mut self, dir: &std::path::Path) -> Result<()> {
+        self.packs = packs::Packs::load(dir)?;
+        Ok(())
+    }
     pub fn new(settings: &Settings) -> Result<Self> {
         let mut allowed = entries("white-list.txt")?;
         let operators = entries("ops.txt")?;
@@ -62,6 +71,7 @@ impl Game {
         Ok(Self {
             auth: Auth::default(),
             settings: settings.clone(),
+            packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
             allowed,
@@ -139,6 +149,7 @@ pub struct Session<'a> {
     binding: Option<[u8; 32]>,
     player: Option<Arc<Player>>,
     peers: Peers,
+    download: packs::Download,
     phase: Phase,
     actor: u32,
     view: world::View,
@@ -164,21 +175,6 @@ pub fn status(code: u32) -> Packet {
     p.raw(&code.to_be_bytes());
     p
 }
-fn packs() -> Packet {
-    let mut p = Packet::new(6);
-    p.raw(&[0, 0, 0, 1]);
-    p.raw(&[0; 16]);
-    p.string("");
-    p.uint(0);
-    p
-}
-fn stack() -> Packet {
-    let mut p = Packet::new(7);
-    p.raw(&[0, 0]);
-    p.string(NETWORK_VERSION);
-    p.raw(&[0; 6]);
-    p
-}
 impl<'a> Session<'a> {
     pub fn new(game: &'a Game, ip: IpAddr, binding: Option<[u8; 32]>) -> Self {
         Self {
@@ -187,6 +183,7 @@ impl<'a> Session<'a> {
             binding,
             player: None,
             peers: Default::default(),
+            download: Default::default(),
             phase: Phase::Login,
             actor: 0,
             view: Default::default(),
@@ -258,19 +255,24 @@ impl<'a> Session<'a> {
                     self.actor = self.game.reserve(&player, self.ip)?;
                     self.player = Some(player);
                     self.phase = Phase::Packs;
-                    output.extend([status(0), packs()]);
+                    output.extend([status(0), self.game.packs.info()]);
                     continue;
+                }
+                0x54 if self.phase == Phase::Packs => {
+                    ensure!(output.len() < 4, "too many concurrent resource chunks");
+                    output.push(self.download.chunk(&self.game.packs, &mut r).await?);
                 }
                 8 => {
                     let ordinal = r.uint()?;
                     let label = r.string()?;
                     match (ordinal, label) {
                         (1, "downloading") if self.phase == Phase::Packs => {
-                            ensure!(r.uint()? == 0, "unknown pack")
+                            self.download
+                                .request(&self.game.packs, &mut r, &mut output)?
                         }
                         (2, "downloadingfinished") if self.phase == Phase::Packs => {
                             self.phase = Phase::Stack;
-                            output.push(stack());
+                            output.push(self.game.packs.stack());
                         }
                         (3, "resourcepackstackfinished") if self.phase == Phase::Stack => {
                             self.phase = Phase::Ready

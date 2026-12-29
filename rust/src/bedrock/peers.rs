@@ -84,7 +84,7 @@ impl Pose {
     }
 }
 
-fn uuid(p: &mut Packet, id: Uuid) {
+pub(super) fn uuid(p: &mut Packet, id: Uuid) {
     for bytes in id.as_bytes().as_chunks::<8>().0 {
         p.0.extend(bytes.iter().rev());
     }

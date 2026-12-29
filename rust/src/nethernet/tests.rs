@@ -88,7 +88,13 @@ async fn exchange(lan: bool) -> Result<()> {
         key_file: Some(key.0.clone()),
         ..Default::default()
     };
-    let hub = Hub::new(&s, &QueryInfo::new(&s), &o).await?;
+    use crate::bedrock::fixture::{Directory, ID};
+    let mut hub = Hub::new(&s, &QueryInfo::new(&s), &o).await?;
+    let resources = Directory::new()?;
+    Arc::get_mut(&mut hub)
+        .unwrap()
+        .game
+        .load_test_packs(&resources.0)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     tokio::spawn(http::listen(
@@ -188,6 +194,42 @@ async fn exchange(lan: bool) -> Result<()> {
     if lan {
         assert_eq!(&data[..6], &[5, 2, 0, 0, 0, 0]);
         assert_eq!(wire::split(&data)?[1].0, 6);
+        let mut download = Packet::new(8);
+        download.uint(1);
+        download.string("downloading");
+        download.uint(1);
+        download.string(&format!("{ID}_1.2.3"));
+        reliable.send(&frame(download)?).await?;
+        let metadata = batch(&mut rx).await?;
+        let (id, mut fields) = wire::split(&metadata)?.pop().unwrap();
+        assert_eq!(id, 0x52);
+        assert_eq!(fields.string()?, ID);
+        assert_eq!(fields.take(4)?, 262144u32.to_le_bytes());
+        assert_eq!(fields.take(4)?, 2u32.to_le_bytes());
+        let original = fs::read(resources.0.join("demo.mcpack"))?;
+        assert_eq!(fields.take(8)?, (original.len() as u64).to_le_bytes());
+        assert_eq!(fields.bytes()?, openssl::sha::sha256(&original));
+        assert_eq!(fields.take(2)?, [0, 6]);
+        fields.end()?;
+        let mut received = Vec::new();
+        for index in 0..2u32 {
+            let mut request = Packet::new(0x54);
+            request.string(ID);
+            request.raw(&index.to_le_bytes());
+            reliable.send(&frame(request)?).await?;
+            let response = batch(&mut rx).await?;
+            let (id, mut fields) = wire::split(&response)?.pop().unwrap();
+            assert_eq!(id, 0x53);
+            assert_eq!(fields.string()?, ID);
+            assert_eq!(fields.take(4)?, index.to_le_bytes());
+            assert_eq!(fields.take(8)?, (received.len() as u64).to_le_bytes());
+            received.extend_from_slice(fields.bytes()?);
+            fields.end()?;
+        }
+        anyhow::ensure!(
+            received == original,
+            "resource pack content changed in transit"
+        );
         let mut have = Packet::new(8);
         have.uint(2);
         have.string("downloadingfinished");
