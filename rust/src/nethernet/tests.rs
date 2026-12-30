@@ -1677,3 +1677,31 @@ async fn fall_damage_uses_landing_and_jump_boost() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn use_helmet_equips_and_broadcasts_to_nearby_player() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+    let mut viewer = spawn_player(&game, "Viewer", "a2", 2).await?;
+    viewer.tick();
+    player.tick();
+    assert!(game
+        .targeted(None, "give", "Builder diamond_helmet")
+        .contains("Gave 1"));
+    let updates = player.tick();
+    let equipment = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let mut use_air = place_block(&equipment[2..equipment.len() - 3], 0);
+    use_air.0[5] = 2; // signed VarInt ACTION_CLICK_AIR
+    player.receive(&wire::encode(&[use_air])?).await?;
+    let updates = player.tick();
+    let armor = updates
+        .iter()
+        .find(|p| p.0.starts_with(&[0x31, 120, 4]))
+        .unwrap();
+    assert_eq!(&armor.0[3..5], &350i16.to_le_bytes());
+    let updates = viewer.tick();
+    let visible = updates.iter().find(|p| p.0[0] == 0x20).unwrap();
+    assert_eq!(&visible.0[2..4], &350i16.to_le_bytes());
+    assert!(viewer.tick().iter().all(|p| p.0[0] != 0x20));
+    Ok(())
+}

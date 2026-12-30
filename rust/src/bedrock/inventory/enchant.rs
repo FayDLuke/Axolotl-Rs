@@ -90,7 +90,11 @@ impl Item {
     }
     pub(super) fn restore_tag(&mut self, tag: Tag) -> anyhow::Result<()> {
         if tag.damage != 0 {
-            let durability = self.tool().context("damage on non-tool")?.durability;
+            let durability = self
+                .tool()
+                .map(|t| t.durability)
+                .or_else(|| self.armor().map(|a| a.2))
+                .context("damage on non-durable item")?;
             ensure!(
                 (1..i32::from(durability)).contains(&tag.damage),
                 "invalid damage"
@@ -146,12 +150,12 @@ mod tests {
         inv.apply_command(Change::parse(cmd, args)?).map(|(_, n)| n)
     }
     fn roundtrip(inv: &Inventory) -> anyhow::Result<Inventory> {
-        let (selected, saved) = inv.save()?;
+        let (selected, saved, offhand) = inv.save()?;
         let restored = saved
             .into_iter()
             .map(|stack| fastnbt::from_bytes::<SavedStack>(&fastnbt::to_bytes(&stack)?))
             .collect::<Result<Vec<_>, _>>()?;
-        Inventory::restore(selected, restored)
+        Inventory::restore(selected, restored, offhand)
     }
     #[test]
     fn tool_stacks_durability_and_tags() -> anyhow::Result<()> {

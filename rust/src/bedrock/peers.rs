@@ -158,6 +158,13 @@ fn despawn(actor: u32) -> Packet {
     p
 }
 
+struct Visible {
+    pose: Pose,
+    inventory: std::sync::Arc<super::Inventory>,
+    mode: GameMode,
+    teleport_id: u64,
+    totems: u64,
+}
 #[derive(Default)]
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
@@ -165,7 +172,7 @@ pub struct Peers {
     invisible: HashSet<u32>,
     hits: HashMap<u32, u64>,
     swings: HashMap<u32, u64>,
-    visible: HashMap<u32, (Pose, super::inventory::Hand, GameMode, u64)>,
+    visible: HashMap<u32, Visible>,
 }
 impl Peers {
     pub(super) fn list_self(&mut self, actor: u32, player: &Player, output: &mut Vec<Packet>) {
@@ -248,18 +255,39 @@ impl Peers {
             }
             match self.visible.insert(
                 actor,
-                (
-                    slot.pose,
-                    slot.inventory.hand(),
-                    slot.mode,
-                    slot.teleport_id,
-                ),
+                Visible {
+                    pose: slot.pose,
+                    inventory: slot.inventory.clone(),
+                    mode: slot.mode,
+                    teleport_id: slot.teleport_id,
+                    totems: slot.damage.totems,
+                },
             ) {
-                None => output.push(spawn(
-                    slot,
-                    ops.contains(&slot.player.name.to_ascii_lowercase()),
-                )),
-                Some((pose, hand, mode, teleport_id)) => {
+                None => {
+                    output.push(spawn(
+                        slot,
+                        ops.contains(&slot.player.name.to_ascii_lowercase()),
+                    ));
+                    slot.inventory
+                        .worn()
+                        .sync(Default::default(), actor, output);
+                }
+                Some(Visible {
+                    pose,
+                    inventory,
+                    mode,
+                    teleport_id,
+                    totems,
+                }) => {
+                    if totems != slot.damage.totems {
+                        player::totem(actor, slot.pose, output);
+                    }
+                    if !std::sync::Arc::ptr_eq(&inventory, &slot.inventory) {
+                        slot.inventory.worn().sync(inventory.worn(), actor, output);
+                        if inventory.hand() != slot.inventory.hand() {
+                            output.push(slot.inventory.hand().equipment(actor));
+                        }
+                    }
                     if mode != slot.mode {
                         let mut update = Packet::new(0x97);
                         update.int(world::mode(&slot.mode));
@@ -269,9 +297,6 @@ impl Peers {
                     }
                     if pose != slot.pose || slot.teleport_id != teleport_id {
                         output.push(slot.pose.movement(actor, slot.teleport_id != teleport_id));
-                    }
-                    if hand != slot.inventory.hand() {
-                        output.push(slot.inventory.hand().equipment(actor));
                     }
                 }
             }

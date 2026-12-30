@@ -154,6 +154,8 @@ impl Inventory {
         out.push(self.contents(0, MAIN));
         out.push(self.slot_packet(CURSOR));
         out.push(self.hand().equipment(actor));
+        out.push(self.contents(119, 1));
+        out.push(self.contents(120, 4));
     }
 }
 

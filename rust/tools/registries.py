@@ -187,7 +187,19 @@ def creative(save_ids):
     equipment = {f"minecraft:{tier}_{tool}" for tier in
                  ("wooden", "golden", "stone", "copper", "iron", "diamond", "netherite")
                  for tool in ("sword", "pickaxe", "axe", "shovel", "hoe")}
-    equipment.update(("minecraft:book", "minecraft:enchanted_book"))
+    equipment.update(("minecraft:book", "minecraft:enchanted_book", "minecraft:totem_of_undying"))
+    armor = {}
+    leather = {"leather_cap": "leather_helmet", "leather_tunic": "leather_chestplate",
+               "leather_pants": "leather_leggings"}
+    source = (root / "src/item/VanillaItemsInputs.php").read_text()
+    for label, defense, durability, slot in re.findall(
+            r'registerDelayed\("(\w+)".*?new ArmorTypeInfo\((\d+), (\d+), ArmorInventory::SLOT_(\w+)', source):
+        name = "minecraft:" + leather.get(label, label)
+        equipment.add(name)
+        armor[items[name]["runtime_id"]] = [["HEAD", "CHEST", "LEGS", "FEET"].index(slot),
+                                            int(defense), int(durability)]
+    assert len(armor) == 29
+    (OUTPUT / "armor.json").write_text(json.dumps(armor, sort_keys=True) + "\n", encoding="utf8")
     ids = {name: items[name]["runtime_id"] for name in sorted(equipment)}
     (OUTPUT / "equipment.json").write_text(json.dumps(ids, indent=2) + "\n", encoding="utf8")
     states = {}

@@ -1,5 +1,5 @@
 //! Map network stacks to the named item compounds in Human::saveNBT().
-use super::{Inventory, Item, Stack, CATALOG, CURSOR, MAIN};
+use super::{Inventory, Item, Stack, ARMOR, CATALOG, CURSOR, MAIN, OFFHAND};
 use anyhow::{ensure, Context, Result};
 use fastnbt::Value;
 use flate2::read::ZlibDecoder;
@@ -56,6 +56,7 @@ impl Item {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub(crate) struct SavedStack {
+    #[serde(default, skip_serializing_if = "no_slot")]
     slot: i8,
     count: i8,
     name: String,
@@ -67,8 +68,11 @@ pub(crate) struct SavedStack {
     #[serde(rename = "PMMPDataVersion")]
     version: i64,
 }
+fn no_slot(slot: &i8) -> bool {
+    *slot == 0
+}
 impl Inventory {
-    pub(crate) fn save(&self) -> Result<(i32, Vec<SavedStack>)> {
+    pub(crate) fn save(&self) -> Result<(i32, Vec<SavedStack>, Option<SavedStack>)> {
         let mut saved = Vec::new();
         // Evacuate temporary cursor contents into the snapshot. Do not mutate a
         // live player's cursor or network stack IDs during an autosave.
@@ -94,7 +98,11 @@ impl Inventory {
                 cursor.count
             );
         }
-        for (index, stack) in slots[..MAIN].iter().enumerate() {
+        let mut offhand = None;
+        for (index, stack) in slots.iter().enumerate() {
+            if index == CURSOR {
+                continue;
+            }
             if stack.count == 0 {
                 continue;
             }
@@ -107,33 +115,56 @@ impl Inventory {
                     .context("unknown block item")?;
                 (def.name.clone(), Some(def.block.clone()))
             };
-            saved.push(SavedStack {
-                slot: (index + 9) as i8,
+            let saved_stack = SavedStack {
+                slot: match index {
+                    OFFHAND => 0,
+                    ARMOR..OFFHAND => (100 + index - ARMOR) as i8,
+                    _ => (index + 9) as i8,
+                },
                 count: stack.count as i8,
                 name,
                 block,
                 tag: stack.item.tag(),
                 damage: 0,
                 version: 1,
-            });
+            };
+            if index == OFFHAND {
+                offhand = Some(saved_stack);
+            } else {
+                saved.push(saved_stack);
+            }
         }
-        Ok((self.selected.into(), saved))
+        Ok((self.selected.into(), saved, offhand))
     }
-    pub(crate) fn restore(selected: i32, stacks: Vec<SavedStack>) -> Result<Self> {
+    pub(crate) fn restore(
+        selected: i32,
+        stacks: Vec<SavedStack>,
+        offhand: Option<SavedStack>,
+    ) -> Result<Self> {
         ensure!((0..9).contains(&selected), "invalid selected slot");
         let mut inv = Self {
             selected: selected as u8,
             ..Default::default()
         };
-        for stack in stacks {
+        for (index, stack) in stacks
+            .into_iter()
+            .map(|s| {
+                (
+                    match s.slot {
+                        9..=44 => Some(s.slot as usize - 9),
+                        100..=103 => Some(ARMOR + s.slot as usize - 100),
+                        _ => None,
+                    },
+                    s,
+                )
+            })
+            .chain(offhand.map(|s| ((s.slot == 0).then_some(OFFHAND), s)))
+        {
+            let index = index.context("invalid saved slot")?;
             ensure!(
-                stack.version == 1
-                    && stack.damage == 0
-                    && (9..45).contains(&stack.slot)
-                    && (1..=64).contains(&stack.count),
+                stack.version == 1 && stack.damage == 0 && (1..=64).contains(&stack.count),
                 "invalid saved stack"
             );
-            let index = stack.slot as usize - 9;
             ensure!(inv.slots[index].count == 0, "duplicate inventory slot");
             let mut item = if let Some(block) = stack.block {
                 STATES
@@ -154,6 +185,7 @@ impl Inventory {
                 id: inv.next_id,
                 request: 0,
             };
+            ensure!(inv.slots[index].fits(index), "invalid saved equipment");
             inv.next_id += 1;
         }
         Ok(inv)
@@ -177,10 +209,10 @@ mod tests {
             id: 2,
             ..inv.slots[1]
         };
-        let (selected, saved) = inv.save()?;
+        let (selected, saved, offhand) = inv.save()?;
         assert_eq!(inv.slots[CURSOR].count, 10);
         assert_eq!(inv.slots[1].count, 60);
-        let restored = Inventory::restore(selected, saved)?;
+        let restored = Inventory::restore(selected, saved, offhand)?;
         assert_eq!(restored.slots[0].count, 6);
         assert_eq!(restored.slots[1].count, 64);
         assert_eq!(restored.slots[CURSOR].count, 0);
@@ -201,11 +233,11 @@ mod tests {
             };
             inv.slots[8] = stack;
             inv.slots[35] = stack;
-            let (selected, saved) = inv.save()?;
+            let (selected, saved, offhand) = inv.save()?;
             assert_eq!(saved[0].slot, 17);
             assert_eq!(saved[1].slot, 44);
-            assert!(Inventory::restore(selected, vec![saved[0].clone(); 2]).is_err());
-            let restored = Inventory::restore(selected, saved)?;
+            assert!(Inventory::restore(selected, vec![saved[0].clone(); 2], None).is_err());
+            let restored = Inventory::restore(selected, saved, offhand)?;
             assert_eq!(
                 restored.hand().stack,
                 Stack {
@@ -216,7 +248,7 @@ mod tests {
             );
             assert_eq!(restored.slots[35].id, 2);
         }
-        assert!(Inventory::restore(9, vec![]).is_err());
+        assert!(Inventory::restore(9, vec![], None).is_err());
         Ok(())
     }
 }

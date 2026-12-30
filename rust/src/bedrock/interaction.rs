@@ -43,6 +43,7 @@ fn header(r: &mut Reader<'_>) -> Result<()> {
 }
 
 struct Placement {
+    air: bool,
     pos: Pos,
     face: u8,
     slot: i32,
@@ -79,12 +80,15 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
     r.uint()?;
     r.flag()?;
     r.byte()?;
-    Ok((action == 0 && main && face < 6).then_some(Placement {
-        pos,
-        face,
-        slot,
-        item,
-    }))
+    Ok(
+        (main && ((action == 0 && face < 6) || action == 1)).then_some(Placement {
+            air: action == 1,
+            pos,
+            face,
+            slot,
+            item,
+        }),
+    )
 }
 
 struct Input {
@@ -165,11 +169,29 @@ impl Session<'_> {
     }
     fn place(&mut self, placement: Placement, out: &mut Vec<Packet>) {
         let Placement {
+            air,
             pos,
             face,
             slot,
             item,
         } = placement;
+        if air {
+            if self.edits >= 32 {
+                return;
+            }
+            self.edits += 1;
+            let mut players = self.game.players.lock().unwrap();
+            let player = players
+                .get_mut(&self.player.as_ref().unwrap().uuid)
+                .unwrap();
+            if !player.dead
+                && player.mode != GameMode::Spectator
+                && std::sync::Arc::make_mut(&mut player.inventory).equip_held(slot, item)
+            {
+                player.inventory_dirty = true;
+            }
+            return;
+        }
         if !self.can_reach(pos) || self.edits >= 32 {
             return;
         }

@@ -26,6 +26,20 @@ pub(super) fn metadata(actor: u32, waiting: bool, invisible: bool) -> Packet {
     p
 }
 
+pub(super) fn totem(actor: u32, pose: super::Pose, out: &mut Vec<Packet>) {
+    let mut animation = Packet::new(0x1b);
+    animation.uint(actor);
+    animation.raw(&[65, 0, 0]);
+    out.push(animation);
+    let mut sound = Packet::new(0x19);
+    sound.int(1052);
+    for v in pose.position {
+        sound.float(v);
+    }
+    sound.int(0);
+    out.push(sound);
+}
+
 pub(super) fn hurt(actor: u32) -> Packet {
     let mut p = Packet::new(0x1b);
     p.uint(actor);

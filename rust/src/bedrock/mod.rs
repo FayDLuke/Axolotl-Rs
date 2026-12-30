@@ -299,6 +299,7 @@ pub struct Session<'a> {
     sent_vitals: Vitals,
     sent_effects: Effects,
     sent_hits: u64,
+    sent_totems: u64,
     sent_operator: bool,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
@@ -357,6 +358,7 @@ impl<'a> Session<'a> {
             sent_vitals: Default::default(),
             sent_effects: Default::default(),
             sent_hits: 0,
+            sent_totems: 0,
             sent_operator: false,
             sent_spawn: None,
             sent_teleport: 0,
@@ -525,6 +527,10 @@ impl<'a> Session<'a> {
                     output.push(player::hurt(self.actor));
                 }
                 self.sent_hits = slot.damage.hits;
+                if self.sent_totems != slot.damage.totems {
+                    player::totem(self.actor, slot.pose, &mut output);
+                    self.sent_totems = slot.damage.totems;
+                }
                 if slot.dead == self.death_screen
                     && (slot.xp != self.sent_xp || slot.vitals.changed(self.sent_vitals))
                 {

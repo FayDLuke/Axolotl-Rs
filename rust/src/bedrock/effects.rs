@@ -165,10 +165,27 @@ impl Slot {
         self.effects.revision = self.effects.revision.wrapping_add(1);
         self.recalculate_effects();
     }
+    pub fn totem_effects(&mut self) {
+        self.clear_effects(None);
+        for (id, duration) in [(10, 800), (12, 800), (22, 100)] {
+            self.effects.replace(Effect {
+                id,
+                duration,
+                amplifier: 1,
+                show_particles: true,
+                ambient: false,
+                elapsed: 0,
+                revision: 0,
+            });
+        }
+        self.vitals.absorption = 8.;
+        self.recalculate_effects();
+    }
     pub fn tick_effects(&mut self) {
         if self.effects.active.is_empty() {
             return;
         }
+        let revision = self.effects.revision;
         for i in 0..self.effects.active.len() {
             let e = self.effects.active[i];
             let amp = e.amp();
@@ -182,18 +199,22 @@ impl Slot {
             match e.id {
                 6 => self.vitals.heal((4 << amp.min(16)) as f32),
                 7 => {
-                    self.hurt((6 << amp.min(16)) as f32, false);
+                    self.hurt((6 << amp.min(16)) as f32, super::vitals::Cause::Other);
                 }
                 10 if due(50) => self.vitals.heal(1.),
                 17 if self.finite() => self.vitals.exhaust(0.1 * level as f32),
                 19 | 25 if due(25) && (self.vitals.health > 1. || e.id == 25) => {
-                    self.hurt(1., false);
+                    self.hurt(1., super::vitals::Cause::Other);
                 }
                 20 if due(40) => {
-                    self.hurt(1., false);
+                    self.hurt(1., super::vitals::Cause::Other);
                 }
                 23 => self.vitals.feed(level, level as f32 * 2.),
                 _ => {}
+            }
+            // Lethal damage can replace all effects via a totem.
+            if self.effects.revision != revision {
+                return;
             }
         }
         let active = Arc::make_mut(&mut self.effects.active);

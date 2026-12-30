@@ -24,7 +24,10 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
     ids.into_iter()
         .map(|(name, id)| {
             let tool = match name {
-                "minecraft:book" | "minecraft:enchanted_book" => None,
+                "minecraft:book" | "minecraft:enchanted_book" | "minecraft:totem_of_undying" => {
+                    None
+                }
+                _ if super::armor::ARMOR_TYPES.contains_key(&id) => None,
                 _ => {
                     let (tier, kind) = name
                         .strip_prefix("minecraft:")

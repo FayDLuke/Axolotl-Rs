@@ -1,5 +1,13 @@
 //! Living damage, absorption and HungerManager. Only the server advances these timers.
 use super::{GameMode, Slot};
+use std::sync::Arc;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cause {
+    Melee,
+    Fall,
+    Void,
+    Other,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Vitals {
@@ -73,13 +81,14 @@ pub(super) struct Damage {
     pub(super) cooldown: u8,
     pub(super) last: f32,
     pub hits: u64,
+    pub totems: u64,
 }
 
 impl Slot {
     pub fn finite(&self) -> bool {
         matches!(self.mode, GameMode::Survival | GameMode::Adventure)
     }
-    pub fn hurt(&mut self, amount: f32, void: bool) -> bool {
+    pub fn hurt(&mut self, amount: f32, cause: Cause) -> bool {
         if !self.finite() || self.dead || self.damage.protection != 0 || self.vitals.health <= 0. {
             return false;
         }
@@ -91,12 +100,21 @@ impl Slot {
         if previous >= amount {
             return false;
         }
-        let reduction = if void {
+        let reduction = if cause == Cause::Void {
             0.
         } else {
             (0.2 * self.effects.level(11)).min(1.)
         };
-        let damage = (amount - previous) * (1. - reduction);
+        let defense = if cause == Cause::Melee {
+            self.inventory.defense()
+        } else {
+            0
+        };
+        let protection = self.inventory.protection(cause == Cause::Fall);
+        let damage = (amount - previous)
+            * (1. - 0.04 * f32::from(defense))
+            * (1. - reduction)
+            * (1. - protection);
         if damage <= 0. {
             return false;
         }
@@ -105,9 +123,22 @@ impl Slot {
         }
         self.damage.last = amount;
         self.damage.hits = self.damage.hits.wrapping_add(1);
+        if defense > 0 {
+            Arc::make_mut(&mut self.inventory).wear_armor(amount);
+            self.inventory_dirty = true;
+        }
         let absorbed = damage.min(self.vitals.absorption);
         self.vitals.absorption -= absorbed;
         self.vitals.health = (self.vitals.health - (damage - absorbed)).max(0.);
+        if self.vitals.health <= 0.
+            && cause != Cause::Void
+            && Arc::make_mut(&mut self.inventory).consume_totem()
+        {
+            self.vitals.health = 1.;
+            self.inventory_dirty = true;
+            self.damage.totems = self.damage.totems.wrapping_add(1);
+            self.totem_effects();
+        }
         self.vitals.exhaust(0.1);
         true
     }
@@ -122,7 +153,7 @@ impl Slot {
             return;
         }
         if self.pose.position[1] - super::world::EYE_HEIGHT <= -80. {
-            self.hurt(10., true);
+            self.hurt(10., Cause::Void);
         }
         let v = &mut self.vitals;
         v.food_tick_timer = (v.food_tick_timer + 1) % 80;
@@ -146,7 +177,7 @@ impl Slot {
                     _ => false,
                 }
             {
-                self.hurt(1., false);
+                self.hurt(1., Cause::Other);
             }
         }
     }

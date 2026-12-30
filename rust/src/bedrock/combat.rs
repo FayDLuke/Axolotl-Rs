@@ -81,7 +81,7 @@ impl Session<'_> {
         if !self.view.contains(target.pose.block()) || !from.can_attack(target.pose) {
             return;
         }
-        let hit = target.hurt(amount, false);
+        let hit = target.hurt(amount, super::vitals::Cause::Melee);
         if hit {
             if target.vitals.health <= 0. {
                 if self.game.die(target).is_err() {
@@ -115,7 +115,7 @@ impl Slot {
             let damage = (self.fall_distance - 3. - self.effects.level(8) - 0.0001).ceil();
             self.fall_distance = 0.;
             if damage > 0. {
-                self.hurt(damage, false);
+                self.hurt(damage, super::vitals::Cause::Fall);
             }
         }
     }

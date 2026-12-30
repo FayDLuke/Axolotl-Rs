@@ -73,6 +73,8 @@ struct Data {
     xp_total: i32,
     selected_inventory_slot: i32,
     inventory: Vec<SavedStack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    off_hand_item: Option<SavedStack>,
 }
 fn default_food() -> i32 {
     20
@@ -208,7 +210,11 @@ impl Store {
             lifetime: data.xp_total,
         };
         ensure!(profile.xp.valid(), "invalid experience");
-        let inventory = Inventory::restore(data.selected_inventory_slot, data.inventory)?;
+        let inventory = Inventory::restore(
+            data.selected_inventory_slot,
+            data.inventory,
+            data.off_hand_item,
+        )?;
         profile.first = data.first;
         profile.mode = GameMode::from_id(data.mode);
         *profile.revision.get_mut().unwrap() = Some(Sha256::digest(&raw).into());
@@ -254,7 +260,7 @@ impl Slot {
         let profile = self.profile.as_ref().context("missing player profile")?;
         let [x, y, z] = self.pose.position;
         let [pitch, yaw, _] = self.pose.rotation;
-        let (selected_inventory_slot, inventory) = self.inventory.save()?;
+        let (selected_inventory_slot, inventory, off_hand_item) = self.inventory.save()?;
         let data = Data {
             version: 1,
             xuid: self.player.xuid.clone(),
@@ -284,6 +290,7 @@ impl Slot {
             active_effects: self.effects.save(),
             selected_inventory_slot,
             inventory,
+            off_hand_item,
         };
         profile.write(&data)
     }
@@ -348,6 +355,7 @@ mod tests {
             motion: [0.0; 3],
             selected_inventory_slot: 5,
             inventory: vec![],
+            off_hand_item: None,
         };
         profile.write(&data)?;
         let path = dir.join("test 1.dat");

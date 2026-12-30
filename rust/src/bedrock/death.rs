@@ -153,6 +153,7 @@ impl Session<'_> {
                     slot.damage = super::Damage {
                         protection: 60,
                         hits: slot.damage.hits,
+                        totems: slot.damage.totems,
                         ..Default::default()
                     };
                     slot.inventory_dirty = true;

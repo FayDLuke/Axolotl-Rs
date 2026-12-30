@@ -1,4 +1,5 @@
 //! Bedrock InventoryManager and transactional stack requests for supported items.
+mod armor;
 mod commands;
 mod enchant;
 mod equipment;
@@ -13,7 +14,9 @@ pub(super) use storage::SavedStack;
 const CREATIVE: &[u8] = include_bytes!("../../protocol/2259/creative.bin");
 const MAIN: usize = 36;
 const CURSOR: usize = MAIN;
-const SIZE: usize = MAIN + 1;
+const ARMOR: usize = CURSOR + 1;
+const OFFHAND: usize = ARMOR + 4;
+const SIZE: usize = OFFHAND + 1;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -153,6 +156,9 @@ impl Slot {
         match (self.container, self.slot) {
             (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
             (59, 0) => Ok(CURSOR),
+            (6, 0..=3) => Ok(ARMOR + self.slot as usize),
+            // The Bedrock client sometimes sends a different offhand slot.
+            (34, _) => Ok(OFFHAND),
             _ => anyhow::bail!("slot not open"),
         }
     }
@@ -267,8 +273,13 @@ impl Inventory {
         let mut p = Packet::new(0x31);
         p.uint(window as u32);
         p.uint(count as u32);
-        for slot in &self.slots[..count] {
-            if window == 0 { *slot } else { Stack::default() }.write(&mut p);
+        let first = match window {
+            119 => OFFHAND,
+            120 => ARMOR,
+            _ => 0,
+        };
+        for slot in &self.slots[first..first + count] {
+            slot.write(&mut p);
         }
         p.raw(&[0, 0]);
         Stack::default().write(&mut p);
@@ -383,6 +394,7 @@ impl Inventory {
             if !changed[index] {
                 continue;
             }
+            ensure!(slot.fits(index), "item in wrong equipment slot");
             slot.request = req.id;
             slot.id = if slot.count == 0 {
                 0
@@ -471,7 +483,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 625);
+        assert_eq!(catalog()?.len(), 655);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());
