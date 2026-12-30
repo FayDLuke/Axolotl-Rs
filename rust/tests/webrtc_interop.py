@@ -240,6 +240,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_repeated_spawn_loss(self):
         await self.run_server(False, scenario="burst")
 
+    async def test_retry_while_first_offer_is_pending(self):
+        await self.run_server(False, scenario="retry")
+
     async def test_overlapping_offer(self):
         await self.run_server(False, scenario="overlap")
 
@@ -310,7 +313,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(log.count(b"since_spawn_ms="), len(delays))
             if scenario == "combine":
                 self.assertRegex(log, rb"UDP totals .*over_1500=[1-9]")
-            if scenario == "overlap":
+            offers = len(delays) + int(scenario in ("retry", "overlap"))
+            self.assertEqual(log.count(b"ICE local hosts v4=1 v6=0 mux=true"), offers)
+            if scenario in ("retry", "overlap"):
                 self.assertEqual(log.count(b"HTTP join POST received"), 2)
                 self.assertNotIn(b"SCTP stalled", log)
 
@@ -340,6 +345,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertIn("a=max-message-size:65536", offer)
             offer = offer.replace("a=max-message-size:65536", "a=max-message-size:540")
             relay.loss_threshold = 500
+        if scenario == "retry":
+            # Ignore the first answer, then reconnect through the same NAT
+            # socket while the first server peer still has outstanding checks.
+            status, _, _ = query(port, "/v1/join/7", "POST",
+                                 {"Content-Type": "application/sdp"}, offer.encode())
+            self.assertEqual(status, 200)
+            await asyncio.sleep(0.15)
         now = asyncio.get_running_loop().time
         started = now()
         status, _, answer = query(port, "/v1/join/7", "POST",

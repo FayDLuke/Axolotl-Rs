@@ -113,6 +113,21 @@ fn unspecified(ip: IpAddr) -> &'static str {
     }
 }
 
+// Count actual ICE readers before candidate rewriting. The SDP also
+// lists component 2 for the same host, which must not be counted twice.
+pub(super) fn local_hosts(sdp: &str) -> [usize; 2] {
+    let mut count = [0; 2];
+    for candidate in sdp.lines().filter_map(|l| l.strip_prefix("a=candidate:")) {
+        let fields: Vec<_> = candidate.split_ascii_whitespace().collect();
+        if let [_, "1", _, _, address, _, "typ", "host", ..] = fields.as_slice() {
+            if let Ok(ip) = address.parse::<IpAddr>() {
+                count[ip.is_ipv6() as usize] += 1;
+            }
+        }
+    }
+    count
+}
+
 fn advertised(values: &[&str], ips: &[IpAddr]) -> Vec<String> {
     let mut ports = [None, None];
     let mut seen = Vec::new();

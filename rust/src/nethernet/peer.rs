@@ -175,6 +175,13 @@ impl Peer {
             .map_err(|_| 12)?;
         complete.recv().await;
         let local = self.pc.local_description().await.ok_or(11)?;
+        if self.trace.enabled() {
+            let [v4, v6] = sdp::local_hosts(&local.sdp);
+            self.trace.event(format_args!(
+                "ICE local hosts v4={v4} v6={v6} mux={}",
+                hub.mux.is_some()
+            ));
+        }
         sdp::answer(&local.sdp, &hub.identity, false, &hub.advertised)
     }
 
@@ -217,6 +224,12 @@ impl Peer {
                     "UDP totals stun_in={} dtls_in={} dtls_out={} over_1500={} dropped={} max_app_out={}",
                     c.stun, c.dtls, c.sent, c.large, c.dropped, c.max_app_out
                 ));
+                if c.dtls == 0 {
+                    trace.event(format_args!(
+                        "ICE checks requests_in={} use_candidate_in={} success_in={} success_out={}",
+                        c.requests, c.nominations, c.replies, c.successes_sent
+                    ));
+                }
             }
         };
         let established = async {
@@ -293,7 +306,16 @@ impl Peer {
             tokio::select! {
                 _=self.closed.recv()=>{trace.event(format_args!("peer closed"));break},
                 _=self.channels.recv()=>{trace.event(format_args!("unexpected data channel"));break},
-                frame=unreliable.recv()=>if frame.is_err(){trace.event(format_args!("unreliable channel closed"));break},
+                frame=unreliable.recv()=>if let Err(err) = frame {
+                    // Only expose fixed categories. Transport errors can contain peer details.
+                    let reason = if err.is::<webrtc::data::Error>() {
+                        "read error"
+                    } else {
+                        "closed or invalid frame"
+                    };
+                    trace.event(format_args!("unreliable channel {reason} join_ms={}",trace.elapsed_ms()));
+                    break
+                },
                 _=&mut serving=>break,
                 _=sample.tick()=>{
                     account(&self.pc,&hub.game.metrics,&mut previous).await;

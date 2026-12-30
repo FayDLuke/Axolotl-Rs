@@ -119,3 +119,18 @@ Pada build lama percobaan keempat dijadwalkan setelah 21 detik. Perubahan jadwal
 Untuk pengiriman DATA, batas penggabungan potongan dihitung dengan header dan padding SCTP, termasuk saat transmisi ulang. Ini memungkinkan penghapusan jeda buatan satu milidetik di antara pengiriman segmen pendek. Relay uji memeriksa ukuran datagram keluar hingga seluruh 113 chunk diterima. `max_app_out` di log server membantu membandingkannya dengan kondisi VPS. Hasil simulasi belum memastikan penyebab timeout atau kecepatan masuk pada perangkat pemain.
 
 Pada `Interop.test_short_data_bundles`, klien mengiklankan batas pesan 540 byte dan relay membuang datagram server di atas 896 byte setelah NetworkSettings. Dalam satu perbandingan lokal, relay mendeteksi datagram 1161 byte dari `c8a190f38` dan klien belum meminta radius saat pengamatan dihentikan setelah 12 detik. Dengan batas penggabungan baru, klien mengonfirmasi spawn pada 2537 ms sejak POST. Angka 540 byte dipilih untuk menguji penggabungan dua pesan, tanpa mengasumsikan ukuran yang diiklankan HP.
+
+## Kandidat ICE saat memakai satu socket UDP
+
+Pada webrtc-ice 0.14.0, `gather_candidates_local_udp_mux` mengambil satu koneksi per ufrag dan memakainya untuk setiap kandidat lokal. `start_candidate` menjalankan satu pembaca untuk tiap kandidat. Jika pembaca IPv6 mengambil datagram IPv4, pencarian kandidat jarak jauh memakai keluarga alamat yang keliru. Ini bisa mengganggu pemilihan jalur ICE atau menyebabkan `validate_non_stun_traffic` membuang data sebelum sampai ke DTLS. Penggantian kandidat di SDP untuk alamat publik terjadi sesudah pembaca dibuat.
+
+`Mux::configure_ice` memilih Udp4 atau Udp6 berdasarkan alamat socket sebelum pengumpulan kandidat dimulai. Tes `mux_gathers_only_the_bound_socket_family` mengizinkan kedua keluarga loopback dan memeriksa SDP lokal sebelum penggantian alamat. Tes `test_retry_while_first_offer_is_pending` memakai kembali socket klien selama tawaran sebelumnya belum selesai.
+
+Uji lokal memakai dua build debug, masing-masing dengan filter khusus tes yang mengizinkan kedua alamat loopback pada socket IPv4. Klien aiortc lewat relay dengan penundaan 35 ms per arah, tanpa pembuangan paket buatan dan tanpa autentikasi Xbox. Hanya IPv4 yang diiklankan ke klien pada kedua build.
+
+| Kandidat lokal yang terkumpul | Hasil tiga percobaan |
+| --- | --- |
+| IPv4 dan IPv6 pada satu socket IPv4, berdasarkan `ff6e9b059` | Tiga timeout 20 detik. Dua saat SCTP masih Connecting, satu saat ICE masih Checking dengan 27 STUN masuk dan nol DTLS masuk. |
+| Hanya IPv4 pada socket IPv4 | Tiga konfirmasi spawn pada 1669, 1769 dan 1575 ms sejak POST. |
+
+Hasil ini menunjukkan satu penyebab kegagalan yang dapat diulang di mesin dual-stack. Pengujian di jaringan pemain masih diperlukan untuk menilai waktu masuk di VPS.

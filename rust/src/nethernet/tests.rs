@@ -1886,3 +1886,34 @@ async fn authenticated_rejoin_releases_a_stalled_session() -> Result<()> {
     .await??;
     Ok(())
 }
+
+// Check raw SDP, before the advertised public address hides unintended
+// candidates. Allow both loopback families so a dual-stack CI host exposes
+// the same reader race as a wildcard listener on a VPS with IPv6 enabled.
+#[tokio::test]
+async fn mux_gathers_only_the_bound_socket_family() -> Result<()> {
+    for (bind, expected) in [("127.0.0.1:0", [1, 0]), ("[::1]:0", [0, 1])] {
+        let socket = match UdpSocket::bind(bind).await {
+            Ok(socket) => socket,
+            Err(_) if bind.starts_with('[') => continue, // IPv4-only host
+            Err(e) => return Err(e.into()),
+        };
+        let mux = mux::Mux::new(socket);
+        let mut se = SettingEngine::default();
+        se.set_include_loopback_candidate(true);
+        se.set_ip_filter(Box::new(|addr| addr.is_loopback()));
+        mux.configure_ice(&mut se)?;
+        let api = APIBuilder::new().with_setting_engine(se).build();
+        let pc = api.new_peer_connection(Default::default()).await?;
+        pc.create_data_channel(channel::RELIABLE, None).await?;
+        let offer = pc.create_offer(None).await?;
+        let mut done = pc.gathering_complete_promise().await;
+        pc.set_local_description(offer).await?;
+        timeout(Duration::from_secs(5), done.recv()).await?;
+        let local = pc.local_description().await.context("missing local SDP")?;
+        pc.close().await?;
+        mux.close().await?;
+        assert_eq!(sdp::local_hosts(&local.sdp), expected, "{bind}");
+    }
+    Ok(())
+}

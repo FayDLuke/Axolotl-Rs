@@ -8,9 +8,10 @@ use std::{
 };
 use tokio::{net::UdpSocket, sync::mpsc};
 use webrtc::{
-    ice::udp_mux::UDPMux,
+    api::setting_engine::SettingEngine,
+    ice::{network_type::NetworkType, udp_mux::UDPMux, udp_network::UDPNetwork},
     stun::{
-        attributes::ATTR_USERNAME,
+        attributes::{ATTR_USERNAME, ATTR_USE_CANDIDATE},
         message::{is_message, Message, BINDING_REQUEST, BINDING_SUCCESS},
     },
     util::{Conn, Error, Result},
@@ -24,6 +25,10 @@ type Datagram = (Vec<u8>, SocketAddr);
 #[derive(Clone, Copy, Default)]
 pub(super) struct Counts {
     pub stun: u64,
+    pub requests: u64,
+    pub nominations: u64,
+    pub replies: u64,
+    pub successes_sent: u64,
     pub dtls: u64,
     pub large: u64,
     pub dropped: u64,
@@ -62,10 +67,15 @@ impl Routes {
                 // The ICE agent still verifies credentials and integrity.
                 let name = msg.get(ATTR_USERNAME).ok()?;
                 let (local, _) = std::str::from_utf8(&name).ok()?.split_once(':')?;
-                self.peers.get_mut(local)?
+                let slot = self.peers.get_mut(local)?;
+                slot.counts.requests += 1;
+                slot.counts.nominations += u64::from(msg.contains(ATTR_USE_CANDIDATE));
+                slot
             } else {
                 let key = self.checks.get(&(addr, msg.transaction_id.0))?;
-                self.peers.get_mut(key)?
+                let slot = self.peers.get_mut(key)?;
+                slot.counts.replies += u64::from(msg.typ == BINDING_SUCCESS);
+                slot
             }
         } else {
             if data.len() < 13 || !matches!(data.first(), Some(20..=63)) {
@@ -110,6 +120,7 @@ impl Routes {
             if msg.typ != BINDING_SUCCESS {
                 return Ok(());
             }
+            slot.counts.successes_sent += 1;
         } else {
             slot.counts.sent += 1;
             if data.first() == Some(&23) {
@@ -175,6 +186,20 @@ impl Mux {
             }
         });
         mux
+    }
+
+    pub fn configure_ice(self: &Arc<Self>, engine: &mut SettingEngine) -> std::io::Result<()> {
+        // webrtc-ice starts one reader per local candidate on the SAME
+        // mux connection. A UDP6 reader consuming a UDP4 datagram fails
+        // the remote candidate lookup before it reaches DTLS (and vice versa).
+        // Restrict gathering at the source, before SDP advertisement.
+        let network = match self.udp.local_addr()? {
+            SocketAddr::V4(_) => NetworkType::Udp4,
+            SocketAddr::V6(_) => NetworkType::Udp6,
+        };
+        engine.set_network_types(vec![network]);
+        engine.set_udp_network(UDPNetwork::Muxed(self.clone()));
+        Ok(())
     }
 
     pub fn counts(&self, key: &str) -> Option<Counts> {
@@ -345,12 +370,20 @@ mod tests {
         r.incoming(&message(BINDING_SUCCESS, b"", 2), addr).unwrap();
         r.incoming(&message(BINDING_REQUEST, b"b:remote", 3), addr)
             .unwrap();
-        assert_eq!(r.peers["b"].counts.stun, 2);
+        let counts = r.peers["b"].counts;
+        assert_eq!(counts.stun, 2);
+        assert_eq!((counts.requests, counts.replies), (1, 1));
+        assert_eq!((counts.nominations, counts.successes_sent), (0, 0));
+        let mut nomination = stun(&message(BINDING_REQUEST, b"b:remote", 4)).unwrap();
+        nomination.add(ATTR_USE_CANDIDATE, &[]);
+        r.incoming(&nomination.raw, addr).unwrap();
+        assert_eq!(r.peers["b"].counts.nominations, 1);
         r.incoming(&[23; 69], addr).unwrap();
         assert_eq!(r.peers["a"].counts.dtls, 1);
         // Only a verified request causes the local ICE agent to send success.
         r.outgoing(&b, &message(BINDING_SUCCESS, b"", 3), addr)
             .unwrap();
+        assert_eq!(r.peers["b"].counts.successes_sent, 1);
         r.outgoing(&a, &reply, addr).unwrap();
         r.remove("a");
         r.incoming(&[23; 2400], addr).unwrap();

@@ -111,7 +111,7 @@ impl Hub {
             let port = range.filter(|(lo, hi)| lo == hi).map_or(0, |(lo, _)| lo);
             let socket = UdpSocket::bind((ip, port)).await?;
             let shared = mux::Mux::new(socket);
-            se.set_udp_network(UDPNetwork::Muxed(shared.clone()));
+            shared.configure_ice(&mut se)?;
             mux = Some(shared);
         } else if let Some((lo, hi)) = range {
             se.set_udp_network(UDPNetwork::Ephemeral(EphemeralUDP::new(lo, hi)?));
