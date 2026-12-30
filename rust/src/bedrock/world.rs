@@ -232,6 +232,20 @@ impl View {
         }
         packets
     }
+    // Combine up to four ordinary terrain groups before spawn. Keep their
+    // order and the same PlayerSpawn boundary. Stop early for large edits.
+    pub(super) fn prefetch_spawn(&mut self, terrain: &Terrain, packets: &mut Vec<Packet>) {
+        for _ in 0..3 {
+            if self.spawned
+                || self.pending.is_empty()
+                || packets.iter().map(|p| p.0.len()).sum::<usize>() >= 16 * 1024
+            {
+                break;
+            }
+            packets.extend(self.tick(terrain));
+        }
+    }
+
     pub(super) fn sent_count(&self) -> usize {
         self.sent.len()
     }
@@ -278,6 +292,40 @@ mod tests {
         assert_eq!(r.byte()?, 0);
         r.end()
     }
+    #[test]
+    fn spawn_prefetch_preserves_chunk_order_and_spawn_boundary() {
+        let terrain = Terrain::default();
+        for radius in [2, 3, 4, 6, 12] {
+            let collect = |fast: bool| {
+                let mut v = View {
+                    radius,
+                    ..Default::default()
+                };
+                v.recenter(SPAWN);
+                let mut out = Vec::new();
+                let mut ticks = 0;
+                while !v.spawned() {
+                    let mut group = v.tick(&terrain);
+                    if fast {
+                        v.prefetch_spawn(&terrain, &mut group);
+                    }
+                    assert!(group.len() <= 17);
+                    out.extend(group.into_iter().map(|p| p.0));
+                    ticks += 1;
+                }
+                assert_eq!(out.last().unwrap(), &[2, 0, 0, 0, 3]);
+                (out, ticks)
+            };
+            let (ordinary, slow_ticks) = collect(false);
+            let (fast, quick_ticks) = collect(true);
+            assert_eq!(ordinary, fast);
+            assert!(quick_ticks < slow_ticks);
+            if radius == 6 {
+                assert_eq!((slow_ticks, quick_ticks), (13, 4));
+            }
+        }
+    }
+
     #[test]
     fn incremental_view() {
         let mut v = View {

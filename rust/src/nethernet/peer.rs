@@ -238,8 +238,9 @@ impl Peer {
                 }
             };
         trace.event(format_args!(
-            "both data channels open, reliable segment target={} bytes",
-            reliable.segment_target()
+            "both data channels open, reliable segment target={} bytes join_ms={}",
+            reliable.segment_target(),
+            trace.elapsed_ms()
         ));
         let ip = slot.1;
         drop(slot);

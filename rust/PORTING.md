@@ -85,3 +85,21 @@ Kedua build berhasil 6/6 kali. Relay lokal menambahkan variasi latensi dan senga
 Pada `ice-udp-mux: true`, [mux Rust](src/nethernet/mux.rs) mengarahkan permintaan STUN berdasarkan ICE username fragment lokal dan balasannya berdasarkan alamat serta ID transaksi. Pemeriksaan kandidat dari koneksi baru tidak mengubah tujuan DTLS sesi aktif. Agen ICE webrtc-rs tetap memverifikasi permintaan. Mux mempelajari alamat saat agen mengirim balasan sukses atau mengirim DTLS pada pasangan ICE terpilih. Setelah alamat dipakai ulang, respons sesi lama tidak boleh merebutnya kembali. Mux membatasi setiap sesi pada 128 transaksi terbaru dan antrean 512 datagram.
 
 Buffer penerimaan WebRTC sekarang sebesar 8192 byte mengikuti batas baca ICE dan DTLS di library. Target muatan segmen keluar tetap 768 byte. Pengujian lokal dengan klien aiortc memeriksa pemulihan setelah kehilangan NetworkSettings, penggunaan ulang alamat oleh tawaran koneksi yang belum selesai, dan penerimaan beberapa record DTLS dalam satu datagram. Log dari HP yang terhenti sesudah NetworkSettings belum menunjukkan apakah terjadi benturan alamat atau datagram besar.
+
+## Pengiriman ulang DATA dan pengiriman chunk pertama
+
+Pada `67377470e`, simulasi empat gelombang data awal yang hilang menunjukkan percobaan kirim pada waktu 0, 1, 3 dan 7 detik. Klien menerima data world lengkap setelah sekitar 15 detik. [Patch SCTP](third_party/webrtc-sctp/PATCH.md) membatasi kenaikan jeda saat pengiriman ulang DATA dan meminta SACK segera ketika jendela pengiriman kecil. Estimasi RTT tetap digunakan. Batas waktu spawn tetap 30 detik.
+
+Untuk radius 6, ambang PlayerSpawn tetap 52 chunk dan total area tetap 113 chunk. Dalam uji world datar dengan antrean ringan, 52 chunk pertama siap dalam empat tick, sebelumnya 13 tick. Uji unit membandingkan urutan dan isi setiap paket untuk radius 2, 3, 4, 6 dan 12.
+
+Perbandingan lokal dua binary release dengan aiortc, satu proses server per build, identitas lokal yang sama selama sembilan koneksi, tanpa resource pack. Angka di bawah dihitung dari awal POST sampai klien menerima balasan setelah mengirim konfirmasi spawn. Tabel menampilkan median bila ada lebih dari satu percobaan.
+
+| RTT dasar | Kondisi relay | Percobaan per build | `67377470e` | Setelah patch |
+| --- | --- | ---: | ---: | ---: |
+| 70 ms | Empat gelombang data awal hilang | 1 | 16,86 dtk | 7,92 dtk |
+| 70 ms | Tanpa kehilangan tambahan | 2 | 2,46 dtk | 2,03 dtk |
+| 70 ms | Satu datagram login dan tiga datagram awal hilang | 2 | 3,12 dtk | 2,76 dtk |
+| 220 ms | Tanpa kehilangan tambahan | 1 | 6,33 dtk | 5,80 dtk |
+| 220 ms | Satu datagram login dan tiga datagram awal hilang | 3 | 7,60 dtk | 7,55 dtk |
+
+Kedua build berhasil 9/9 kali. Sampel kecil dan variasi waktu dapat menjelaskan selisih kecil, terutama pada RTT 220 ms. Tes dengan empat gelombang hilang memodelkan jeda yang panjang saat STUN tetap berjalan. Log HP belum mengidentifikasi jenis kehilangan paket yang sebenarnya. Skrip `rust/tests/webrtc_interop.py` memeriksa perilaku pemulihan dan urutan spawn. Pengukuran waktu lokal ini tidak mencakup autentikasi Xbox atau koneksi HP ke VPS.

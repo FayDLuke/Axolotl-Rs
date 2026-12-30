@@ -164,6 +164,9 @@ class Relay(asyncio.DatagramProtocol):
         self.drop_settings = False
         self.combine_login = False
         self.first_record = None
+        self.burst = False
+        self.waves = []
+        self.last_send = None
 
     def connection_made(self, transport):
         self.transport = transport
@@ -188,6 +191,17 @@ class Relay(asyncio.DatagramProtocol):
             return
         delay = self.delay
         if self.server_udp_limit is not None and len(data) >= 700:
+            if self.burst and addr == self.server:
+                # Drop the initial DATA flight and three retry flights.
+                # Preserve STUN, small control messages and the return path.
+                now = asyncio.get_running_loop().time()
+                if self.last_send is None or now - self.last_send > 0.15:
+                    self.waves.append(now)
+                self.last_send = now
+                if len(self.waves) <= 4:
+                    self.dropped[addr] += 1
+                    return
+                self.burst = False
             self.counts[addr] += 1
             losses = self.server_loss if addr == self.server else {2}
             if self.counts[addr] in losses:
@@ -213,6 +227,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_rejoin(self):
         # Same account, world, UDP mux and server process for all six joins.
         await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
+
+    async def test_repeated_spawn_loss(self):
+        await self.run_server(False, scenario="burst")
 
     async def test_overlapping_offer(self):
         await self.run_server(False, scenario="overlap")
@@ -274,6 +291,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(log.count(b"initial state queued elapsed_ms="), len(delays))
             self.assertEqual(log.count(b"spawn confirmed by client"), len(delays))
+            self.assertEqual(log.count(b"since_radius_ms="), len(delays))
+            self.assertEqual(log.count(b"since_spawn_ms="), len(delays))
             if scenario == "combine":
                 self.assertRegex(log, rb"UDP totals .*over_1500=[1-9]")
             if scenario == "overlap":
@@ -352,7 +371,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         # be in flight, but the client must see all four in order.
         if not pack:
             relay.counts[relay.server] = 0
-            relay.server_loss = {2, 3, 4}
+            relay.burst = scenario == "burst"
+            relay.server_loss = set() if relay.burst else {2, 3, 4}
         ready = now()
         send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
         for pid in (0x139, 0x0b, 0xa2, 0x1d):
@@ -392,7 +412,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                               f"post_to_spawn_ms={(now() - started) * 1000:.0f}")
         self.assertEqual(chunks, 113)
         self.assertEqual(relay.dropped[relay.client], 1)
-        self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "burst":
+            self.assertEqual(len(relay.waves), 5)
+            self.assertGreaterEqual(relay.dropped[relay.server], 4)
+            # Allow scheduling slack above the 3 s data retry cap.
+            self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
+        else:
+            self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
         if attempt is not None or scenario is not None:
             return
         async with asyncio.timeout(6):

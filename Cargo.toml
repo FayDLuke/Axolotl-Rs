@@ -1,6 +1,7 @@
 [workspace]
 members = ["rust", "rust/sdk", "rust/examples/slots"]
 default-members = ["rust"]
+exclude = ["rust/third_party/webrtc-sctp"]
 resolver = "2"
 
 [workspace.package]
@@ -11,3 +12,7 @@ license = "LGPL-3.0-or-later"
 [profile.release]
 strip = true
 lto = "thin"
+
+# webrtc-rs has no public data retransmission timer settings. See PATCH.md.
+[patch.crates-io]
+webrtc-sctp = { path = "rust/third_party/webrtc-sctp" }

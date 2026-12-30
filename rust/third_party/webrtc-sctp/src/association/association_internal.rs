@@ -388,7 +388,7 @@ impl AssociationInternal {
             // Start timer. (noop if already started)
             log::trace!("[{}] T3-rtx timer start (pt1)", self.name);
             if let Some(t3rtx) = &self.t3rtx {
-                t3rtx.start(self.rto_mgr.get_rto()).await;
+                t3rtx.start(self.rto_mgr.data_rto()).await;
             }
             for p in self.bundle_data_chunks_into_packets(chunks) {
                 raw_packets.push(p);
@@ -1258,7 +1258,7 @@ impl AssociationInternal {
         } else {
             log::trace!("[{}] T3-rtx timer start (pt2)", self.name);
             if let Some(t3rtx) = &self.t3rtx {
-                t3rtx.start(self.rto_mgr.get_rto()).await;
+                t3rtx.start(self.rto_mgr.data_rto()).await;
             }
         }
 
@@ -1524,7 +1524,7 @@ impl AssociationInternal {
             // Start timer. (noop if already started)
             log::trace!("[{}] T3-rtx timer start (pt3)", self.name);
             if let Some(t3rtx) = &self.t3rtx {
-                t3rtx.start(self.rto_mgr.get_rto()).await;
+                t3rtx.start(self.rto_mgr.data_rto()).await;
             }
         } else if state == AssociationState::ShutdownPending {
             // No more outstanding, send shutdown.
@@ -1886,6 +1886,8 @@ impl AssociationInternal {
 
             c.since = SystemTime::now(); // use to calculate RTT and also for maxPacketLifeTime
             c.nsent = 1; // being sent for the first time
+            // RFC 7053: request prompt feedback at startup and after loss.
+            c.immediate_sack = self.cwnd <= 4 * self.mtu;
 
             self.check_partial_reliability_status(&c);
 
@@ -2090,6 +2092,7 @@ impl AssociationInternal {
                 // reset the retransmit flag not to retransmit again before the next
                 // t3-rtx timer fires
                 c.retransmit = false;
+                c.immediate_sack = true;
                 bytes_to_send += c.user_data.len();
 
                 c.nsent += 1;

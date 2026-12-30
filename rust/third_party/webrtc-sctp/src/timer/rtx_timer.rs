@@ -9,6 +9,13 @@ use crate::association::RtxTimerId;
 pub(crate) const RTO_INITIAL: u64 = 3000; // msec
 pub(crate) const RTO_MIN: u64 = 1000; // msec
 pub(crate) const RTO_MAX: u64 = 60000; // msec
+
+// Axolotl-Rs: use WebRTC data channel timings only for DATA (T3-rtx).
+// Keep the upstream handshake, shutdown and reconfiguration timers intact.
+const DATA_INITIAL_MS: u64 = 500;
+const DATA_MIN_MS: u64 = 400;
+const DATA_BACKOFF_MS: u64 = 3000;
+
 pub(crate) const RTO_ALPHA: u64 = 1;
 pub(crate) const RTO_BETA: u64 = 2;
 pub(crate) const RTO_BASE: u64 = 8;
@@ -63,6 +70,19 @@ impl RtoManager {
         self.rto
     }
 
+    pub(crate) fn data_rto(&self) -> u64 {
+        if self.no_update {
+            return self.rto;
+        }
+        if self.srtt == 0 {
+            return DATA_INITIAL_MS;
+        }
+        // Allow time for gap reports and a fast retransmission to return
+        // before T3 collapses the congestion window on higher RTT links.
+        let floor = (3 * self.srtt).clamp(DATA_MIN_MS, RTO_MIN);
+        (self.srtt + (4.0 * self.rttvar) as u64).clamp(floor, RTO_MAX)
+    }
+
     /// reset resets the RTO variables to the initial values.
     pub(crate) fn reset(&mut self) {
         if self.no_update {
@@ -91,6 +111,16 @@ pub(crate) fn calculate_next_timeout(rto: u64, n_rtos: usize) -> u64 {
         std::cmp::min(rto << n_rtos, RTO_MAX)
     } else {
         RTO_MAX
+    }
+}
+
+fn retry_interval(id: RtxTimerId, rto: u64, retries: usize) -> u64 {
+    let interval = calculate_next_timeout(rto, retries);
+    if id == RtxTimerId::T3RTX {
+        // Bound exponential backoff without undercutting a measured slow path.
+        interval.min(DATA_BACKOFF_MS.max(rto))
+    } else {
+        interval
     }
 }
 
@@ -157,7 +187,7 @@ impl<T: 'static + RtxTimerObserver + Send> RtxTimer<T> {
             let mut n_rtos = 0;
 
             loop {
-                let interval = calculate_next_timeout(rto, n_rtos);
+                let interval = retry_interval(id, rto, n_rtos);
                 let timer = tokio::time::sleep(Duration::from_millis(interval));
                 tokio::pin!(timer);
 
@@ -205,4 +235,31 @@ impl<T: 'static + RtxTimerObserver + Send> RtxTimer<T> {
         let close_tx = self.close_tx.lock().await;
         close_tx.is_some()
     }
+}
+
+#[test]
+fn data_backoff_is_bounded_without_shortening_control_timers() {
+    use crate::association::RtxTimerId::{T1Init, T3RTX};
+    let mut m = RtoManager::new();
+    assert_eq!(m.data_rto(), 500);
+    assert_eq!(m.get_rto(), 3000);
+    m.set_new_rtt(70);
+    assert_eq!(m.data_rto(), 400);
+    assert_eq!(m.get_rto(), 1000);
+    let schedule: Vec<_> = (0..6)
+        .map(|n| retry_interval(T3RTX, m.data_rto(), n))
+        .collect();
+    assert_eq!(schedule, [400, 800, 1600, 3000, 3000, 3000]);
+    assert_eq!(retry_interval(T1Init, m.get_rto(), 4), 16000);
+    m.reset();
+    m.set_new_rtt(220);
+    for _ in 0..12 {
+        m.set_new_rtt(220);
+    }
+    assert_eq!(m.data_rto(), 660);
+    m.reset();
+    m.set_new_rtt(1200);
+    assert_eq!(retry_interval(T3RTX, m.data_rto(), 2), 3600);
+    m.set_rto(100, true);
+    assert_eq!(m.data_rto(), 100);
 }

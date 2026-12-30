@@ -8,7 +8,10 @@ use tokio::time::timeout;
 // Only process-local sequence numbers, protocol states and fixed reasons.
 // Never log HTTP paths, peer addresses, identities, SDP or packet contents.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct JoinTrace(u64);
+pub(crate) struct JoinTrace {
+    id: u64,
+    start: Option<std::time::Instant>,
+}
 impl JoinTrace {
     pub fn new() -> Self {
         use std::sync::{
@@ -19,17 +22,23 @@ impl JoinTrace {
             LazyLock::new(|| std::env::var("AXOLOTL_JOIN_TRACE").as_deref() == Ok("1"));
         static NEXT: AtomicU64 = AtomicU64::new(1);
         if *ENABLED {
-            Self(NEXT.fetch_add(1, Ordering::Relaxed))
+            Self {
+                id: NEXT.fetch_add(1, Ordering::Relaxed),
+                start: Some(std::time::Instant::now()),
+            }
         } else {
             Self::default()
         }
     }
     pub fn enabled(self) -> bool {
-        self.0 != 0
+        self.id != 0
+    }
+    pub fn elapsed_ms(self) -> u128 {
+        self.start.map_or(0, |start| start.elapsed().as_millis())
     }
     pub fn event(self, message: std::fmt::Arguments<'_>) {
         if self.enabled() {
-            eprintln!("[join #{}] {message}", self.0);
+            eprintln!("[join #{}] {message}", self.id);
         }
     }
 }
@@ -149,7 +158,10 @@ async fn connect(
         return Ok(());
     }
     channel.send(&response).await?;
-    trace.event(format_args!("NetworkSettings sent protocol={PROTOCOL}"));
+    trace.event(format_args!(
+        "NetworkSettings sent protocol={PROTOCOL} join_ms={}",
+        trace.elapsed_ms()
+    ));
     let handshake = async {
         // A large resource pack can take longer than the login timeout. Only
         // reset the deadline on transfer progress, never on idle latency pings.
@@ -167,7 +179,11 @@ async fn connect(
             let before = session.phase;
             let output = session.receive(&frame).await?;
             if session.phase != before {
-                trace.event(format_args!("phase={:?}", session.phase));
+                trace.event(format_args!(
+                    "phase={:?} join_ms={}",
+                    session.phase,
+                    trace.elapsed_ms()
+                ));
             }
             let progress = output
                 .iter()
@@ -242,6 +258,8 @@ async fn play(
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut received = 0usize;
+    let mut radius_at = None;
+    let mut spawn_at = None;
     loop {
         let was_playing = session.playing();
         let was_spawned = session.view.spawned();
@@ -262,7 +280,16 @@ async fn play(
                 }
                 break;
             },
-            _=timer.tick()=>{received=0; session.tick()},
+            _=timer.tick()=>{
+                received = 0;
+                let mut packets = session.tick();
+                // Only NetherNet exposes this queue. Leave a congested link,
+                // RakNet, and ordinary gameplay on the regular tick budget.
+                if !was_spawned && old_radius > 0 && matches!(channel.io.pending_bytes(), Some(0..=2048)) {
+                    session.view.prefetch_spawn(&session.game.terrain, &mut packets);
+                }
+                packets
+            },
             frame=channel.recv()=>{
                 let frame=frame?;
                 received+=frame.len();
@@ -297,6 +324,7 @@ async fn play(
         }
         if !was_playing {
             if old_radius != session.view.radius() {
+                radius_at.get_or_insert_with(Instant::now);
                 trace.event(format_args!(
                     "chunk radius={} since_ready_ms={}",
                     session.view.radius(),
@@ -304,15 +332,19 @@ async fn play(
                 ));
             }
             if !was_spawned && session.view.spawned() {
+                spawn_at = Some(Instant::now());
                 trace.event(format_args!(
-                    "PlayerSpawn sent chunks={}",
-                    session.view.sent_count()
+                    "PlayerSpawn sent chunks={} since_radius_ms={}",
+                    session.view.sent_count(),
+                    radius_at.map_or(0, |t| t.elapsed().as_millis())
                 ));
             }
             if session.playing() {
                 trace.event(format_args!(
-                    "spawn confirmed by client since_ready_ms={}",
-                    start.elapsed().as_millis()
+                    "spawn confirmed by client since_ready_ms={} since_spawn_ms={} join_ms={}",
+                    start.elapsed().as_millis(),
+                    spawn_at.map_or(0, |t| t.elapsed().as_millis()),
+                    trace.elapsed_ms()
                 ));
             }
         }
