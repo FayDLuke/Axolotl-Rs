@@ -8,6 +8,7 @@ pub(super) enum Kind {
     Sound(&'static str),
     PlayerSound(&'static str),
     Animation(u32, u8),
+    Eating(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +71,14 @@ pub(super) fn receive(
         };
         if view.contains(position.map(|v| v.floor() as i32)) {
             out.push(match kind {
+                Kind::Eating(actor) => {
+                    let mut packet = Packet::new(0x1b);
+                    packet.uint(actor);
+                    packet.raw(&[57]);
+                    packet.int(data);
+                    packet.raw(&[0]);
+                    packet
+                }
                 Kind::Level(id) => level_event(id, position, data),
                 Kind::Sound(name) => sound(name, ":", position, data),
                 Kind::PlayerSound(name) => sound(name, "minecraft:player", position, data),

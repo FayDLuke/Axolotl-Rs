@@ -185,7 +185,7 @@ impl Session<'_> {
             let player = players
                 .get_mut(&self.player.as_ref().unwrap().uuid)
                 .unwrap();
-            player.click_air(slot, item, peaceful);
+            player.click_air(self.game, slot, item, peaceful, out);
             return;
         }
         if !self.can_reach(pos) || self.edits >= 32 {

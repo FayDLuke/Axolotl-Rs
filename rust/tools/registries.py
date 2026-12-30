@@ -209,13 +209,13 @@ def creative(save_ids):
         "quartz", "glowstone_dust", "bone", "bone_meal", "blaze_rod", "blaze_powder", "gunpowder")}
     equipment.update(materials)
     (OUTPUT / "materials.json").write_text(json.dumps(sorted(items[name]["runtime_id"] for name in materials)) + "\n", encoding="utf8")
-    equipment.update(("minecraft:bowl", "minecraft:glass_bottle"))
+    equipment.update(("minecraft:bowl", "minecraft:glass_bottle", "minecraft:bucket", "minecraft:milk_bucket"))
     food_names = {"clownfish": "tropical_fish", "raw_fish": "cod", "cooked_fish": "cooked_cod",
                   "melon": "melon_slice", "steak": "cooked_beef"}
     foods = {}
     for file in sorted((root / "src/item").glob("*.php")):
         text = file.read_text()
-        if "extends Food{" not in text or file.stem in ("ChorusFruit", "SuspiciousStew"):
+        if "extends Food{" not in text or file.stem == "SuspiciousStew":
             continue
         label = re.sub(r"(?<!^)(?=[A-Z])", "_", file.stem).lower()
         name = "minecraft:" + food_names.get(label, label.removeprefix("raw_"))

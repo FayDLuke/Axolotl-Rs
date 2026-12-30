@@ -581,7 +581,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 771);
+        assert_eq!(catalog()?.len(), 774);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

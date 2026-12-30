@@ -293,6 +293,7 @@ impl Game {
             }
             slot.validate_workbench(&self.terrain);
             slot.advance_mining(self);
+            slot.animate_eating(self);
         }
         let mut drops = self.drops.0.lock().unwrap();
         let mut moving = Vec::new();

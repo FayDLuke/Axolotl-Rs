@@ -24,7 +24,9 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
     ids.into_iter()
         .map(|(name, id)| {
             let tool = match name {
-                "minecraft:bowl"
+                "minecraft:bucket"
+                | "minecraft:milk_bucket"
+                | "minecraft:bowl"
                 | "minecraft:glass_bottle"
                 | "minecraft:book"
                 | "minecraft:enchanted_book"
@@ -93,6 +95,9 @@ impl Item {
         EQUIPMENT.get(&self.id)?.1
     }
     pub(in crate::bedrock) fn limit(self) -> u8 {
+        if self.equipment_name() == Some("minecraft:bucket") {
+            return 16;
+        }
         if self.block != 0
             || super::crafting::MATERIALS.contains(&self.id)
             || matches!(

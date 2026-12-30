@@ -236,6 +236,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_survival_mining(self):
         await self.run_server(False, scenario="mining")
 
+    async def test_milk_bucket(self):
+        await self.run_server(False, scenario="milk")
+
     async def test_rejoin(self):
         # Same account, world, UDP mux and server process for all six joins.
         await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
@@ -266,7 +269,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario == "mining" else "creative"
+            mode = "survival" if scenario in ("mining", "milk") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -465,6 +468,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "milk":
+            async with asyncio.timeout(7):
+                await self.drink_milk(proc, reliable, rx)
         if scenario == "mining":
             async with asyncio.timeout(6):
                 await self.survival_mining(reliable, rx)
@@ -505,6 +511,38 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
 
+
+    async def drink_milk(self, proc, reliable, rx):
+        proc.stdin.write(b"effect Interop speed infinite\ngive Interop milk_bucket 1\n")
+        await proc.stdin.drain()
+        added = False
+        wrapper = None
+        while not added or wrapper is None:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1c and body.startswith(bytes([1, 1, 2])):
+                    added = True
+                if pid == 0x1f and body.startswith(b"\x01" + struct.pack("<hH", 364, 1)):
+                    wrapper = body[1:-3]
+
+        # UseItemTransactionData::ACTION_CLICK_AIR with the received hand.
+        use = bytes([0x1e, 0, 0, 2, 0, 2, 1]) + bytes(6) + wrapper + bytes(27)
+        send(reliable, use)
+        bites = 0
+        cleared = bucket = False
+        while not (cleared and bucket):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1b and body.startswith(bytes([1, 57])):
+                    self.assertEqual(body, bytes([1, 57]) + uint(364 << 17) + bytes(1))
+                    bites += 1
+                    if bites == 8:
+                        send(reliable, use)
+                elif pid == 0x1c and body.startswith(bytes([1, 3, 2])):
+                    cleared = True
+                elif pid == 0x1f and body.startswith(b"\x01" + struct.pack("<hH", 363, 1)):
+                    bucket = True
+                elif pid == 0x7b:
+                    self.assertFalse(body.startswith(blob(b"burp")))
+        self.assertGreaterEqual(bites, 8)
 
     async def survival_mining(self, reliable, rx):
         pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)

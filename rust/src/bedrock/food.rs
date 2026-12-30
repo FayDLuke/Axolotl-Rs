@@ -2,7 +2,10 @@
 //! server stack identity until completion, including the selected hotbar slot.
 use super::{
     inventory::{Hand, Item},
-    GameMode, Slot,
+    wire::Packet,
+    world::{AIR, EYE_HEIGHT},
+    world_event::Kind,
+    Game, GameMode, Pose, Slot, Terrain,
 };
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -16,7 +19,20 @@ pub(super) struct Eating {
     ticks: u8,
 }
 impl Slot {
+    pub(super) fn animate_eating(&self, game: &Game) {
+        if let Some(eat) = self
+            .eating
+            .filter(|eat| eat.ticks % 4 == 0 && eat.ticks != 0)
+        {
+            game.emit(
+                self.pose.position,
+                Kind::Eating(self.actor),
+                i32::from(eat.hand.stack.item.id) << 16,
+            );
+        }
+    }
     pub(super) fn tick_food(&mut self) {
+        self.chorus_cooldown = self.chorus_cooldown.saturating_sub(1);
         if let Some(eat) = &mut self.eating {
             if self.dead
                 || self.mode == GameMode::Spectator
@@ -29,7 +45,14 @@ impl Slot {
             }
         }
     }
-    pub(super) fn click_air(&mut self, slot: i32, id: i16, peaceful: bool) {
+    pub(super) fn click_air(
+        &mut self,
+        game: &Game,
+        slot: i32,
+        id: i16,
+        peaceful: bool,
+        out: &mut Vec<Packet>,
+    ) {
         let hand = self.inventory.hand();
         let current = self.eating.take();
         if self.dead
@@ -40,16 +63,26 @@ impl Slot {
         {
             return;
         }
-        let Some(&(points, saturation, _)) = FOODS.get(&id) else {
+        let name = hand.stack.item.equipment_name();
+        let milk = name == Some("minecraft:milk_bucket");
+        let chorus = name == Some("minecraft:chorus_fruit");
+        if chorus && self.chorus_cooldown != 0 {
+            self.inventory_dirty = true;
+            return;
+        }
+        let food = FOODS.get(&id);
+        if !milk && food.is_none() {
             if std::sync::Arc::make_mut(&mut self.inventory).equip_held(slot, id) {
                 self.inventory_dirty = true;
             }
             return;
         };
-        let name = hand.stack.item.equipment_name().expect("registered food");
+        let name = name.expect("registered consumable");
         if self.finite()
             && self.vitals.food_level >= 20
             && !peaceful
+            && !milk
+            && !chorus
             && !matches!(
                 name,
                 "minecraft:golden_apple"
@@ -80,6 +113,7 @@ impl Slot {
                     Some("minecraft:bowl")
                 }
                 "minecraft:honey_bottle" => Some("minecraft:glass_bottle"),
+                "minecraft:milk_bucket" => Some("minecraft:bucket"),
                 _ => None,
             }
             .map(|name| Item::by_name(name).expect("registered residue"));
@@ -89,9 +123,33 @@ impl Slot {
             }
             self.inventory = std::sync::Arc::new(next);
         }
-        self.vitals.feed(points, saturation);
+        if let Some(&(points, saturation, _)) = food {
+            self.vitals.feed(points, saturation);
+            game.emit(feet(self.pose), Kind::Sound("burp"), -1);
+        }
         let chance = |n, d| getrandom::u32().unwrap_or(0) % d < n;
         match name {
+            "minecraft:milk_bucket" => self.clear_effects(None),
+            "minecraft:chorus_fruit" => {
+                self.chorus_cooldown = 20;
+                let mut packet = Packet::new(0xb0);
+                packet.string("chorus_fruit");
+                packet.int(20);
+                out.push(packet);
+                let mut bytes = [0; 48];
+                if getrandom::fill(&mut bytes).is_ok() {
+                    let offsets = bytes
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|v| v.map(|n| i32::from(n % 17) - 8));
+                    if let Some(target) = chorus_target(&game.terrain, self.pose, offsets) {
+                        game.emit(feet(self.pose), Kind::Level(1018), 0);
+                        self.teleport(target);
+                        game.emit(feet(target), Kind::Level(1018), 0);
+                    }
+                }
+            }
             "minecraft:golden_apple" => {
                 self.food_effect(10, 100, 1);
                 self.food_effect(22, 2400, 0);
@@ -117,13 +175,48 @@ impl Slot {
     }
 }
 
+fn feet(pose: Pose) -> [f32; 3] {
+    let [x, y, z] = pose.position;
+    [x, y - EYE_HEIGHT, z]
+}
+
+// ChorusFruit::onConsume. Search downward from each sample for a solid
+// floor with two free cells. Water and partial blocks aren't modeled yet.
+fn chorus_target(
+    terrain: &Terrain,
+    pose: Pose,
+    offsets: impl Iterator<Item = [i32; 3]>,
+) -> Option<Pose> {
+    let [ox, oy, oz] = pose.block();
+    for [dx, dy, dz] in offsets.take(16) {
+        let (x, mut y, z) = (ox + dx, (oy.min(320) + dy).min(319), oz + dz);
+        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+            continue;
+        }
+        while y >= -64 && terrain.get([x, y, z]) == AIR {
+            y -= 1;
+        }
+        if !(-64..=317).contains(&y)
+            || terrain.get([x, y + 1, z]) != AIR
+            || terrain.get([x, y + 2, z]) != AIR
+        {
+            continue;
+        }
+        return Some(Pose {
+            position: [x as f32 + 0.5, (y + 1) as f32 + EYE_HEIGHT, z as f32 + 0.5],
+            rotation: pose.rotation,
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock::{inventory::Change, Game, Inventory, Player};
+    use crate::bedrock::{inventory::Change, Inventory, Player};
     use crate::config::Settings;
     use std::sync::Arc;
-    fn with_player(test: impl FnOnce(&mut Slot)) -> anyhow::Result<()> {
+    fn with_player(test: impl FnOnce(&Game, &mut Slot)) -> anyhow::Result<()> {
         let game = Game::new(&Settings::parse("gamemode=survival").unwrap())?;
         let player = Arc::new(Player {
             name: "Tester".into(),
@@ -135,7 +228,7 @@ mod tests {
         let mut players = game.players.lock().unwrap();
         let slot = players.get_mut(&player.uuid).unwrap();
         slot.active = true;
-        test(slot);
+        test(&game, slot);
         Ok(())
     }
     fn give(slot: &mut Slot, name: &str) {
@@ -144,40 +237,131 @@ mod tests {
             .apply_command(Change::parse("give", name).unwrap())
             .unwrap();
     }
-    fn consume(slot: &mut Slot, ticks: usize) {
+    fn consume(game: &Game, slot: &mut Slot, ticks: usize) {
         let hand = slot.inventory.hand();
-        slot.click_air(0, hand.stack.item.id, false);
+        slot.click_air(game, 0, hand.stack.item.id, false, &mut vec![]);
         for _ in 0..ticks {
             slot.tick_food();
         }
-        slot.click_air(0, hand.stack.item.id, false);
+        slot.click_air(game, 0, hand.stack.item.id, false, &mut vec![]);
     }
     #[test]
+    fn milk_clears_effects_and_leaves_an_empty_bucket_only_in_survival() -> anyhow::Result<()> {
+        with_player(|game, slot| {
+            for mode in [GameMode::Survival, GameMode::Creative] {
+                slot.mode = mode;
+                give(slot, "milk_bucket");
+                slot.food_effect(19, 200, 0);
+                slot.food_effect(22, 200, 0);
+                slot.vitals.food_level = 13;
+                consume(game, slot, 5);
+                assert_eq!(slot.effects.level(19), 1.);
+                assert_eq!(
+                    slot.inventory.hand().stack.item,
+                    Item::by_name("milk_bucket").unwrap()
+                );
+                consume(game, slot, 32);
+                assert!(slot.effects.save().is_empty());
+                assert_eq!(slot.vitals.absorption, 0.);
+                assert_eq!(slot.vitals.food_level, 13);
+                let held = if slot.finite() {
+                    "bucket"
+                } else {
+                    "milk_bucket"
+                };
+                assert_eq!(
+                    slot.inventory.hand().stack.item,
+                    Item::by_name(held).unwrap()
+                );
+                assert_eq!(
+                    slot.inventory.hand().stack.item.limit(),
+                    if slot.finite() { 16 } else { 1 }
+                );
+            }
+        })
+    }
+
+    #[test]
+    fn chorus_requires_two_air_blocks_and_stops_after_sixteen_attempts() {
+        let terrain = Terrain::default();
+        let pose = Pose::default();
+        assert!(terrain.change([0, 5, 0], AIR, super::super::world::DIRT));
+        let blocked = std::iter::repeat_n([0, 0, 0], 16);
+        assert!(chorus_target(&terrain, pose, blocked.chain([[1, 0, 0]])).is_none());
+        let destination = chorus_target(
+            &terrain,
+            pose,
+            [[0, 0, 0], [1, -8, 0], [4, 7, -5]].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(destination.block(), [4, 4, -5]);
+        assert_eq!(destination.rotation, pose.rotation);
+    }
+
+    #[test]
+    fn chorus_teleports_and_enforces_the_server_cooldown() -> anyhow::Result<()> {
+        with_player(|game, slot| {
+            give(slot, "chorus_fruit 2");
+            slot.pose.position[1] = 14. + EYE_HEIGHT;
+            slot.fall_distance = 10.;
+            let id = slot.inventory.hand().stack.item.id;
+            let mut packets = Vec::new();
+            slot.click_air(game, 0, id, false, &mut packets);
+            for _ in 0..32 {
+                slot.tick_food();
+            }
+            slot.click_air(game, 0, id, false, &mut packets);
+            assert_eq!(packets.len(), 1);
+            assert_eq!(packets[0].0, b"\xb0\x01\x0cchorus_fruit\x28");
+            let [x, y, z] = slot.pose.block();
+            assert!(x.abs() <= 8 && z.abs() <= 8);
+            assert_eq!(y, 4);
+            assert_eq!(slot.fall_distance, 0.);
+            assert_eq!(slot.teleport_id, 1);
+            assert_eq!(slot.inventory.hand().stack.count, 1);
+            for _ in 0..19 {
+                slot.tick_food();
+            }
+            slot.click_air(game, 0, id, false, &mut packets);
+            assert!(slot.eating.is_none());
+            slot.tick_food();
+            slot.click_air(game, 0, id, false, &mut packets);
+            assert!(slot.eating.is_some());
+        })
+    }
+
+    #[test]
     fn hunger_and_stack_checks() -> anyhow::Result<()> {
-        with_player(|slot| {
-            assert_eq!(FOODS.len(), 38);
+        with_player(|game, slot| {
+            assert_eq!(FOODS.len(), 39);
             give(slot, "bread 2");
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.inventory.hand().stack.count, 2);
             slot.vitals.food_level = 8;
             slot.vitals.food_saturation_level = 0.;
-            consume(slot, 1);
+            consume(game, slot, 1);
             assert_eq!(slot.vitals.food_level, 8);
             assert_eq!(slot.inventory.hand().stack.count, 2);
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.vitals.food_level, 13);
             assert_eq!(slot.vitals.food_saturation_level, 6.);
             assert_eq!(slot.inventory.hand().stack.count, 1);
-            slot.click_air(0, slot.inventory.hand().stack.item.id, false);
+            slot.click_air(
+                game,
+                0,
+                slot.inventory.hand().stack.item.id,
+                false,
+                &mut vec![],
+            );
             assert!(slot.eating.is_some());
             give(slot, "dried_kelp 1");
             slot.tick_food();
             assert!(slot.eating.is_none());
-            consume(slot, 16);
+            consume(game, slot, 16);
             assert_eq!(slot.vitals.food_level, 14);
             assert_eq!(slot.inventory.hand().stack.count, 0);
             give(slot, "mushroom_stew");
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(
                 slot.inventory.hand().stack.item,
                 Item::by_name("bowl").unwrap()
@@ -187,29 +371,29 @@ mod tests {
     }
     #[test]
     fn food_effects_residue_and_creative() -> anyhow::Result<()> {
-        with_player(|slot| {
+        with_player(|game, slot| {
             give(slot, "honey_bottle 2");
             slot.food_effect(19, 500, 1);
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.effects.level(19), 0.);
             assert_eq!(slot.inventory.hand().stack.count, 1);
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(
                 slot.inventory.hand().stack.item,
                 Item::by_name("glass_bottle").unwrap()
             );
             give(slot, "enchanted_golden_apple 1");
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.vitals.absorption, 16.);
             assert_eq!(slot.effects.level(10), 2.);
             assert_eq!(slot.effects.level(11), 1.);
             assert_eq!(slot.effects.level(12), 1.);
             give(slot, "golden_apple 1");
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.vitals.absorption, 16.);
             slot.mode = GameMode::Creative;
             give(slot, "pufferfish 1");
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.inventory.hand().stack.count, 1);
             assert_eq!(slot.effects.level(19), 4.);
             assert_eq!(slot.effects.level(17), 3.);
@@ -218,13 +402,13 @@ mod tests {
     }
     #[test]
     fn no_inventory_space_rolls_back_bottle_and_effects() -> anyhow::Result<()> {
-        with_player(|slot| {
+        with_player(|game, slot| {
             give(slot, "honey_bottle 2");
             Arc::make_mut(&mut slot.inventory)
                 .apply_command(Change::parse("give", "dirt 32767").unwrap())
                 .unwrap();
             slot.food_effect(19, 500, 1);
-            consume(slot, 32);
+            consume(game, slot, 32);
             assert_eq!(slot.inventory.hand().stack.count, 2);
             assert_eq!(slot.effects.level(19), 2.);
         })

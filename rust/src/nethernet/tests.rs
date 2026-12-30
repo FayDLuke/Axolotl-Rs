@@ -2178,7 +2178,9 @@ async fn use_helmet_equips_and_broadcasts_to_nearby_player() -> Result<()> {
 async fn food_start_and_finish_sync_metadata_and_effects() -> Result<()> {
     let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
     let mut player = spawn_player(&game, "Eater", "a1", 1).await?;
+    let mut viewer = spawn_player(&game, "Watcher", "b2", 2).await?;
     player.tick();
+    viewer.tick();
     assert!(game
         .targeted(None, "give", "Eater golden_apple 1")
         .contains("Gave 1"));
@@ -2196,6 +2198,22 @@ async fn food_start_and_finish_sync_metadata_and_effects() -> Result<()> {
     }
     player.receive(&frame).await?;
     let finished = player.tick();
+    let observed = viewer.tick();
+    for packets in [&observed, &finished] {
+        let bites = packets
+            .iter()
+            .filter(|p| p.0.starts_with(&[0x1b, 1, 57]))
+            .collect::<Vec<_>>();
+        assert_eq!(bites.len(), 8);
+        let mut r = wire::Reader(&bites[0].0[3..]);
+        let item_id = i16::from_le_bytes(equipment[2..4].try_into()?);
+        assert_eq!(r.int()?, i32::from(item_id) << 16);
+        assert!(!r.flag()?);
+        r.end()?;
+        let mut sounds = packets.iter().filter(|p| p.0[0] == 0x7b);
+        assert_sound(sounds.next().unwrap(), "burp", [0.5, 4., 0.5], -1)?;
+        assert!(sounds.next().is_none());
+    }
     let flags = &finished.iter().find(|p| p.0[0] == 0x27).unwrap().0;
     assert_eq!(flags[6] & 0x20, 0);
     assert_eq!(finished.iter().filter(|p| p.0[0] == 0x1c).count(), 2);
