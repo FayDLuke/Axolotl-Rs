@@ -79,3 +79,9 @@ Median dari awal POST sampai klien uji menerima balasan setelah inisialisasi pem
 | 220 ms | 11,27 dtk | 7,75 dtk |
 
 Kedua build berhasil 6/6 kali. Relay lokal menambahkan variasi latensi dan sengaja membuang satu datagram login serta tiga datagram data awal. Tes memakai autentikasi lokal tanpa resource pack, dengan radius 6. Sampel ini mengukur waktu di kondisi tersebut. Frekuensi kegagalan di HP dan VPS belum terukur.
+
+## Pemisahan sesi di port UDP bersama
+
+Pada `ice-udp-mux: true`, [mux Rust](src/nethernet/mux.rs) mengarahkan permintaan STUN berdasarkan ICE username fragment lokal dan balasannya berdasarkan alamat serta ID transaksi. Pemeriksaan kandidat dari koneksi baru tidak mengubah tujuan DTLS sesi aktif. Agen ICE webrtc-rs tetap memverifikasi permintaan. Mux mempelajari alamat saat agen mengirim balasan sukses atau mengirim DTLS pada pasangan ICE terpilih. Setelah alamat dipakai ulang, respons sesi lama tidak boleh merebutnya kembali. Mux membatasi setiap sesi pada 128 transaksi terbaru dan antrean 512 datagram.
+
+Buffer penerimaan WebRTC sekarang sebesar 8192 byte mengikuti batas baca ICE dan DTLS di library. Target muatan segmen keluar tetap 768 byte. Pengujian lokal dengan klien aiortc memeriksa pemulihan setelah kehilangan NetworkSettings, penggunaan ulang alamat oleh tawaran koneksi yang belum selesai, dan penerimaan beberapa record DTLS dalam satu datagram. Log dari HP yang terhenti sesudah NetworkSettings belum menunjukkan apakah terjadi benturan alamat atau datagram besar.

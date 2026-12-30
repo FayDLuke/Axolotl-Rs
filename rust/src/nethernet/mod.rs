@@ -6,6 +6,7 @@ mod http;
 mod identity;
 mod info;
 mod lan;
+mod mux;
 mod peer;
 mod sdp;
 
@@ -34,13 +35,14 @@ use webrtc::{
         APIBuilder, API,
     },
     ice::{
-        udp_mux::{UDPMuxDefault, UDPMuxParams},
+        udp_mux::UDPMux,
         udp_network::{EphemeralUDP, UDPNetwork},
     },
     peer_connection::configuration::RTCConfiguration,
 };
 
 struct Hub {
+    mux: Option<Arc<mux::Mux>>,
     api: API,
     rtc: RTCConfiguration,
     identity: Identity,
@@ -97,19 +99,20 @@ impl Hub {
         );
         let mut se = SettingEngine::default();
         se.detach_data_channels();
-        se.set_receive_mtu(mtu.max(1500));
+        se.set_receive_mtu(mux::MAX_DATAGRAM);
         se.set_sctp_max_message_size_can_send(SctpMaxMessageSize::Bounded(262144));
         let ip = s.ip;
         if !ip.is_unspecified() {
             se.set_include_loopback_candidate(ip.is_loopback());
             se.set_ip_filter(Box::new(move |addr| addr == ip));
         }
+        let mut mux = None;
         if o.ice_udp_mux {
             let port = range.filter(|(lo, hi)| lo == hi).map_or(0, |(lo, _)| lo);
             let socket = UdpSocket::bind((ip, port)).await?;
-            se.set_udp_network(UDPNetwork::Muxed(UDPMuxDefault::new(UDPMuxParams::new(
-                socket,
-            ))));
+            let shared = mux::Mux::new(socket);
+            se.set_udp_network(UDPNetwork::Muxed(shared.clone()));
+            mux = Some(shared);
         } else if let Some((lo, hi)) = range {
             se.set_udp_network(UDPNetwork::Ephemeral(EphemeralUDP::new(lo, hi)?));
         }
@@ -142,6 +145,7 @@ impl Hub {
         };
         let nonce = getrandom::u64().map_err(|e| anyhow::anyhow!(e.to_string()))?;
         Ok(Arc::new(Self {
+            mux,
             api: APIBuilder::new().with_setting_engine(se).build(),
             rtc,
             identity,
@@ -290,6 +294,9 @@ impl Service {
                 let _ =
                     tokio::time::timeout(Duration::from_secs(2), hub.capacity.acquire_many(256))
                         .await;
+                if let Some(mux) = &hub.mux {
+                    let _ = mux.close().await;
+                }
             });
         }
         self.runtime.shutdown_timeout(Duration::from_secs(1));

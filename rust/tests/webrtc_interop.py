@@ -161,6 +161,9 @@ class Relay(asyncio.DatagramProtocol):
         self.counts = {self.client: 0, self.server: 0}
         self.dropped = {self.client: 0, self.server: 0}
         self.server_loss = {2}
+        self.drop_settings = False
+        self.combine_login = False
+        self.first_record = None
 
     def connection_made(self, transport):
         self.transport = transport
@@ -169,6 +172,17 @@ class Relay(asyncio.DatagramProtocol):
         if addr not in self.counts:
             return
         target = self.client if addr == self.server else self.server
+        if self.drop_settings and addr == self.server and data[:1] == b"\x17" and len(data) >= 69:
+            # One DTLS application record carrying the NetworkSettings reply.
+            self.drop_settings = False
+            return
+        if self.combine_login and addr == self.client and data[:1] == b"\x17" and len(data) > 750:
+            # DTLS allows several intact records in one UDP datagram.
+            if self.first_record is None:
+                self.first_record = data
+                return
+            data = self.first_record + data
+            self.combine_login = False
         if (self.server_udp_limit is not None and addr == self.server
                 and len(data) > self.server_udp_limit):
             return
@@ -200,7 +214,16 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         # Same account, world, UDP mux and server process for all six joins.
         await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
 
-    async def run_server(self, with_pack, delays=(0.035,)):
+    async def test_overlapping_offer(self):
+        await self.run_server(False, scenario="overlap")
+
+    async def test_combined_login_records(self):
+        await self.run_server(False, scenario="combine")
+
+    async def test_lost_network_settings(self):
+        await self.run_server(False, scenario="loss")
+
+    async def run_server(self, with_pack, delays=(0.035,), scenario=None):
         with tempfile.TemporaryDirectory() as tmp:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -239,10 +262,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     try:
                         async with asyncio.timeout(50):
                             await self.join(pc, port, proc, pack, protocol, login, delay,
-                                            attempt if len(delays) > 1 else None)
+                                            attempt if len(delays) > 1 else None, scenario)
                     finally:
                         await pc.close()
-                    if attempt < len(delays):
+                    if attempt < len(delays) or scenario == "combine":
                         # Allow the last DTLS packets to traverse the relay.
                         await asyncio.sleep(0.4)
             finally:
@@ -251,8 +274,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(log.count(b"initial state queued elapsed_ms="), len(delays))
             self.assertEqual(log.count(b"spawn confirmed by client"), len(delays))
+            if scenario == "combine":
+                self.assertRegex(log, rb"UDP totals .*over_1500=[1-9]")
+            if scenario == "overlap":
+                self.assertEqual(log.count(b"HTTP join POST received"), 2)
+                self.assertNotIn(b"SCTP stalled", log)
 
-    async def join(self, pc, port, proc, pack, protocol, login, delay, attempt):
+    async def join(self, pc, port, proc, pack, protocol, login, delay, attempt, scenario):
         reliable = pc.createDataChannel("ReliableDataChannel")
         other = pc.createDataChannel("UnreliableDataChannel", ordered=False, maxRetransmits=0)
         opened = [asyncio.Event(), asyncio.Event()]
@@ -280,12 +308,22 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         await pc.setRemoteDescription(RTCSessionDescription(
             answer.decode().replace(f"127.0.0.1 {port} typ", f"127.0.0.1 {relay_port} typ"), "answer"))
         await asyncio.gather(*(event.wait() for event in opened))
+        relay.drop_settings = scenario == "loss"
         reliable.send(b"\0\x06\xc1\x01" + struct.pack(">I", protocol))
         self.assertEqual((await rx.get())[:4], b"\0\x0d\x8f\x01")
         # At 944 bytes the old sender got through StartGame but stalled on
         # the first pair of registry datagrams (2/29, 1758 bytes pending).
         # Use a tighter path for the pack download and post-spawn traffic.
         relay.server_udp_limit = 896 if pack else 944
+        self.assertFalse(relay.drop_settings)
+        if scenario == "overlap":
+            # No client accepts the second answer. Probes from this pending
+            # connection must not redirect the existing data channels.
+            status, _, _ = query(port, "/v1/join/7", "POST",
+                                 {"Content-Type": "application/sdp"}, offer.encode())
+            self.assertEqual(status, 200)
+            await asyncio.sleep(0.4)
+        relay.combine_login = scenario == "combine"
         send(reliable, login)
         self.assertEqual([pid for pid, _ in packets(await batch(rx))], [2, 6])
         if pack:
@@ -355,7 +393,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks, 113)
         self.assertEqual(relay.dropped[relay.client], 1)
         self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
-        if attempt is not None:
+        if attempt is not None or scenario is not None:
             return
         async with asyncio.timeout(6):
             await self.inventory_and_break(reliable, rx)

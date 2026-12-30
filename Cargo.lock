@@ -159,6 +159,7 @@ version = "0.1.0"
 dependencies = [
  "acacia-raknet",
  "anyhow",
+ "async-trait",
  "axolotl-sdk",
  "base64 0.22.1",
  "bytes",

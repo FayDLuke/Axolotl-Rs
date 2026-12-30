@@ -249,6 +249,26 @@ impl Peer {
         let mut sample = tokio::time::interval(Duration::from_secs(1));
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let monitor = trace.enabled().then(|| reliable.send_monitor());
+        let route = if monitor.is_some() && hub.mux.is_some() {
+            self.pc
+                .local_description()
+                .await
+                .and_then(|s| sdp::attribute(&s.sdp, "a=ice-ufrag:").map(str::to_owned))
+        } else {
+            None
+        };
+        let trace_udp = || {
+            if let Some(c) = route
+                .as_deref()
+                .and_then(|key| hub.mux.as_ref()?.counts(key))
+            {
+                trace.event(format_args!(
+                    "UDP totals stun_in={} dtls_in={} dtls_out={} over_1500={} dropped={}",
+                    c.stun, c.dtls, c.sent, c.large, c.dropped
+                ));
+            }
+        };
+        trace_udp();
         let mut stall = SendStall::default();
         let serving = serve(session, hub.profile, &mut reliable, trace);
         tokio::pin!(serving);
@@ -267,11 +287,13 @@ impl Peer {
                                 ch.buffered_amount(), traffic.sent, traffic.received,
                                 self.pc.ice_connection_state(), self.pc.sctp().state()
                             ));
+                            trace_udp();
                         }
                     }
                 },
             }
         }
+        trace_udp();
         account(&self.pc, &hub.game.metrics, &mut previous).await;
     }
 }
