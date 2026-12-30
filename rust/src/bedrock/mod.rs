@@ -27,6 +27,7 @@ mod interaction;
 mod inventory;
 pub mod metrics;
 mod mining;
+mod movement;
 mod teleport;
 mod terrain;
 use terrain::{Pos, Terrain};
@@ -115,6 +116,7 @@ struct Slot {
     xp_cooldown: u8,
     chorus_cooldown: u8,
     fall_distance: f32,
+    movement: movement::Movement,
     swings: u64,
     eating: Option<food::Eating>,
     inventory: Arc<Inventory>,
@@ -261,6 +263,7 @@ impl Game {
                 xp_cooldown: 0,
                 chorus_cooldown: 0,
                 fall_distance: 0.,
+                movement: Default::default(),
                 swings: 0,
                 eating: None,
                 inventory: Arc::default(),

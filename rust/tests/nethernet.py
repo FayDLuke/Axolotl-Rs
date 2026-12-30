@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import struct
 import subprocess
@@ -16,10 +17,23 @@ BUILD = ROOT / "target/release"
 SERVER = BUILD / "axolotl-rs"
 
 
+def dual_port():
+    # A free UDP port selected by the kernel can already have a TCP listener.
+    for _ in range(16):
+        with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+            tcp.bind(("127.0.0.1", 0))
+            try:
+                udp.bind(tcp.getsockname())
+            except OSError:
+                continue
+            return tcp.getsockname()[1]
+    raise RuntimeError("No free loopback port for both transports")
+
+
 @contextlib.contextmanager
 def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None, console=None):
     (tmp / "server.properties").write_text(
-        "server-ip=127.0.0.1\nserver-port=0\nenable-ipv6=false\n"
+        f"server-ip=127.0.0.1\nserver-port={dual_port()}\nenable-ipv6=false\n"
         f"motd=§aPlay; test\ngamemode=adventure\nhardcore={hardcore}\nxbox-auth=off\n",
         encoding="utf8",
     )

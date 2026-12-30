@@ -176,6 +176,7 @@ impl Slot {
         }
         self.damage.protection = self.damage.protection.saturating_sub(1);
         self.damage.cooldown = self.damage.cooldown.saturating_sub(1);
+        self.tick_movement();
         self.tick_food();
         self.tick_fire();
         if self.vitals.health <= 0. {

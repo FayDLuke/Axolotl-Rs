@@ -76,7 +76,9 @@ impl Session<'_> {
         if sharpness != 0 {
             amount += 0.5 * f32::from(sharpness + 1);
         }
-        let critical = attacker.fall_distance > 0. && attacker.effects.level(15) == 0.;
+        let critical = !attacker.movement.sprinting
+            && attacker.fall_distance > 0.
+            && attacker.effects.level(15) == 0.;
         if critical {
             amount *= 1.5;
         }

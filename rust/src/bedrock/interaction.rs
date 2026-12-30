@@ -1,6 +1,7 @@
 //! Decode both standalone and PlayerAuthInput interactions before changing state.
 use super::{
     inventory::Request,
+    movement::InputFlags,
     terrain::Pos,
     wire::{Packet, Reader},
     world::AIR,
@@ -93,6 +94,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
 
 struct Input {
     pose: Pose,
+    flags: InputFlags,
     placement: Option<Placement>,
     request: Option<Request>,
     breaks: Vec<(i32, Pos, i32)>,
@@ -100,6 +102,7 @@ struct Input {
 impl Input {
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let pose = Pose::read(r)?;
+        let flags = InputFlags::read(r)?;
         r.uint()?;
         r.uint()?;
         r.int()?;
@@ -144,6 +147,7 @@ impl Input {
         r.end()?;
         Ok(Self {
             pose,
+            flags,
             placement,
             request,
             breaks,
@@ -211,6 +215,7 @@ impl Session<'_> {
             && player.mode != GameMode::Spectator
             && hand.stack.item.id == item
             && i32::from(hand.slot) == slot
+            && (!player.movement.sneak_pressed || hand.stack.count == 0)
             && super::Inventory::is_workbench(terrain.get(pos))
         {
             player.eating = None;
@@ -312,6 +317,7 @@ impl Session<'_> {
             }
             self.awaiting_move = false;
             if self.view.contains(pos) {
+                slot.apply_input(input.flags, self.game);
                 slot.move_to(input.pose, &self.game.terrain);
                 if slot.vitals.health <= 0. {
                     if self.game.die(slot).is_err() {

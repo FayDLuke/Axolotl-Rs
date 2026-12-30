@@ -37,17 +37,6 @@ impl Pose {
         r.float()?;
         r.float()?;
         let head = r.float()?;
-        let count = r.uint()?;
-        ensure!(count <= 66, "too many input flags");
-        let mut flags = 0u128;
-        for _ in 0..count {
-            let flag = r.int()?;
-            ensure!(
-                (0..66).contains(&flag) && (flags & (1 << flag)) == 0,
-                "invalid input flag"
-            );
-            flags |= 1 << flag;
-        }
         Ok(Self {
             position,
             rotation: [pitch % 360.0, yaw % 360.0, head % 360.0],

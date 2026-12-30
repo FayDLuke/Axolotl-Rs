@@ -55,6 +55,7 @@ impl Pose {
 impl Slot {
     pub(super) fn teleport(&mut self, pose: Pose) {
         self.pose = pose;
+        self.movement.teleported();
         self.fall_distance = 0.;
         self.teleport_id = self.teleport_id.wrapping_add(1);
         self.cancel_mining();

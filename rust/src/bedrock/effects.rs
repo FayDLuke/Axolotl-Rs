@@ -155,6 +155,9 @@ impl Slot {
         self.vitals.health = self.vitals.health.min(self.vitals.max_health);
         self.vitals.speed =
             0.1 * (1. + 0.2 * self.effects.level(1)) * (1. - 0.15 * self.effects.level(2)).max(0.);
+        if self.movement.sprinting {
+            self.vitals.speed *= 1.3;
+        }
         self.vitals.absorption = self.vitals.absorption.min(4. * self.effects.level(22));
     }
     pub fn clear_effects(&mut self, id: Option<i8>) {

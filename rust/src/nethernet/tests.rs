@@ -2369,3 +2369,108 @@ async fn mux_gathers_only_the_bound_socket_family() -> Result<()> {
     }
     Ok(())
 }
+
+fn movement_input(flags: &[i32], x: f32) -> Result<Vec<u8>> {
+    let mut p = Packet::new(0x90);
+    for f in [0., 0., x, 5.62, 0.5, 0., 0., 0.] {
+        p.float(f);
+    }
+    p.uint(flags.len() as u32);
+    for &flag in flags {
+        p.int(flag);
+    }
+    p.raw(&[0; 57]);
+    wire::encode(&[p])
+}
+
+#[tokio::test]
+async fn movement_transitions_sync_speed_hunger_and_swing() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    for x in [1.5, 3.5] {
+        a.receive(&movement_input(&[25, 31, 39], x)?).await?;
+    }
+    game.tick_entities();
+    let own = a.tick();
+    let peer = b.tick();
+    assert!((current_attribute(&own, "movement").unwrap() - 0.13).abs() < 1e-5);
+    assert!((current_attribute(&own, "player.exhaustion").unwrap() - 0.23).abs() < 1e-5);
+    for packets in [&own, &peer] {
+        assert_eq!(entity_flags(packets, 1)?.unwrap() & 10, 8);
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|p| p.0[0] == 0x7b && p.0[2..].starts_with(b"attack.nodamage"))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(peer.iter().filter(|p| p.0[0] == 0x2c).count(), 1);
+    game.targeted(None, "effect", "Alice speed infinite");
+    a.receive(&movement_input(&[25, 26], 3.5)?).await?;
+    assert!((current_attribute(&a.tick(), "movement").unwrap() - 0.156).abs() < 1e-5);
+    a.receive(&movement_input(&[26, 27, 8], 3.5)?).await?;
+    let stopped = a.tick();
+    assert!((current_attribute(&stopped, "movement").unwrap() - 0.12).abs() < 1e-5);
+    for packets in [stopped, b.tick()] {
+        assert_eq!(entity_flags(&packets, 1)?.unwrap() & 10, 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn movement_invalid_flags_do_not_mutate_or_charge() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    a.tick();
+    for bad in [25, -1, 66] {
+        assert!(a
+            .receive(&movement_input(&[25, 31, bad], 5.)?)
+            .await
+            .is_err());
+    }
+    game.tick_entities();
+    assert_eq!(current_attribute(&a.tick(), "player.exhaustion"), None);
+    a.receive(&movement_input(&[31], 0.5)?).await?;
+    game.tick_entities();
+    assert_eq!(
+        current_attribute(&a.tick(), "player.exhaustion"),
+        Some(0.05)
+    );
+    a.receive(&movement_input(&[25], 0.5)?).await?;
+    game.targeted(None, "tp", "Alice 8 4 0");
+    game.tick_entities();
+    assert_eq!(
+        current_attribute(&a.tick(), "player.exhaustion"),
+        Some(0.05)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn movement_sneak_places_on_workbench_but_empty_hand_opens() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+    player.tick();
+    game.targeted(None, "give", "Builder crafting_table 2");
+    let updates = player.tick();
+    let equipment = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let placement = wire::encode(&[place_block(&equipment[2..equipment.len() - 3], 3)])?;
+    let mut response = player.receive(&placement).await?;
+    player.receive(&movement_input(&[8, 27], 0.5)?).await?;
+    for y in [4, 5] {
+        let mut click = place_block(&response[0].0[5..], 3);
+        click.0[8] = y * 2;
+        response = player.receive(&wire::encode(&[click])?).await?;
+        if y == 4 {
+            assert_eq!(&response[1].0[..4], &[0x15, 6, 10, 0]);
+            assert!(!response.iter().any(|p| p.0[0] == 0x2e));
+        } else {
+            assert_eq!(response[0].0, [0x2e, 2, 1, 6, 10, 0, 1]);
+        }
+    }
+    Ok(())
+}

@@ -474,6 +474,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "mining":
             async with asyncio.timeout(6):
                 await self.survival_mining(reliable, rx)
+                await self.movement(reliable, rx, actor)
         if attempt is not None or scenario is not None:
             return
         async with asyncio.timeout(6):
@@ -543,6 +544,20 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def movement(self, reliable, rx, actor):
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+        for flags, expected in [([25], 8), ([26, 27, 8], 2), ([28], 0)]:
+            actions = uint(len(flags)) + b"".join(uint(i * 2) for i in flags)
+            send(reliable, uint(0x90) + pose + actions + bytes(57))
+            while True:
+                metadata = [BytesIO(body) for pid, body in packets(await batch(rx)) if pid == 0x27]
+                own = next((stream for stream in metadata if read_uint(stream) == actor), None)
+                if own is not None:
+                    self.assertEqual(own.read(4), bytes([1, 0, 7, 7]))
+                    # Positive signed VarLong. Sneak and sprint fit in its first byte.
+                    self.assertEqual((own.read(1)[0] >> 1) & 10, expected)
+                    break
 
     async def survival_mining(self, reliable, rx):
         pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)

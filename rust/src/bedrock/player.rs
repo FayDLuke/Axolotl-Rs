@@ -7,6 +7,8 @@ pub(super) struct Flags {
     invisible: bool,
     eating: bool,
     burning: bool,
+    sneaking: bool,
+    sprinting: bool,
 }
 
 impl super::Slot {
@@ -15,6 +17,8 @@ impl super::Slot {
             invisible: self.effects.invisible(),
             eating: self.eating.is_some(),
             burning: self.vitals.fire_ticks > 0,
+            sneaking: self.movement.sneaking,
+            sprinting: self.movement.sprinting,
         }
     }
 }
@@ -31,6 +35,12 @@ pub(super) fn metadata(actor: u32, waiting: bool, state: Flags) -> Packet {
     let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
     if state.burning {
         flags |= 1;
+    }
+    if state.sneaking {
+        flags |= 1 << 1;
+    }
+    if state.sprinting {
+        flags |= 1 << 3;
     }
     if state.eating {
         flags |= 1 << 4;
