@@ -9,6 +9,16 @@ use crate::param::param_forward_tsn_supported::ParamForwardTsnSupported;
 use crate::param::param_type::ParamType;
 use crate::param::param_unrecognized::ParamUnrecognized;
 
+// Keep SCTP DATA bundles below the tested 896-byte UDP path,
+// including space for DTLS. This is a packetization limit, independent
+// of the congestion window. A larger single chunk still travels alone.
+const DATA_BUNDLE_LIMIT: u32 = 848;
+
+fn data_size(c: &ChunkPayloadData) -> u32 {
+    let len = c.user_data.len();
+    DATA_CHUNK_HEADER_SIZE + (len + crate::util::get_padding_size(len)) as u32
+}
+
 pub struct AssociationInternal {
     pub(crate) name: String,
     pub(crate) state: Arc<AtomicU8>,
@@ -474,8 +484,10 @@ impl AssociationInternal {
                     //      of cwnd and SHOULD NOT delay retransmission for this single
                     //		packet.
 
-                    let data_chunk_size = DATA_CHUNK_HEADER_SIZE + c.user_data.len() as u32;
-                    if self.mtu < fast_retrans_size + data_chunk_size {
+                    let data_chunk_size = data_size(c);
+                    if !to_fast_retrans.is_empty()
+                        && self.mtu.min(DATA_BUNDLE_LIMIT) < fast_retrans_size + data_chunk_size
+                    {
                         break;
                     }
 
@@ -678,6 +690,14 @@ impl AssociationInternal {
                 p.source_port
             );
             return Err(Error::ErrHandleInitState);
+        }
+
+        // Simultaneous open can complete via COOKIE-ECHO even if our own
+        // INIT-ACK never arrives. Use the peer's advertised window
+        // on that path too, instead of starting with a zero-window probe.
+        if state != AssociationState::CookieEchoed {
+            self.rwnd = i.advertised_receiver_window_credit;
+            self.ssthresh = self.rwnd;
         }
 
         // 13.2 This is the last TSN received in sequence.  This value
@@ -1999,13 +2019,16 @@ impl AssociationInternal {
             //   single packet.  Furthermore, DATA chunks being retransmitted MAY be
             //   bundled with new DATA chunks, as long as the resulting packet size
             //   does not exceed the path MTU.
-            if bytes_in_packet + c.user_data.len() as u32 > self.mtu {
+            let size = data_size(&c);
+            if !chunks_to_send.is_empty()
+                && bytes_in_packet + size > self.mtu.min(DATA_BUNDLE_LIMIT)
+            {
                 packets.push(self.create_packet(chunks_to_send));
                 chunks_to_send = vec![];
                 bytes_in_packet = COMMON_HEADER_SIZE;
             }
 
-            bytes_in_packet += DATA_CHUNK_HEADER_SIZE + c.user_data.len() as u32;
+            bytes_in_packet += size;
             chunks_to_send.push(Box::new(c));
         }
 

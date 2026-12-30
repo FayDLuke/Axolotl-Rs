@@ -93,7 +93,10 @@ impl Peer {
         let (end, closed) = mpsc::channel(1);
         let failed = end.clone();
         pc.on_peer_connection_state_change(Box::new(move |s| {
-            trace.event(format_args!("WebRTC state={s:?}"));
+            trace.event(format_args!(
+                "WebRTC state={s:?} join_ms={}",
+                trace.elapsed_ms()
+            ));
             if matches!(s, State::Failed | State::Closed) {
                 let _ = failed.try_send(());
             }
@@ -194,8 +197,28 @@ impl Peer {
         }
         let trace = self.trace;
         trace.event(format_args!(
-            "SDP answer ready, waiting for WebRTC channels"
+            "SDP answer ready, waiting for WebRTC channels join_ms={}",
+            trace.elapsed_ms()
         ));
+        let route = if trace.enabled() && hub.mux.is_some() {
+            self.pc
+                .local_description()
+                .await
+                .and_then(|s| sdp::attribute(&s.sdp, "a=ice-ufrag:").map(str::to_owned))
+        } else {
+            None
+        };
+        let trace_udp = || {
+            if let Some(c) = route
+                .as_deref()
+                .and_then(|key| hub.mux.as_ref()?.counts(key))
+            {
+                trace.event(format_args!(
+                    "UDP totals stun_in={} dtls_in={} dtls_out={} over_1500={} dropped={} max_app_out={}",
+                    c.stun, c.dtls, c.sent, c.large, c.dropped, c.max_app_out
+                ));
+            }
+        };
         let established = async {
             let mut reliable = None;
             let mut unreliable = None;
@@ -212,6 +235,7 @@ impl Peer {
                         };
                         if dest.is_some(){return None}
                         *dest=Some(Channel::new(ch.detach().await.ok()?,ordered,self.offer.max_segment,hub.mtu));
+                        trace.event(format_args!("channel open reliable={ordered} join_ms={}",trace.elapsed_ms()));
                     },
                     Some(value)=async{lan.as_mut()?.remote.recv().await}, if lan.is_some()=>{
                         if value.is_empty(){return None}
@@ -229,11 +253,22 @@ impl Peer {
             match timeout(Duration::from_secs(20), established).await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {
-                    trace.event(format_args!("channel establishment failed"));
+                    trace.event(format_args!(
+                        "channel establishment failed join_ms={}",
+                        trace.elapsed_ms()
+                    ));
+                    trace_udp();
                     return;
                 }
                 Err(_) => {
-                    trace.event(format_args!("WebRTC channel timeout"));
+                    trace.event(format_args!(
+                        "WebRTC channel timeout join_ms={} ice={:?} dtls={:?} sctp={:?}",
+                        trace.elapsed_ms(),
+                        self.pc.ice_connection_state(),
+                        self.pc.sctp().transport().state(),
+                        self.pc.sctp().state()
+                    ));
+                    trace_udp();
                     return;
                 }
             };
@@ -250,25 +285,6 @@ impl Peer {
         let mut sample = tokio::time::interval(Duration::from_secs(1));
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let monitor = trace.enabled().then(|| reliable.send_monitor());
-        let route = if monitor.is_some() && hub.mux.is_some() {
-            self.pc
-                .local_description()
-                .await
-                .and_then(|s| sdp::attribute(&s.sdp, "a=ice-ufrag:").map(str::to_owned))
-        } else {
-            None
-        };
-        let trace_udp = || {
-            if let Some(c) = route
-                .as_deref()
-                .and_then(|key| hub.mux.as_ref()?.counts(key))
-            {
-                trace.event(format_args!(
-                    "UDP totals stun_in={} dtls_in={} dtls_out={} over_1500={} dropped={}",
-                    c.stun, c.dtls, c.sent, c.large, c.dropped
-                ));
-            }
-        };
         trace_udp();
         let mut stall = SendStall::default();
         let serving = serve(session, hub.profile, &mut reliable, trace);

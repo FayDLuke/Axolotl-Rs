@@ -28,6 +28,7 @@ pub(super) struct Counts {
     pub large: u64,
     pub dropped: u64,
     pub sent: u64,
+    pub max_app_out: usize,
 }
 
 struct Slot {
@@ -111,6 +112,10 @@ impl Routes {
             }
         } else {
             slot.counts.sent += 1;
+            if data.first() == Some(&23) {
+                // DTLS application data
+                slot.counts.max_app_out = slot.counts.max_app_out.max(data.len());
+            }
         }
         // Bind on an ICE-verified request (outbound success) or the first
         // local DTLS write on an ICE-selected pair. Late checks from an older

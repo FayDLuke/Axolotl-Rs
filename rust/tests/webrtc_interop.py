@@ -1,6 +1,7 @@
 """Independent NetherNet client for the release binary. Requires aiortc 1.14."""
 import asyncio
 import base64
+from contextlib import nullcontext
 from io import BytesIO
 import hashlib
 import json
@@ -161,6 +162,9 @@ class Relay(asyncio.DatagramProtocol):
         self.counts = {self.client: 0, self.server: 0}
         self.dropped = {self.client: 0, self.server: 0}
         self.server_loss = {2}
+        self.setup_loss = 0
+        self.max_app_out = 0
+        self.loss_threshold = 700
         self.drop_settings = False
         self.combine_login = False
         self.first_record = None
@@ -175,6 +179,11 @@ class Relay(asyncio.DatagramProtocol):
         if addr not in self.counts:
             return
         target = self.client if addr == self.server else self.server
+        if addr == self.server and data[:1] == b"\x17":
+            self.max_app_out = max(self.max_app_out, len(data))
+            if self.setup_loss:
+                self.setup_loss -= 1
+                return
         if self.drop_settings and addr == self.server and data[:1] == b"\x17" and len(data) >= 69:
             # One DTLS application record carrying the NetworkSettings reply.
             self.drop_settings = False
@@ -190,7 +199,7 @@ class Relay(asyncio.DatagramProtocol):
                 and len(data) > self.server_udp_limit):
             return
         delay = self.delay
-        if self.server_udp_limit is not None and len(data) >= 700:
+        if self.server_udp_limit is not None and len(data) >= self.loss_threshold:
             if self.burst and addr == self.server:
                 # Drop the initial DATA flight and three retry flights.
                 # Preserve STUN, small control messages and the return path.
@@ -236,6 +245,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
 
     async def test_combined_login_records(self):
         await self.run_server(False, scenario="combine")
+
+    async def test_short_data_bundles(self):
+        await self.run_server(False, scenario="short")
+
+    async def test_lost_sctp_init(self):
+        await self.run_server(False, scenario="init")
 
     async def test_lost_network_settings(self):
         await self.run_server(False, scenario="loss")
@@ -319,21 +334,35 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(transport.close)
         relay_port = transport.get_extra_info("sockname")[1]
         offer = offer.replace(f"127.0.0.1 {client_port} typ", f"127.0.0.1 {relay_port} typ")
+        if scenario == "short":
+            # Two adjacent 540-byte writes fit upstream's SCTP MTU together,
+            # but a bundled UDP datagram cannot traverse this relay.
+            self.assertIn("a=max-message-size:65536", offer)
+            offer = offer.replace("a=max-message-size:65536", "a=max-message-size:540")
+            relay.loss_threshold = 500
         now = asyncio.get_running_loop().time
         started = now()
         status, _, answer = query(port, "/v1/join/7", "POST",
                                   {"Content-Type": "application/sdp"}, offer.encode())
         self.assertEqual(status, 200, answer[:10])
-        await pc.setRemoteDescription(RTCSessionDescription(
-            answer.decode().replace(f"127.0.0.1 {port} typ", f"127.0.0.1 {relay_port} typ"), "answer"))
-        await asyncio.gather(*(event.wait() for event in opened))
+        # Normally both endpoints send INIT. Make aiortc passive so that
+        # losing three server INITs cannot be masked by a simultaneous open.
+        passive = nullcontext()
+        if scenario == "init":
+            relay.setup_loss = 3
+            passive = patch.object(type(pc.sctp), "is_server", new=property(lambda _: True))
+        with passive:
+            await pc.setRemoteDescription(RTCSessionDescription(
+                answer.decode().replace(f"127.0.0.1 {port} typ", f"127.0.0.1 {relay_port} typ"), "answer"))
+            await asyncio.gather(*(event.wait() for event in opened))
+        self.assertEqual(relay.setup_loss, 0)
         relay.drop_settings = scenario == "loss"
         reliable.send(b"\0\x06\xc1\x01" + struct.pack(">I", protocol))
         self.assertEqual((await rx.get())[:4], b"\0\x0d\x8f\x01")
         # At 944 bytes the old sender got through StartGame but stalled on
         # the first pair of registry datagrams (2/29, 1758 bytes pending).
         # Use a tighter path for the pack download and post-spawn traffic.
-        relay.server_udp_limit = 896 if pack else 944
+        relay.server_udp_limit = 896 if pack or scenario == "short" else 944
         self.assertFalse(relay.drop_settings)
         if scenario == "overlap":
             # No client accepts the second answer. Probes from this pending
@@ -411,6 +440,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                               f"initial_ms={(initial_received - ready) * 1000:.0f} "
                               f"post_to_spawn_ms={(now() - started) * 1000:.0f}")
         self.assertEqual(chunks, 113)
+        self.assertLessEqual(relay.max_app_out, 896)
         self.assertEqual(relay.dropped[relay.client], 1)
         if scenario == "burst":
             self.assertEqual(len(relay.waves), 5)

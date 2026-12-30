@@ -169,6 +169,7 @@ async fn connect(
         let mut deadline = tokio::time::Instant::now() + window;
         while !session.ready() {
             session.login_packet = None;
+            let waiting = trace.elapsed_ms();
             let frame = match tokio::time::timeout_at(deadline, channel.recv()).await {
                 Ok(result) => result.context("receiving the client batch failed")?,
                 Err(_) => {
@@ -176,13 +177,16 @@ async fn connect(
                     anyhow::bail!("waiting for the next client batch timed out");
                 }
             };
+            let received = trace.elapsed_ms();
             let before = session.phase;
             let output = session.receive(&frame).await?;
             if session.phase != before {
+                let processed = trace.elapsed_ms();
                 trace.event(format_args!(
-                    "phase={:?} join_ms={}",
+                    "phase={:?} join_ms={processed} wait_ms={} process_ms={}",
                     session.phase,
-                    trace.elapsed_ms()
+                    received - waiting,
+                    processed - received
                 ));
             }
             let progress = output

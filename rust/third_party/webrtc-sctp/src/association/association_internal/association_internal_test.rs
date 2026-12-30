@@ -447,6 +447,10 @@ async fn handle_init_test(name: &str, initial_state: AssociationState, expect_er
         },
         "{name} should match"
     );
+    if initial_state != AssociationState::CookieEchoed {
+        assert_eq!(a.rwnd, init.advertised_receiver_window_credit);
+        assert_eq!(a.ssthresh, a.rwnd);
+    }
     assert_eq!(a.my_max_num_outbound_streams, 1001, "{name} should match");
     assert_eq!(a.my_max_num_inbound_streams, 1002, "{name} should match");
     assert_eq!(a.peer_verification_tag, 5678, "{name} should match");
@@ -457,6 +461,7 @@ async fn handle_init_test(name: &str, initial_state: AssociationState, expect_er
 
 #[tokio::test]
 async fn test_assoc_handle_init() -> Result<()> {
+    handle_init_test("simultaneous", AssociationState::CookieWait, false).await;
     handle_init_test("normal", AssociationState::Closed, false).await;
 
     handle_init_test(
@@ -590,4 +595,33 @@ async fn test_assoc_max_message_size_explicit() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[test]
+fn data_bundles_count_headers_and_padding() {
+    let a = create_association_internal(Config {
+        net_conn: Arc::new(DumbConn {}),
+        max_receive_buffer_size: 0,
+        max_message_size: 0,
+        name: "bundle".to_owned(),
+        local_port: 5000,
+        remote_port: 5000,
+    });
+    let sizes = |lengths: [usize; 2]| {
+        let chunks = lengths
+            .into_iter()
+            .map(|n| ChunkPayloadData {
+                user_data: Bytes::from(vec![0; n]),
+                ..Default::default()
+            })
+            .collect();
+        a.bundle_data_chunks_into_packets(chunks)
+            .iter()
+            .map(|p| p.marshal().unwrap().len())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sizes([401, 400]), [848]);
+    assert_eq!(sizes([401, 401]), [432, 432]);
+    assert_eq!(sizes([308, 760]), [336, 788]);
+    assert_eq!(sizes([1000, 100]), [1028, 128]);
 }

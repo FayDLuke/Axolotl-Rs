@@ -103,3 +103,19 @@ Perbandingan lokal dua binary release dengan aiortc, satu proses server per buil
 | 220 ms | Satu datagram login dan tiga datagram awal hilang | 3 | 7,60 dtk | 7,55 dtk |
 
 Kedua build berhasil 9/9 kali. Sampel kecil dan variasi waktu dapat menjelaskan selisih kecil, terutama pada RTT 220 ms. Tes dengan empat gelombang hilang memodelkan jeda yang panjang saat STUN tetap berjalan. Log HP belum mengidentifikasi jenis kehilangan paket yang sebenarnya. Skrip `rust/tests/webrtc_interop.py` memeriksa perilaku pemulihan dan urutan spawn. Pengukuran waktu lokal ini tidak mencakup autentikasi Xbox atau koneksi HP ke VPS.
+
+## Pembukaan kanal SCTP dan ukuran paket
+
+Status WebRTC `Connected` masih bisa diikuti `WebRTC channel timeout` ketika kanal data belum siap. Untuk menguji salah satu penyebabnya, `Interop.test_lost_sctp_init` membuat klien aiortc menunggu INIT dari server dan membuang tiga datagram pertama berisi data aplikasi DTLS dari server. Relay menambahkan 35 ms per arah. Pengujian ini memakai akun lokal tanpa Xbox.
+
+| Pengamatan pada satu percobaan per build | `c8a190f38` | Dengan perubahan T1 |
+| --- | --- | --- |
+| Pengiriman INIT sejak percobaan pertama | 0, 3001, 9003 ms | 0, 513, 1500, 3516 ms |
+| Kedua kanal siap sejak POST | Timeout 20 detik | 3967 ms |
+| Konfirmasi spawn sejak POST | Tidak tercapai | 6365 ms |
+
+Pada build lama percobaan keempat dijadwalkan setelah 21 detik. Perubahan jadwal T1-INIT dan T1-COOKIE mempertahankan batas pembukaan kanal 20 detik. Jika kedua sisi mengirim INIT bersamaan, server kini juga membaca ukuran jendela penerimaan dari INIT klien saat INIT ACK belum diterima.
+
+Untuk pengiriman DATA, batas penggabungan potongan dihitung dengan header dan padding SCTP, termasuk saat transmisi ulang. Ini memungkinkan penghapusan jeda buatan satu milidetik di antara pengiriman segmen pendek. Relay uji memeriksa ukuran datagram keluar hingga seluruh 113 chunk diterima. `max_app_out` di log server membantu membandingkannya dengan kondisi VPS. Hasil simulasi belum memastikan penyebab timeout atau kecepatan masuk pada perangkat pemain.
+
+Pada `Interop.test_short_data_bundles`, klien mengiklankan batas pesan 540 byte dan relay membuang datagram server di atas 896 byte setelah NetworkSettings. Dalam satu perbandingan lokal, relay mendeteksi datagram 1161 byte dari `c8a190f38` dan klien belum meminta radius saat pengamatan dihentikan setelah 12 detik. Dengan batas penggabungan baru, klien mengonfirmasi spawn pada 2537 ms sejak POST. Angka 540 byte dipilih untuk menguji penggabungan dua pesan, tanpa mengasumsikan ukuran yang diiklankan HP.

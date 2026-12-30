@@ -132,10 +132,6 @@ impl Channel {
             frame.push((total - i - 1) as u8);
             frame.extend(part);
             self.inner.write(&Bytes::from(frame)).await?;
-            if total > 1 && i + 1 < total && size <= 600 {
-                // Let short fragments flush before SCTP bundles two writes.
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
         }
         if matches!(delivery, Delivery::Receipt) {
             self.drain().await;

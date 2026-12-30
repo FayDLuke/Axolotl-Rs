@@ -10,8 +10,8 @@ pub(crate) const RTO_INITIAL: u64 = 3000; // msec
 pub(crate) const RTO_MIN: u64 = 1000; // msec
 pub(crate) const RTO_MAX: u64 = 60000; // msec
 
-// Axolotl-Rs: use WebRTC data channel timings only for DATA (T3-rtx).
-// Keep the upstream handshake, shutdown and reconfiguration timers intact.
+// Axolotl-Rs: WebRTC setup and data timers. Shutdown and reconfiguration
+// retain the upstream RTO and backoff.
 const DATA_INITIAL_MS: u64 = 500;
 const DATA_MIN_MS: u64 = 400;
 const DATA_BACKOFF_MS: u64 = 3000;
@@ -115,6 +115,11 @@ pub(crate) fn calculate_next_timeout(rto: u64, n_rtos: usize) -> u64 {
 }
 
 fn retry_interval(id: RtxTimerId, rto: u64, retries: usize) -> u64 {
+    // Before SCTP establishes there are no DATA RTT samples. The upstream
+    // 3 + 6 + 12 s schedule misses the 20 s data channel deadline.
+    if matches!(id, RtxTimerId::T1Init | RtxTimerId::T1Cookie) {
+        return calculate_next_timeout(rto.min(DATA_INITIAL_MS), retries).min(DATA_BACKOFF_MS);
+    }
     let interval = calculate_next_timeout(rto, retries);
     if id == RtxTimerId::T3RTX {
         // Bound exponential backoff without undercutting a measured slow path.
@@ -238,8 +243,8 @@ impl<T: 'static + RtxTimerObserver + Send> RtxTimer<T> {
 }
 
 #[test]
-fn data_backoff_is_bounded_without_shortening_control_timers() {
-    use crate::association::RtxTimerId::{T1Init, T3RTX};
+fn webrtc_backoff_is_bounded_for_setup_and_data() {
+    use crate::association::RtxTimerId::{Reconfig, T1Cookie, T1Init, T2Shutdown, T3RTX};
     let mut m = RtoManager::new();
     assert_eq!(m.data_rto(), 500);
     assert_eq!(m.get_rto(), 3000);
@@ -250,7 +255,13 @@ fn data_backoff_is_bounded_without_shortening_control_timers() {
         .map(|n| retry_interval(T3RTX, m.data_rto(), n))
         .collect();
     assert_eq!(schedule, [400, 800, 1600, 3000, 3000, 3000]);
-    assert_eq!(retry_interval(T1Init, m.get_rto(), 4), 16000);
+    for id in [T1Init, T1Cookie] {
+        let waits: Vec<_> = (0..6).map(|n| retry_interval(id, RTO_INITIAL, n)).collect();
+        assert_eq!(waits, [500, 1000, 2000, 3000, 3000, 3000]);
+    }
+    for id in [T2Shutdown, Reconfig] {
+        assert_eq!(retry_interval(id, m.get_rto(), 4), 16000);
+    }
     m.reset();
     m.set_new_rtt(220);
     for _ in 0..12 {
