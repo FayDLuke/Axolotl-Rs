@@ -1,4 +1,4 @@
-//! Server-authoritative target selection and basic unarmed combat.
+//! Server-authoritative target selection and melee combat.
 use super::{wire::Packet, world::EYE_HEIGHT, GameMode, Pose, Session, Slot, Terrain};
 
 impl Pose {
@@ -19,7 +19,7 @@ pub(super) fn swing(actor: u32) -> Packet {
     p.raw(&[0; 6]);
     p
 }
-fn knockback(actor: u32, from: Pose, to: Pose) -> Option<Packet> {
+fn knockback(actor: u32, from: Pose, to: Pose, level: u8) -> Option<Packet> {
     let [x, _, z] = from.position;
     let dx = to.position[0] - x;
     let dz = to.position[2] - z;
@@ -29,9 +29,15 @@ fn knockback(actor: u32, from: Pose, to: Pose) -> Option<Packet> {
     }
     let mut p = Packet::new(0x28);
     p.uint(actor);
-    p.float(0.4 * dx / length);
+    // Living::knockBack halves existing motion on the second impulse.
+    let force = if level == 0 {
+        0.4
+    } else {
+        0.2 + 0.5 * f32::from(level)
+    };
+    p.float(force * dx / length);
     p.float(0.4);
-    p.float(0.4 * dz / length);
+    p.float(force * dz / length);
     p.uint(0);
     Some(p)
 }
@@ -56,7 +62,13 @@ impl Session<'_> {
             return;
         }
         let from = attacker.pose;
-        let mut amount = 1. + 0.3 * attacker.effects.level(5) - 0.2 * attacker.effects.level(18);
+        let weapon = held.stack.item;
+        let mut amount = weapon.attack_points()
+            * (1. + 0.3 * attacker.effects.level(5) - 0.2 * attacker.effects.level(18));
+        let sharpness = weapon.level("sharpness");
+        if sharpness != 0 {
+            amount += 0.5 * f32::from(sharpness + 1);
+        }
         if attacker.fall_distance > 0. && attacker.effects.level(15) == 0. {
             amount *= 1.5;
         }
@@ -75,7 +87,9 @@ impl Session<'_> {
                 if self.game.die(target).is_err() {
                     target.vitals.health = 1.;
                 }
-            } else if let Some(packet) = knockback(actor, from, target.pose) {
+            } else if let Some(packet) =
+                knockback(actor, from, target.pose, weapon.level("knockback"))
+            {
                 let _ = target.inbox.lock().unwrap().deliver(packet, false);
             }
         }
@@ -83,6 +97,7 @@ impl Session<'_> {
         attacker.swings = attacker.swings.wrapping_add(1);
         if hit && attacker.finite() {
             attacker.vitals.exhaust(0.1);
+            attacker.wear_tool(true);
         }
     }
 }
@@ -118,6 +133,6 @@ mod tests {
         b.position[2] += 3.;
         assert!(!a.can_attack(b));
         b.position[2] -= 9.;
-        assert!(knockback(1, a, b).is_none());
+        assert!(knockback(1, a, b, 0).is_none());
     }
 }

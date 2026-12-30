@@ -56,6 +56,12 @@ const COMMANDS: &[Command] = &[
         false
     ),
     command!(
+        "enchant",
+        " <player> <enchantment> [level]",
+        "Enchant the held item",
+        false
+    ),
+    command!(
         "gamemode",
         " <mode> [player]",
         "Change a player's game mode",

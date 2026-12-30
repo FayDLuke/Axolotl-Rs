@@ -184,6 +184,12 @@ def creative(save_ids):
     mapped = {names[key] for key in re.findall(r'\bIds::(\w+)', php.read_text()) if key in names}
     block_ids = {item: block for block, item in json.loads(read("block_id_to_item_id_map.json")).items()}
     items = json.loads(read("required_item_list.json"))
+    equipment = {f"minecraft:{tier}_{tool}" for tier in
+                 ("wooden", "golden", "stone", "copper", "iron", "diamond", "netherite")
+                 for tool in ("sword", "pickaxe", "axe", "shovel", "hoe")}
+    equipment.update(("minecraft:book", "minecraft:enchanted_book"))
+    ids = {name: items[name]["runtime_id"] for name in sorted(equipment)}
+    (OUTPUT / "equipment.json").write_text(json.dumps(ids, indent=2) + "\n", encoding="utf8")
     states = {}
     data = read("canonical_block_states.nbt")
     nbt = Nbt(data, True)
@@ -200,7 +206,11 @@ def creative(save_ids):
         if isinstance(entry, str):
             entry = {"name": entry}
         name = entry["name"]
-        if name not in block_ids or "nbt" in entry or "meta" in entry:
+        if "nbt" in entry or "meta" in entry:
+            return None
+        if name in equipment:
+            return ids[name], 0, name
+        if name not in block_ids:
             return None
         props = ()
         if "block_states" in entry:
@@ -236,9 +246,10 @@ def creative(save_ids):
                 groups.append(bytes([category]) + string(name) + stack(icon, len(groups)))
             anonymous = not icon
             for pair in supported:
-                save_ids[pair[1]] = pair[2]
+                if pair[1]:
+                    save_ids[pair[1]] = pair[2]
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
-    print(f"Creative inventory: {len(entries)} block items across {len(groups)} groups")
+    print(f"Creative inventory: {len(entries)} items across {len(groups)} groups")
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
 
 

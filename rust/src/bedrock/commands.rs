@@ -206,7 +206,7 @@ impl Game {
                 .unwrap()
                 .set_difficulty(args, self.settings.hardcore);
         }
-        if matches!(cmd, "give" | "clear") {
+        if matches!(cmd, "give" | "clear" | "enchant") {
             let (name, items) = match argument(args) {
                 Some(("@s", items)) => (sender.ok_or("Specify a player")?, items),
                 Some(target) => target,

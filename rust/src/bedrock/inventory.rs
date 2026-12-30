@@ -1,6 +1,9 @@
-//! Bedrock InventoryManager and transactional stack requests for block items.
+//! Bedrock InventoryManager and transactional stack requests for supported items.
 mod commands;
+mod enchant;
+mod equipment;
 pub(super) use commands::Change;
+pub(super) use equipment::Kind;
 mod storage;
 use super::wire::{Packet, Reader};
 use anyhow::{ensure, Context, Result};
@@ -16,6 +19,8 @@ const SIZE: usize = MAIN + 1;
 pub struct Item {
     pub(super) id: i16,
     pub(super) block: u32,
+    damage: u16,
+    levels: [u8; 23],
 }
 
 fn catalog() -> Result<Vec<Item>> {
@@ -25,7 +30,11 @@ fn catalog() -> Result<Vec<Item>> {
         let _meta = r.uint()?;
         let block = u32::try_from(r.int()?)?;
         r.bytes()?;
-        Ok(Item { id, block })
+        Ok(Item {
+            id,
+            block,
+            ..Item::default()
+        })
     }
     let mut r = Reader(CREATIVE);
     let groups = r.uint()?;
@@ -72,7 +81,11 @@ impl Stack {
             p.int(self.id)
         }
         p.uint(self.item.block);
-        p.bytes(if self.count == 0 { &[] } else { &[0; 10] });
+        if self.count == 0 {
+            p.bytes(&[]);
+        } else {
+            self.item.write_extra(p);
+        }
     }
     fn remove(&mut self, count: u8) -> Result<Item> {
         ensure!(count > 0 && count <= self.count, "insufficient items");
@@ -85,7 +98,7 @@ impl Stack {
     }
     fn add(&mut self, item: Item, count: u8) -> Result<()> {
         ensure!(
-            count > 0 && count <= 64 - self.count,
+            count > 0 && count <= item.limit().saturating_sub(self.count),
             "stack exceeds capacity"
         );
         ensure!(
@@ -105,7 +118,10 @@ pub struct Hand {
 }
 impl Hand {
     pub fn placement(self, slot: i32, item: i16) -> Option<i32> {
-        (self.slot as i32 == slot && self.stack.count != 0 && self.stack.item.id == item)
+        (self.slot as i32 == slot
+            && self.stack.count != 0
+            && self.stack.item.block != 0
+            && self.stack.item.id == item)
             .then_some(self.stack.item.block as i32)
     }
     pub fn equipment(self, actor: u32) -> Packet {
@@ -237,6 +253,7 @@ impl Inventory {
             .iter_mut()
             .filter(|s| s.count != 0)
             .map(std::mem::take)
+            .filter(|s| s.item.level("vanishing") == 0)
             .collect()
     }
 
@@ -334,7 +351,7 @@ impl Inventory {
                         .context("unknown creative index")?;
                     created = Some(Stack {
                         item: *item,
-                        count: 64,
+                        count: item.limit(),
                         ..Default::default()
                     });
                 }
@@ -407,7 +424,8 @@ impl Inventory {
                 let slot = self.slots[index];
                 p.raw(&[number, number, slot.count, 1]);
                 p.int(slot.id);
-                p.raw(&[0, 1, 0, 0]); // name, filtered name, durability
+                p.raw(&[0, 1, 0]); // name, filtered name
+                p.int(i32::from(slot.item.damage));
             }
         }
     }
@@ -453,7 +471,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 589);
+        assert_eq!(catalog()?.len(), 625);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

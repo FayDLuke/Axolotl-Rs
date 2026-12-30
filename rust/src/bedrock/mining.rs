@@ -1,6 +1,6 @@
 //! Server-side block breaking for the flat world and mapped basic building blocks.
 use super::{
-    inventory::Item,
+    inventory::{Hand, Item, Kind},
     wire::Packet,
     world::{self, View},
     Pos, Pose, Session, Slot, Terrain,
@@ -13,31 +13,54 @@ pub(super) struct Mining {
     pos: Pos,
     original: i32,
     product: Option<Item>,
+    hand: Hand,
     ticks: u16,
     // In fifths of a normal tick, so airborne players progress at 1/5 speed.
     progress: u16,
     grounded: bool,
 }
 impl Mining {
-    fn start(pos: Pos, original: i32, pose: Pose, terrain: &Terrain) -> Option<Self> {
+    fn start(pos: Pos, original: i32, pose: Pose, terrain: &Terrain, hand: Hand) -> Option<Self> {
         // BlockBreakInfo hardness * 20 ticks * 1.5 when harvestable, * 5 otherwise.
-        let (ticks, product) = match original {
-            world::GRASS_BLOCK => (18, Some(Item::by_name("dirt")?)),
-            world::DIRT => (15, Some(Item::by_name("dirt")?)),
+        let held = hand.stack.item;
+        let silk = held.level("silk_touch") != 0;
+        let (base, product, kind): (u16, _, _) = match original {
+            world::GRASS_BLOCK => (
+                18,
+                Some(Item::by_name(if silk { "grass_block" } else { "dirt" })?),
+                Kind::Shovel,
+            ),
+            world::DIRT => (15, Some(Item::by_name("dirt")?), Kind::Shovel),
             _ => {
                 let (item, name) = Item::by_block(original)?;
                 match name {
-                    "stone" | "andesite" | "granite" | "diorite" => (150, None),
-                    "cobblestone" | "smooth_stone" => (200, None),
-                    "sand" | "red_sand" | "soul_sand" => (15, Some(item)),
-                    _ if name.ends_with("_planks") || name.ends_with("_log") => (60, Some(item)),
+                    "stone" | "andesite" | "granite" | "diorite" | "cobblestone"
+                    | "smooth_stone" => {
+                        let hard = matches!(name, "cobblestone" | "smooth_stone");
+                        if held.mining_speed(Kind::Pickaxe) > 1 {
+                            let drop = if name == "stone" && !silk {
+                                Item::by_name("cobblestone")?
+                            } else {
+                                item
+                            };
+                            (if hard { 60 } else { 45 }, Some(drop), Kind::Pickaxe)
+                        } else {
+                            (if hard { 200 } else { 150 }, None, Kind::Pickaxe)
+                        }
+                    }
+                    "sand" | "red_sand" | "soul_sand" => (15, Some(item), Kind::Shovel),
+                    _ if name.ends_with("_planks") || name.ends_with("_log") => {
+                        (60, Some(item), Kind::Axe)
+                    }
                     _ => return None,
                 }
             }
         };
+        let ticks = base.div_ceil(held.mining_speed(kind));
         Some(Self {
             pos,
             original,
+            hand,
             product,
             ticks,
             progress: 0,
@@ -60,9 +83,18 @@ pub(super) fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
     ]) != world::AIR
 }
 impl Slot {
+    pub(super) fn wear_tool(&mut self, attack: bool) {
+        if self.inventory.hand().stack.item.block == 0
+            && self.inventory.hand().stack.count > 0
+            && std::sync::Arc::make_mut(&mut self.inventory).wear(attack)
+        {
+            self.inventory_dirty = true;
+        }
+    }
     pub(super) fn advance_mining(&mut self, terrain: &Terrain) {
         if let Some(m) = &mut self.mining {
             if !self.active
+                || m.hand != self.inventory.hand()
                 || self.dead
                 || self.mode != GameMode::Survival
                 || !self.pose.reaches(m.pos, 7.0)
@@ -103,13 +135,14 @@ impl Session<'_> {
         }
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
+        let hand = slot.inventory.hand();
         if action != 26 {
             if slot.mode == GameMode::Survival
                 && !slot
                     .mining
-                    .is_some_and(|m| m.pos == pos && m.original == block)
+                    .is_some_and(|m| m.pos == pos && m.original == block && m.hand == hand)
             {
-                slot.mining = Mining::start(pos, block, slot.pose, terrain);
+                slot.mining = Mining::start(pos, block, slot.pose, terrain, hand);
             }
             return;
         }
@@ -117,6 +150,7 @@ impl Session<'_> {
             GameMode::Creative => terrain.change(pos, block, world::AIR),
             GameMode::Survival => slot.mining.take().is_some_and(|m| {
                 m.pos == pos
+                    && m.hand == hand
                     && m.complete()
                     && m.original == block
                     && self.game.harvest(pos, block, m.product)
@@ -125,6 +159,7 @@ impl Session<'_> {
         };
         if changed && slot.finite() {
             slot.vitals.exhaust(0.005);
+            slot.wear_tool(false);
         }
         if !changed {
             out.push(terrain.update(pos))
@@ -169,5 +204,95 @@ impl Cracks {
             }
         }
         self.0 = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bedrock::{
+        inventory::{Change, Inventory},
+        Game, Player,
+    };
+    use crate::config::Settings;
+    use std::sync::Arc;
+    #[test]
+    fn stone_harvest_and_silk_touch() {
+        let terrain = Terrain::default();
+        let stone = Item::by_name("stone").unwrap();
+        let mine = |inv: &Inventory| {
+            Mining::start(
+                [0, 3, 0],
+                stone.block as i32,
+                Pose::default(),
+                &terrain,
+                inv.hand(),
+            )
+            .unwrap()
+        };
+        let mut inv = Inventory::default();
+        assert_eq!(mine(&inv).product, None);
+        inv.apply_command(Change::parse("give", "diamond_pickaxe").unwrap())
+            .unwrap();
+        assert_eq!(mine(&inv).ticks, 6);
+        assert_eq!(mine(&inv).product, Item::by_name("cobblestone"));
+        inv.apply_command(Change::parse("enchant", "efficiency 5").unwrap())
+            .unwrap();
+        inv.apply_command(Change::parse("enchant", "silk_touch").unwrap())
+            .unwrap();
+        assert_eq!(mine(&inv).ticks, 2);
+        assert_eq!(mine(&inv).product, Some(stone));
+        let grass = Mining::start(
+            [0, 3, 0],
+            world::GRASS_BLOCK,
+            Pose::default(),
+            &terrain,
+            inv.hand(),
+        )
+        .unwrap();
+        assert_eq!(grass.product.unwrap().block as i32, world::GRASS_BLOCK);
+    }
+    #[test]
+    fn replacing_a_tool_cancels_mining() -> anyhow::Result<()> {
+        let game = Game::new(&Settings::parse("gamemode=survival").unwrap())?;
+        let player = Arc::new(Player {
+            name: "Tester".into(),
+            uuid: uuid::Uuid::nil(),
+            skin: vec![],
+            xuid: String::new(),
+        });
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
+        game.players
+            .lock()
+            .unwrap()
+            .get_mut(&player.uuid)
+            .unwrap()
+            .active = true;
+        assert!(game
+            .targeted(None, "give", "Tester iron_shovel")
+            .contains("Gave 1"));
+        assert!(game
+            .targeted(Some("Tester"), "enchant", "@s efficiency")
+            .contains("permission"));
+        {
+            let mut players = game.players.lock().unwrap();
+            let slot = players.get_mut(&player.uuid).unwrap();
+            let [x, _, z] = slot.pose.block();
+            slot.mining = Mining::start(
+                [x, 3, z],
+                world::GRASS_BLOCK,
+                slot.pose,
+                &game.terrain,
+                slot.inventory.hand(),
+            );
+            slot.advance_mining(&game.terrain);
+            assert!(slot.mining.is_some());
+        }
+        game.targeted(None, "clear", "Tester");
+        let mut players = game.players.lock().unwrap();
+        let slot = players.get_mut(&player.uuid).unwrap();
+        slot.advance_mining(&game.terrain);
+        assert!(slot.mining.is_none());
+        Ok(())
     }
 }

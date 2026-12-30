@@ -285,6 +285,27 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 while count < 512:
                     count += sum(pid == 0x19 for pid, _ in packets(await batch(rx)))
             self.assertEqual(count, 512)
+        proc.stdin.write(b"give Interop diamond_sword\nenchant Interop sharpness 5\n")
+        await proc.stdin.drain()
+        async with asyncio.timeout(5):
+            found = False
+            while not found:
+                for pid, body in packets(await batch(rx)):
+                    if pid != 0x31 or not body.startswith(b"\x00\x24"):
+                        continue
+                    stream = BytesIO(body[2:])
+                    if struct.unpack("<hH", stream.read(4)) != (318, 1):
+                        continue
+                    self.assertEqual(read_uint(stream), 0)
+                    self.assertEqual(stream.read(1), b"\x01")
+                    self.assertGreater(read_uint(stream), 0)
+                    self.assertEqual(read_uint(stream), 0)
+                    extra = stream.read(read_uint(stream))
+                    if extra == bytes(10):
+                        continue  # inventory sync between /give and /enchant
+                    self.assertEqual(extra, b"\xff\xff\x01\x0a\0\0\x09\x04\0ench\x0a\x01\0\0\0"
+                                     b"\x02\x02\0id\x09\0\x02\x03\0lvl\x05\0" + bytes(10))
+                    found = True
         self.assertEqual(relay.dropped, {relay.client, relay.server})
 
 

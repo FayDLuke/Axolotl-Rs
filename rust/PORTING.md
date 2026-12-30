@@ -15,11 +15,11 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | crafting | 25 | Belum tersedia | resep, pencocokan bahan, furnace, brewing, crafting grid |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
 | data | 99 | `bedrock/inventory/storage.rs`, `bedrock/terrain/storage.rs` dan generator registry | konversi data lama, entity, biome, item dan tag lengkap |
-| entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, armor, serangan senjata dan interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
+| entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, armor, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
 | inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor dan inventory utama | window, armor, offhand, crafting, container |
-| item | 154 | `bedrock/inventory/` menangani subset item blok | alat, makanan, enchantment, durability, NBT khusus |
+| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat dengan durability dan tag enchantment | makanan, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |
@@ -39,12 +39,11 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 
 ## Perintah bawaan
 
-Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command.php`. Kelas dasar abstrak `VanillaCommand` tidak dihitung sebagai perintah. Dukungan parsial mencakup perintah yang masih terbatas pada console, operator, katalog blok atau parameter tertentu. Lihat [cara pakai](README.md).
+Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command.php`. Kelas dasar abstrak `VanillaCommand` tidak dihitung sebagai perintah. Dukungan parsial mencakup perintah yang masih terbatas pada console, operator, katalog item atau parameter tertentu. Lihat [cara pakai](README.md).
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, DumpMemory, Effect, Gamemode, GarbageCollector, Give, Help, Kick, Kill, List, Me, Op, Pardon, PardonIp, Particle, Plugins, Save, SaveOff, SaveOn, Say, Seed, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Timings, Title, TransferServer, Version, Whitelist, Xp |
-| Belum | Enchant |
+| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, DumpMemory, Effect, Enchant, Gamemode, GarbageCollector, Give, Help, Kick, Kill, List, Me, Op, Pardon, PardonIp, Particle, Plugins, Save, SaveOff, SaveOn, Say, Seed, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Timings, Title, TransferServer, Version, Whitelist, Xp |
 
 ## NetherNet
 

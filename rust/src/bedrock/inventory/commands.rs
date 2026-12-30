@@ -1,10 +1,11 @@
-//! Inventory operations used by GiveCommand and ClearCommand.
+//! Inventory operations used by GiveCommand, EnchantCommand and ClearCommand.
 use super::{Inventory, Item, Stack, CURSOR, MAIN};
 use crate::bedrock::wire::Packet;
 
 pub enum Change {
     Give(Item, u16),
     Clear(Option<Item>, i32),
+    Enchant(usize, u8),
 }
 impl Change {
     pub fn mutates(&self) -> bool {
@@ -12,6 +13,16 @@ impl Change {
     }
     pub fn parse(cmd: &str, args: &str) -> Result<Self, &'static str> {
         let mut parts = args.split_whitespace();
+        if cmd == "enchant" {
+            let name = parts
+                .next()
+                .ok_or("Usage: /enchant <player> <enchantment> [level]")?;
+            let (index, level) = super::enchant::parse(name, parts.next())?;
+            if parts.next().is_some() {
+                return Err("Unexpected enchantment arguments");
+            }
+            return Ok(Self::Enchant(index, level));
+        }
         let item = parts
             .next()
             .map(|name| Item::by_name(name).ok_or("Unknown item"))
@@ -23,8 +34,10 @@ impl Change {
         match cmd {
             "give" => {
                 let item = item.ok_or("Usage: /give <player> <item> [amount]")?;
+                let Some(value) = value else {
+                    return Ok(Self::Give(item, u16::from(item.limit())));
+                };
                 let count = value
-                    .unwrap_or("64")
                     .parse::<u16>()
                     .ok()
                     .filter(|v| (1..=32767).contains(v))
@@ -47,6 +60,25 @@ impl Change {
 impl Inventory {
     pub fn apply_command(&mut self, change: Change) -> Result<(&'static str, i32), &'static str> {
         match change {
+            Change::Enchant(index, level) => {
+                let stack = &mut self.slots[self.selected as usize];
+                if stack.count == 0 {
+                    return Err("No item in hand");
+                }
+                let next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
+                if stack.item.equipment_name() == Some("minecraft:book") {
+                    if stack.count != 1 {
+                        return Err("Hold one book at a time");
+                    }
+                    stack.item =
+                        Item::equipment("minecraft:enchanted_book").ok_or("Unknown item")?;
+                }
+                stack.item.levels[index] = level;
+                stack.request = 0;
+                stack.id = self.next_id;
+                self.next_id = next_id;
+                Ok(("Enchanted", i32::from(stack.count)))
+            }
             Change::Give(item, count) => {
                 let mut remaining = count;
                 // Prefer matching stacks even if there are earlier empty slots.
@@ -58,7 +90,7 @@ impl Inventory {
                         if (slot.count == 0) != empty || (!empty && slot.item != item) {
                             continue;
                         }
-                        let added = remaining.min((64 - slot.count) as u16) as u8;
+                        let added = remaining.min(u16::from(item.limit() - slot.count)) as u8;
                         if added == 0 {
                             continue;
                         }
@@ -77,7 +109,11 @@ impl Inventory {
             Change::Clear(filter, maximum) => {
                 let mut total = 0;
                 for slot in &mut self.slots {
-                    if slot.count == 0 || filter.is_some_and(|item| item != slot.item) {
+                    if slot.count == 0
+                        || filter.is_some_and(|item| {
+                            item.id != slot.item.id || item.block != slot.item.block
+                        })
+                    {
                         continue;
                     }
                     let remove = if maximum <= 0 {

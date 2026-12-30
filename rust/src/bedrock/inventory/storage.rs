@@ -1,4 +1,4 @@
-//! Map network stacks to the named block compounds in Human::saveNBT().
+//! Map network stacks to the named item compounds in Human::saveNBT().
 use super::{Inventory, Item, Stack, CATALOG, CURSOR, MAIN};
 use anyhow::{ensure, Context, Result};
 use fastnbt::Value;
@@ -44,6 +44,9 @@ impl Item {
     pub(crate) fn by_name(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("minecraft:").unwrap_or(&name);
+        if let Some(item) = Item::equipment(&format!("minecraft:{name}")) {
+            return Some(item);
+        }
         STATES.iter().find_map(|(item, def)| {
             (def.name.strip_prefix("minecraft:") == Some(name)).then_some(*item)
         })
@@ -57,7 +60,10 @@ pub(crate) struct SavedStack {
     count: i8,
     name: String,
     damage: i16,
-    block: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block: Option<Value>,
+    #[serde(rename = "tag", skip_serializing_if = "Option::is_none")]
+    tag: Option<super::enchant::Tag>,
     #[serde(rename = "PMMPDataVersion")]
     version: i64,
 }
@@ -76,7 +82,7 @@ impl Inventory {
                 if (slot.count == 0) != empty || (!empty && slot.item != cursor.item) {
                     continue;
                 }
-                let count = cursor.count.min(64 - slot.count);
+                let count = cursor.count.min(cursor.item.limit() - slot.count);
                 if count != 0 {
                     slot.add(cursor.remove(count)?, count)?;
                 }
@@ -92,15 +98,21 @@ impl Inventory {
             if stack.count == 0 {
                 continue;
             }
-            let (_, def) = STATES
-                .iter()
-                .find(|(item, _)| *item == stack.item)
-                .context("unknown block item")?;
+            let (name, block) = if let Some(name) = stack.item.equipment_name() {
+                (name.to_owned(), None)
+            } else {
+                let (_, def) = STATES
+                    .iter()
+                    .find(|(item, _)| item.block == stack.item.block && item.id == stack.item.id)
+                    .context("unknown block item")?;
+                (def.name.clone(), Some(def.block.clone()))
+            };
             saved.push(SavedStack {
                 slot: (index + 9) as i8,
                 count: stack.count as i8,
-                name: def.name.clone(),
-                block: def.block.clone(),
+                name,
+                block,
+                tag: stack.item.tag(),
                 damage: 0,
                 version: 1,
             });
@@ -123,12 +135,21 @@ impl Inventory {
             );
             let index = stack.slot as usize - 9;
             ensure!(inv.slots[index].count == 0, "duplicate inventory slot");
-            let (item, _) = STATES
-                .iter()
-                .find(|(_, def)| def.name == stack.name && def.block == stack.block)
-                .context("unsupported saved block")?;
+            let mut item = if let Some(block) = stack.block {
+                STATES
+                    .iter()
+                    .find(|(_, def)| def.name == stack.name && def.block == block)
+                    .context("unsupported saved block")?
+                    .0
+            } else {
+                Item::equipment(&stack.name).context("unsupported saved equipment")?
+            };
+            ensure!(stack.count as u8 <= item.limit(), "stack exceeds capacity");
+            if let Some(tag) = stack.tag {
+                item.restore_tag(tag)?;
+            }
             inv.slots[index] = Stack {
-                item: *item,
+                item,
                 count: stack.count as u8,
                 id: inv.next_id,
                 request: 0,
@@ -174,7 +195,7 @@ mod tests {
             };
             let stack = Stack {
                 item: *item,
-                count: 64,
+                count: item.limit(),
                 id: 90,
                 request: -9,
             };
