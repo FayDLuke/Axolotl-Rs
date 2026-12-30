@@ -1705,3 +1705,34 @@ async fn use_helmet_equips_and_broadcasts_to_nearby_player() -> Result<()> {
     assert!(viewer.tick().iter().all(|p| p.0[0] != 0x20));
     Ok(())
 }
+
+#[tokio::test]
+async fn food_start_and_finish_sync_metadata_and_effects() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut player = spawn_player(&game, "Eater", "a1", 1).await?;
+    player.tick();
+    assert!(game
+        .targeted(None, "give", "Eater golden_apple 1")
+        .contains("Gave 1"));
+    let updates = player.tick();
+    let equipment = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let mut use_air = place_block(&equipment[2..equipment.len() - 3], 0);
+    use_air.0[5] = 2;
+    let frame = wire::encode(&[use_air])?;
+    player.receive(&frame).await?;
+    let started = player.tick();
+    let flags = &started.iter().find(|p| p.0[0] == 0x27).unwrap().0;
+    assert_ne!(flags[6] & 0x20, 0);
+    for _ in 0..32 {
+        game.tick_entities();
+    }
+    player.receive(&frame).await?;
+    let finished = player.tick();
+    let flags = &finished.iter().find(|p| p.0[0] == 0x27).unwrap().0;
+    assert_eq!(flags[6] & 0x20, 0);
+    assert_eq!(finished.iter().filter(|p| p.0[0] == 0x1c).count(), 2);
+    assert!(finished
+        .iter()
+        .any(|p| p.0.starts_with(&[0x31, 0, 36, 0, 0, 0, 0])));
+    Ok(())
+}

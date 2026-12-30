@@ -180,16 +180,12 @@ impl Session<'_> {
                 return;
             }
             self.edits += 1;
+            let peaceful = self.game.terrain.environment.lock().unwrap().difficulty == 0;
             let mut players = self.game.players.lock().unwrap();
             let player = players
                 .get_mut(&self.player.as_ref().unwrap().uuid)
                 .unwrap();
-            if !player.dead
-                && player.mode != GameMode::Spectator
-                && std::sync::Arc::make_mut(&mut player.inventory).equip_held(slot, item)
-            {
-                player.inventory_dirty = true;
-            }
+            player.click_air(slot, item, peaceful);
             return;
         }
         if !self.can_reach(pos) || self.edits >= 32 {
@@ -230,6 +226,15 @@ impl Session<'_> {
             out.push(player.inventory.slot_packet(hand.slot as usize));
         }
     }
+    fn cancel_food(&self) {
+        self.game
+            .players
+            .lock()
+            .unwrap()
+            .get_mut(&self.player.as_ref().unwrap().uuid)
+            .unwrap()
+            .eating = None;
+    }
     pub(super) fn transaction(&mut self, r: &mut Reader<'_>, out: &mut Vec<Packet>) -> Result<()> {
         header(r)?;
         let kind = r.uint()?;
@@ -246,6 +251,9 @@ impl Session<'_> {
                 self.attack(actor, selected, item);
             }
             return Ok(());
+        }
+        if kind == 4 {
+            self.cancel_food();
         }
         if kind != 2 {
             // Other transaction types have their own payloads.
@@ -266,6 +274,7 @@ impl Session<'_> {
         position(r)?;
         let face = r.int()?;
         r.end()?;
+        self.cancel_food();
         self.block_action(action, pos, face, out);
         Ok(())
     }

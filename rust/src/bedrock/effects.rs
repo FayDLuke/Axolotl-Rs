@@ -165,21 +165,38 @@ impl Slot {
         self.effects.revision = self.effects.revision.wrapping_add(1);
         self.recalculate_effects();
     }
+    pub fn food_effect(&mut self, id: i8, duration: i32, amplifier: u8) {
+        self.apply_effect(id, duration, amplifier, true);
+    }
+    fn apply_effect(&mut self, id: i8, duration: i32, amplifier: u8, show_particles: bool) -> bool {
+        if self.effects.get(id).is_some_and(|old| {
+            old.amp() > amplifier
+                || (old.amp() == amplifier
+                    && duration != -1
+                    && (old.duration < 0 || old.remaining() > duration))
+        }) {
+            return false;
+        }
+        self.effects.replace(Effect {
+            id,
+            duration,
+            amplifier: amplifier as i8,
+            show_particles,
+            ambient: false,
+            elapsed: 0,
+            revision: 0,
+        });
+        if id == 22 {
+            self.vitals.absorption = 4. * self.effects.level(22);
+        }
+        self.recalculate_effects();
+        true
+    }
     pub fn totem_effects(&mut self) {
         self.clear_effects(None);
         for (id, duration) in [(10, 800), (12, 800), (22, 100)] {
-            self.effects.replace(Effect {
-                id,
-                duration,
-                amplifier: 1,
-                show_particles: true,
-                ambient: false,
-                elapsed: 0,
-                revision: 0,
-            });
+            self.apply_effect(id, duration, 1, true);
         }
-        self.vitals.absorption = 8.;
-        self.recalculate_effects();
     }
     pub fn tick_effects(&mut self) {
         if self.effects.active.is_empty() {
@@ -288,28 +305,9 @@ impl Game {
             slot.clear_effects(Some(id));
             return Ok(format!("Removed {effect} from {target}"));
         }
-        if let Some(old) = prior {
-            if amplifier < old.amp()
-                || (amplifier == old.amp()
-                    && duration != -1
-                    && (old.duration < 0 || duration < old.remaining()))
-            {
-                return Err("A stronger or longer effect is already active");
-            }
+        if !slot.apply_effect(id, duration, amplifier, !hidden) {
+            return Err("A stronger or longer effect is already active");
         }
-        slot.effects.replace(Effect {
-            id,
-            amplifier: amplifier as i8,
-            duration,
-            show_particles: !hidden,
-            ambient: false,
-            elapsed: 0,
-            revision: 0,
-        });
-        if id == 22 {
-            slot.vitals.absorption = 4. * slot.effects.level(id);
-        }
-        slot.recalculate_effects();
         Ok(format!("Applied {effect} to {target}"))
     }
 }

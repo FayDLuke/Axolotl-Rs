@@ -169,7 +169,7 @@ struct Visible {
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
     dead: HashSet<u32>,
-    invisible: HashSet<u32>,
+    flags: HashMap<u32, (bool, bool)>,
     hits: HashMap<u32, u64>,
     swings: HashMap<u32, u64>,
     visible: HashMap<u32, Visible>,
@@ -202,7 +202,7 @@ impl Peers {
             false
         });
         self.dead.retain(|actor| active.contains(actor));
-        self.invisible.retain(|actor| active.contains(actor));
+        self.flags.retain(|actor, _| active.contains(actor));
         self.swings.retain(|actor, _| active.contains(actor));
         self.hits.retain(|actor, _| active.contains(actor));
         let mut additions = 0;
@@ -221,7 +221,7 @@ impl Peers {
             }
             if slot.mode == GameMode::Spectator || !view.contains(slot.pose.block()) {
                 self.dead.remove(&actor);
-                self.invisible.remove(&actor);
+                self.flags.remove(&actor);
                 self.hits.remove(&actor);
                 self.swings.remove(&actor);
                 if self.visible.remove(&actor).is_some() {
@@ -301,12 +301,14 @@ impl Peers {
                 }
             }
             let invisible = slot.effects.invisible();
-            if if invisible {
-                self.invisible.insert(actor)
-            } else {
-                self.invisible.remove(&actor)
-            } {
-                output.push(player::metadata(actor, false, invisible));
+            let eating = slot.eating.is_some();
+            if self
+                .flags
+                .insert(actor, (invisible, eating))
+                .unwrap_or_default()
+                != (invisible, eating)
+            {
+                output.push(player::metadata(actor, false, invisible, eating));
             }
         }
     }

@@ -66,6 +66,7 @@ impl Game {
         slot.xp.progress = 0.0;
         slot.dead = true;
         slot.mining = None;
+        slot.eating = None;
         slot.inventory_dirty = true;
         let name = slot.player.name.clone();
         self.announce(format!("{name} died"));

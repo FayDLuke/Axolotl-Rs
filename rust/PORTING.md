@@ -19,7 +19,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
 | inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, armor dan totem di offhand | window, item offhand lain, crafting, container |
-| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment | makanan, efek enchantment lengkap, NBT khusus |
+| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment. `bedrock/food.rs` menangani 38 makanan | makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |

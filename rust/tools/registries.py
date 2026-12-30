@@ -200,6 +200,26 @@ def creative(save_ids):
                                             int(defense), int(durability)]
     assert len(armor) == 29
     (OUTPUT / "armor.json").write_text(json.dumps(armor, sort_keys=True) + "\n", encoding="utf8")
+    equipment.update(("minecraft:bowl", "minecraft:glass_bottle"))
+    food_names = {"clownfish": "tropical_fish", "raw_fish": "cod", "cooked_fish": "cooked_cod",
+                  "melon": "melon_slice", "steak": "cooked_beef"}
+    foods = {}
+    for file in sorted((root / "src/item").glob("*.php")):
+        text = file.read_text()
+        if "extends Food{" not in text or file.stem in ("ChorusFruit", "SuspiciousStew"):
+            continue
+        label = re.sub(r"(?<!^)(?=[A-Z])", "_", file.stem).lower()
+        name = "minecraft:" + food_names.get(label, label.removeprefix("raw_"))
+        nutrition = re.search(r"getFoodRestore\(\).*?return (\d+);", text, re.S)
+        saturation = re.search(r"getSaturationRestore\(\).*?return ([0-9.]+);", text, re.S)
+        limit = re.search(r"getMaxStackSize\(\).*?return (\d+);", text, re.S)
+        equipment.add(name)
+        foods[items[name]["runtime_id"]] = [int(nutrition[1]), float(saturation[1]),
+                                            int(limit[1]) if limit else 64]
+    equipment.add("minecraft:enchanted_golden_apple")
+    foods[items["minecraft:enchanted_golden_apple"]["runtime_id"]] = foods[items["minecraft:golden_apple"]["runtime_id"]]
+    print(f"Food items: {len(foods)}")
+    (OUTPUT / "food.json").write_text(json.dumps(foods, sort_keys=True) + "\n", encoding="utf8")
     ids = {name: items[name]["runtime_id"] for name in sorted(equipment)}
     (OUTPUT / "equipment.json").write_text(json.dumps(ids, indent=2) + "\n", encoding="utf8")
     states = {}

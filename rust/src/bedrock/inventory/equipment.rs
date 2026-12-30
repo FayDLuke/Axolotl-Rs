@@ -24,10 +24,16 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
     ids.into_iter()
         .map(|(name, id)| {
             let tool = match name {
-                "minecraft:book" | "minecraft:enchanted_book" | "minecraft:totem_of_undying" => {
+                "minecraft:bowl"
+                | "minecraft:glass_bottle"
+                | "minecraft:book"
+                | "minecraft:enchanted_book"
+                | "minecraft:totem_of_undying" => None,
+                _ if super::armor::ARMOR_TYPES.contains_key(&id)
+                    || crate::bedrock::food::FOODS.contains_key(&id) =>
+                {
                     None
                 }
-                _ if super::armor::ARMOR_TYPES.contains_key(&id) => None,
                 _ => {
                     let (tier, kind) = name
                         .strip_prefix("minecraft:")
@@ -73,7 +79,7 @@ impl Item {
             })
         })
     }
-    pub(super) fn equipment_name(self) -> Option<&'static str> {
+    pub(crate) fn equipment_name(self) -> Option<&'static str> {
         if self.block != 0 {
             return None;
         }
@@ -86,10 +92,15 @@ impl Item {
         EQUIPMENT.get(&self.id)?.1
     }
     pub(super) fn limit(self) -> u8 {
-        if self.block != 0 || self.equipment_name() == Some("minecraft:book") {
+        if self.block != 0
+            || matches!(
+                self.equipment_name(),
+                Some("minecraft:book" | "minecraft:bowl" | "minecraft:glass_bottle")
+            )
+        {
             64
         } else {
-            1
+            crate::bedrock::food::FOODS.get(&self.id).map_or(1, |f| f.2)
         }
     }
     pub(crate) fn attack_points(self) -> f32 {

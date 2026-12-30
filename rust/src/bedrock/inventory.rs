@@ -252,6 +252,26 @@ impl Inventory {
             .expect("validated placement requires a held item");
         stack.request = 0;
     }
+    pub(super) fn eat(&mut self, residue: Option<Item>) -> bool {
+        self.consume_held();
+        if let Some(item) = residue {
+            if self.hand().stack.count == 0 {
+                let Some(next) = self.next_id.checked_add(1) else {
+                    return false;
+                };
+                self.slots[self.selected as usize] = Stack {
+                    item,
+                    id: self.next_id,
+                    count: 1,
+                    request: 0,
+                };
+                self.next_id = next;
+            } else if !matches!(self.apply_command(Change::Give(item, 1)), Ok((_, 1))) {
+                return false;
+            }
+        }
+        true
+    }
     pub(super) fn take_on_death(&mut self) -> Vec<Stack> {
         self.selected = 0;
         // Empty the cursor as well and keep next_id monotonic across respawns.
@@ -483,7 +503,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 655);
+        assert_eq!(catalog()?.len(), 695);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

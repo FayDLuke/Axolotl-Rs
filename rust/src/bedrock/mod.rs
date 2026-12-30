@@ -8,6 +8,7 @@ mod commands;
 pub mod connection;
 mod effects;
 mod encryption;
+mod food;
 mod vitals;
 use effects::Effects;
 use vitals::{Damage, Vitals};
@@ -112,6 +113,7 @@ struct Slot {
     xp_cooldown: u8,
     fall_distance: f32,
     swings: u64,
+    eating: Option<food::Eating>,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
     inbox: Arc<Mutex<Inbox>>,
@@ -255,6 +257,7 @@ impl Game {
                 xp_cooldown: 0,
                 fall_distance: 0.,
                 swings: 0,
+                eating: None,
                 inventory: Arc::default(),
                 inventory_dirty: false,
                 inbox,
@@ -300,6 +303,7 @@ pub struct Session<'a> {
     sent_effects: Effects,
     sent_hits: u64,
     sent_totems: u64,
+    sent_eating: bool,
     sent_operator: bool,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
@@ -359,6 +363,7 @@ impl<'a> Session<'a> {
             sent_effects: Default::default(),
             sent_hits: 0,
             sent_totems: 0,
+            sent_eating: false,
             sent_operator: false,
             sent_spawn: None,
             sent_teleport: 0,
@@ -435,7 +440,12 @@ impl<'a> Session<'a> {
         let slot = players
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
-        f(Arc::make_mut(&mut slot.inventory), slot.mode)
+        let old = slot.inventory.hand();
+        let value = f(Arc::make_mut(&mut slot.inventory), slot.mode);
+        if old != slot.inventory.hand() {
+            slot.eating = None;
+        }
+        value
     }
     pub fn start_game(&mut self) -> Packet {
         self.environment = *self.game.terrain.environment.lock().unwrap();
@@ -474,7 +484,12 @@ impl<'a> Session<'a> {
         ));
         packets.insert(1, catalog::available(self.sent_operator));
         self.sent_effects.sync(&effects, self.actor, &mut packets);
-        packets.push(player::metadata(self.actor, true, effects.invisible()));
+        packets.push(player::metadata(
+            self.actor,
+            true,
+            effects.invisible(),
+            false,
+        ));
         inventory.initial(self.actor, &mut packets);
         self.peers.list_self(self.actor, player, &mut packets);
         packets
@@ -514,11 +529,15 @@ impl<'a> Session<'a> {
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
-                if self.sent_effects.invisible() != slot.effects.invisible() {
+                if self.sent_effects.invisible() != slot.effects.invisible()
+                    || self.sent_eating != slot.eating.is_some()
+                {
+                    self.sent_eating = slot.eating.is_some();
                     output.push(player::metadata(
                         self.actor,
                         false,
                         slot.effects.invisible(),
+                        self.sent_eating,
                     ));
                 }
                 self.sent_effects
@@ -703,6 +722,7 @@ impl<'a> Session<'a> {
                         self.actor,
                         false,
                         self.sent_effects.invisible(),
+                        false,
                     ));
                 }
                 0x1f | 0x93 if self.ready() => {
