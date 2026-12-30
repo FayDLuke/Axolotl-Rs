@@ -17,7 +17,7 @@ const RELIABLE_PAYLOAD: usize = 768;
 // With just two writes, a reduced SCTP congestion window can serialize the
 // pair and leave each second write waiting for a retransmission timeout.
 const SPAWN_WINDOW: usize = 4;
-const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(12);
+const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(25);
 
 // webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
 // IPv6/UDP, DTLS, one SCTP DATA chunk (including padding) and our countdown.
@@ -91,6 +91,9 @@ impl Channel {
     pub fn segment_target(&self) -> usize {
         self.target
     }
+    pub fn send_monitor(&self) -> Arc<DataChannel> {
+        self.inner.clone()
+    }
     pub async fn recv(&mut self) -> Result<Vec<u8>> {
         loop {
             let (n, is_text) = self.inner.read_data_channel(&mut self.buf).await?;
@@ -103,7 +106,14 @@ impl Channel {
     // With a single writer and no later writes, the upstream receipt watermark
     // (total queued minus buffered) is reached exactly when the stream drains.
     async fn drain(&self) {
-        while self.inner.buffered_amount() != 0 {
+        self.wait_for_buffer(0).await;
+    }
+
+    async fn wait_for_buffer(&self, threshold: usize) {
+        // Arm before checking. An ACK racing the check either leaves a Notify
+        // permit or is reflected in buffered_amount. Recheck stale permits.
+        self.inner.set_buffered_amount_low_threshold(threshold);
+        while self.inner.buffered_amount() > threshold {
             self.drained.notified().await;
         }
     }
@@ -131,7 +141,7 @@ impl Channel {
         {
             let now = tokio::time::Instant::now();
             trace.event(format_args!(
-                "SCTP {stage} segments={total} window={SPAWN_WINDOW} payload={size} bytes remaining_ms={}",
+                "SCTP {stage} segments={total} window={SPAWN_WINDOW} sliding payload={size} bytes remaining_ms={}",
                 deadline.saturating_duration_since(now).as_millis()
             ));
             Some(now)
@@ -163,18 +173,19 @@ impl Channel {
                 continue;
             };
             let sent = i + 1;
-            if sent != total && !sent.is_multiple_of(SPAWN_WINDOW) {
-                // Avoid back-to-back DATA datagrams on a slow path. A receipt
-                // can release us early when the peer is local or the RTT is low.
-                let _ = tokio::time::timeout(SPAWN_SPACING, self.drain()).await;
-                continue;
-            }
-            // Preserve the original NetherNet countdown across windows.
-            // Wait for the entire window before starting the next one.
-            if tokio::time::timeout_at(deadline, self.drain())
-                .await
-                .is_err()
-            {
+            // Leave at most three full frames outstanding before writing
+            // another. A partial SACK can now advance the countdown even if
+            // an earlier DATA chunk is lost. Only the stage boundary needs
+            // a full receipt. Retransmission stays entirely within SCTP.
+            let wait = async {
+                if sent == total {
+                    self.drain().await;
+                } else {
+                    let _ = tokio::time::timeout(SPAWN_SPACING, self.drain()).await;
+                    self.wait_for_buffer((SPAWN_WINDOW - 1) * (size + 1)).await;
+                }
+            };
+            if tokio::time::timeout_at(deadline, wait).await.is_err() {
                 trace.event(format_args!(
                     "SCTP {stage} timeout queued={sent}/{total} pending bytes={} elapsed_ms={}",
                     self.inner.buffered_amount(),

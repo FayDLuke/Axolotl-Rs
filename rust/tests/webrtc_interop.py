@@ -151,14 +151,15 @@ def packets(data):
 
 
 class Relay(asyncio.DatagramProtocol):
-    """Local NAT simulation with delay and one dropped datagram in each direction."""
+    """Local NAT simulation with delay and controlled loss in both directions."""
 
     def __init__(self, server, client):
         self.server = ("127.0.0.1", server)
         self.client = ("127.0.0.1", client)
         self.server_udp_limit = None
         self.counts = {self.client: 0, self.server: 0}
-        self.dropped = set()
+        self.dropped = {self.client: 0, self.server: 0}
+        self.server_loss = {2}
 
     def connection_made(self, transport):
         self.transport = transport
@@ -173,8 +174,9 @@ class Relay(asyncio.DatagramProtocol):
         delay = 0.035
         if self.server_udp_limit is not None and len(data) >= 700:
             self.counts[addr] += 1
-            if self.counts[addr] == 2:
-                self.dropped.add(addr)
+            losses = self.server_loss if addr == self.server else {2}
+            if self.counts[addr] in losses:
+                self.dropped[addr] += 1
                 return
             if self.counts[addr] % 5 == 1:
                 delay += 0.025
@@ -292,8 +294,19 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(received, original)
         send(reliable, b"\x08\x02" + blob(b"downloadingfinished"))
         self.assertEqual(packets(await batch(rx))[0][0], 7)
-        send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
-        for pid in (0x139, 0x0b, 0xa2, 0x1d):
+        # Recreate one delivered frame and three missing frames. Observe
+        # SCTP before ordered delivery so a retransmission cannot be mistaken
+        # for a new segment, without relying on wall-clock timing.
+        if not pack:
+            relay.counts[relay.server] = 0
+            relay.server_loss = {2, 3, 4}
+        with patch.object(pc.sctp, "_receive_data_chunk", wraps=pc.sctp._receive_data_chunk) as data:
+            send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
+            self.assertEqual(packets(await batch(rx))[0][0], 0x139)
+        if not pack:
+            tsns = [call.args[0].tsn for call in data.await_args_list]
+            self.assertEqual((tsns[1] - tsns[0]) % (1 << 32), 4)
+        for pid in (0x0b, 0xa2, 0x1d):
             initial = packets(await batch(rx))
             self.assertEqual(initial[0][0], pid)
         recipe = oak_recipe(dict(initial)[0x34])
@@ -351,7 +364,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     found = True
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
-        self.assertEqual(relay.dropped, {relay.client, relay.server})
+        self.assertEqual(relay.dropped[relay.client], 1)
+        self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
 
     async def craft_oak(self, proc, reliable, rx, recipe):
         proc.stdin.write(b"clear Interop\ngive Interop oak_log 1\n")

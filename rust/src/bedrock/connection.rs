@@ -24,8 +24,11 @@ impl JoinTrace {
             Self::default()
         }
     }
+    pub fn enabled(self) -> bool {
+        self.0 != 0
+    }
     pub fn event(self, message: std::fmt::Arguments<'_>) {
-        if self.0 != 0 {
+        if self.enabled() {
             eprintln!("[join #{}] {message}", self.0);
         }
     }

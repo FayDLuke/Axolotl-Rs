@@ -248,6 +248,8 @@ impl Peer {
         let mut previous = Traffic::default();
         let mut sample = tokio::time::interval(Duration::from_secs(1));
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let monitor = trace.enabled().then(|| reliable.send_monitor());
+        let mut stall = SendStall::default();
         let serving = serve(session, hub.profile, &mut reliable, trace);
         tokio::pin!(serving);
         loop {
@@ -256,10 +258,51 @@ impl Peer {
                 _=self.channels.recv()=>{trace.event(format_args!("unexpected data channel"));break},
                 frame=unreliable.recv()=>if frame.is_err(){trace.event(format_args!("unreliable channel closed"));break},
                 _=&mut serving=>break,
-                _=sample.tick()=>account(&self.pc,&hub.game.metrics,&mut previous).await,
+                _=sample.tick()=>{
+                    account(&self.pc,&hub.game.metrics,&mut previous).await;
+                    if let Some(ch) = &monitor {
+                        if let Some((seconds, traffic)) = stall.sample(ch.bytes_sent(), ch.buffered_amount(), previous) {
+                            trace.event(format_args!(
+                                "SCTP stalled seconds={seconds} pending bytes={} ICE sent={} received={} state={:?} SCTP={:?}",
+                                ch.buffered_amount(), traffic.sent, traffic.received,
+                                self.pc.ice_connection_state(), self.pc.sctp().state()
+                            ));
+                        }
+                    }
+                },
             }
         }
         account(&self.pc, &hub.game.metrics, &mut previous).await;
+    }
+}
+
+// Compare both counters: a steady queue with new writes is still making
+// progress. ICE totals include control traffic, not just SCTP acknowledgements.
+#[derive(Default)]
+struct SendStall {
+    last: (usize, usize),
+    since: Option<tokio::time::Instant>,
+    baseline: Traffic,
+    next_report: u64,
+}
+
+impl SendStall {
+    fn sample(&mut self, sent: usize, pending: usize, traffic: Traffic) -> Option<(u64, Traffic)> {
+        let now = tokio::time::Instant::now();
+        if pending == 0 || self.last != (sent, pending) {
+            self.last = (sent, pending);
+            self.since = (pending != 0).then_some(now);
+            self.baseline = traffic;
+            self.next_report = 2;
+            return None;
+        }
+        let seconds = now.duration_since(self.since?).as_secs();
+        if seconds < self.next_report {
+            return None;
+        }
+        self.next_report = seconds + 5;
+        let mut baseline = self.baseline;
+        Some((seconds, baseline.delta(traffic)))
     }
 }
 
@@ -275,5 +318,39 @@ async fn account(pc: &RTCPeerConnection, metrics: &Metrics, previous: &mut Traff
             }));
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_stalls_only_while_the_same_bytes_remain_pending() {
+        let mut stall = SendStall::default();
+        let start = Traffic {
+            sent: 4096,
+            received: 1024,
+        };
+        let later = Traffic {
+            sent: 4921,
+            received: 1089,
+        };
+        assert!(stall.sample(3040, 2280, start).is_none());
+        stall.since = Some(tokio::time::Instant::now() - Duration::from_secs(3));
+        let (_, delta) = stall.sample(3040, 2280, later).unwrap();
+        assert_eq!(
+            delta,
+            Traffic {
+                sent: 825,
+                received: 65
+            }
+        );
+        assert!(stall.sample(3040, 2280, later).is_none());
+        // A new write replaces a received frame, keeping the same byte count.
+        assert!(stall.sample(3800, 2280, later).is_none());
+        assert_eq!(stall.next_report, 2);
+        assert!(stall.sample(3800, 0, later).is_none());
+        assert!(stall.since.is_none());
     }
 }
