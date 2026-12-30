@@ -30,3 +30,5 @@
 *.PDF	 diff=astextplain
 *.rtf	 diff=astextplain
 *.RTF	 diff=astextplain
+
+/rust/third_party/webrtc-sctp/** linguist-vendored
