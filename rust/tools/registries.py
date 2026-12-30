@@ -182,6 +182,8 @@ def creative(save_ids):
     constants = root / "generated/data/bedrock/block/BlockTypeNames.php"
     names = dict(re.findall(r'const (\w+) = "([^"]+)"', constants.read_text()))
     mapped = {names[key] for key in re.findall(r'\bIds::(\w+)', php.read_text()) if key in names}
+    for log in re.findall(r'\[Blocks::\w+\(\), "(\w+_(?:log|stem|wood|hyphae))"\]', php.read_text()):
+        mapped.update(("minecraft:" + log, "minecraft:stripped_" + log))
     block_ids = {item: block for block, item in json.loads(read("block_id_to_item_id_map.json")).items()}
     items = json.loads(read("required_item_list.json"))
     equipment = {f"minecraft:{tier}_{tool}" for tier in
@@ -200,6 +202,13 @@ def creative(save_ids):
                                             int(defense), int(durability)]
     assert len(armor) == 29
     (OUTPUT / "armor.json").write_text(json.dumps(armor, sort_keys=True) + "\n", encoding="utf8")
+    materials = {"minecraft:" + material for material in (
+        "stick", "coal", "charcoal", "diamond", "iron_ingot", "copper_ingot", "gold_ingot",
+        "gold_nugget", "iron_nugget", "emerald", "netherite_ingot", "leather", "rabbit_hide",
+        "string", "paper", "sugar", "wheat", "clay_ball", "brick", "flint", "feather",
+        "quartz", "glowstone_dust", "bone", "bone_meal", "blaze_rod", "blaze_powder", "gunpowder")}
+    equipment.update(materials)
+    (OUTPUT / "materials.json").write_text(json.dumps(sorted(items[name]["runtime_id"] for name in materials)) + "\n", encoding="utf8")
     equipment.update(("minecraft:bowl", "minecraft:glass_bottle"))
     food_names = {"clownfish": "tropical_fish", "raw_fish": "cod", "cooked_fish": "cooked_cod",
                   "melon": "melon_slice", "steak": "cooked_beef"}
@@ -281,8 +290,54 @@ def creative(save_ids):
                 if pair[1]:
                     save_ids[pair[1]] = pair[2]
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
+    recipes(set(save_ids.values()) | equipment, lookup, save_ids)
     print(f"Creative inventory: {len(entries)} items across {len(groups)} groups")
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
+
+
+def recipes(supported, lookup, save_ids):
+    """Personal grid recipes with a single concrete output."""
+    found = []
+    tags = {"minecraft:planks", "minecraft:coals"}
+    for kind in ("shaped", "shapeless"):
+        for recipe in json.loads(read(f"recipes/{kind}_crafting.json")):
+            if recipe["block"] != "crafting_table" or len(recipe["output"]) != 1:
+                continue
+            result = recipe["output"][0]
+            if isinstance(result, str):
+                result = {"name": result}
+            output = lookup(result)
+            if not output or output[2] not in supported or (output[1] and save_ids.get(output[1]) != output[2]):
+                continue
+            width = 0
+            inputs = recipe["input"]
+            if kind == "shaped":
+                shape = recipe["shape"]
+                width = len(shape[0])
+                if len(shape) > 2 or width > 2:
+                    continue
+                inputs = [inputs[k] if k != " " else None for k in "".join(shape)]
+            if not 1 <= len(inputs) <= 4:
+                continue
+            names = []
+            for entry in inputs:
+                if entry is None:
+                    names.append("")
+                    continue
+                if isinstance(entry, str):
+                    entry = {"name":entry}
+                if entry.get("tag") in tags:
+                    names.append("#" + entry["tag"])
+                elif (entry.get("name") in supported and entry.get("meta", 32767) in (0,32767)
+                      and not (entry.keys() - {"name","meta"})):
+                    names.append(entry["name"])
+                else:
+                    break
+            else:
+                if any(names):
+                    found.append([width, names, output[2], output[1], result.get("count",1)])
+    print(f"Personal recipes: {len(found)}")
+    (OUTPUT / "recipes.json").write_text("[\n" + ",\n".join(map(json.dumps,found)) + "\n]\n",encoding="utf8")
 
 
 def persisted_states(save_ids):

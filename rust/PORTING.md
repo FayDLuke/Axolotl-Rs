@@ -12,13 +12,13 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat dan sebagian katalog | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
-| crafting | 25 | Belum tersedia | resep, pencocokan bahan, furnace, brewing, crafting grid |
+| crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2 dan 174 resep manual atau otomatis | meja 3×3, sisa resep, furnace dan brewing |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
 | data | 99 | `bedrock/inventory/storage.rs`, `bedrock/terrain/storage.rs` dan generator registry | konversi data lama, entity, biome, item dan tag lengkap |
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
-| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, armor dan totem di offhand | window, item offhand lain, crafting, container |
+| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, armor dan totem di offhand | window, item offhand lain dan container |
 | item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment. `bedrock/food.rs` menangani 38 makanan | makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |

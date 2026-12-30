@@ -29,7 +29,8 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
                 | "minecraft:book"
                 | "minecraft:enchanted_book"
                 | "minecraft:totem_of_undying" => None,
-                _ if super::armor::ARMOR_TYPES.contains_key(&id)
+                _ if super::crafting::MATERIALS.contains(&id)
+                    || super::armor::ARMOR_TYPES.contains_key(&id)
                     || crate::bedrock::food::FOODS.contains_key(&id) =>
                 {
                     None
@@ -93,6 +94,7 @@ impl Item {
     }
     pub(super) fn limit(self) -> u8 {
         if self.block != 0
+            || super::crafting::MATERIALS.contains(&self.id)
             || matches!(
                 self.equipment_name(),
                 Some("minecraft:book" | "minecraft:bowl" | "minecraft:glass_bottle")

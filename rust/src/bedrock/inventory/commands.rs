@@ -1,5 +1,5 @@
 //! Inventory operations used by GiveCommand, EnchantCommand and ClearCommand.
-use super::{Inventory, Item, Stack, CURSOR, MAIN};
+use super::{Inventory, Item, Stack, CURSOR, GRID, MAIN};
 use crate::bedrock::wire::Packet;
 
 pub enum Change {
@@ -141,6 +141,8 @@ impl Inventory {
         let mut p = Packet::new(0x32);
         let (window, slot) = if index == CURSOR {
             (124, 0)
+        } else if index >= GRID {
+            (124, (28 + index - GRID) as u32)
         } else {
             (0, index as u32)
         };
@@ -156,6 +158,7 @@ impl Inventory {
         out.push(self.hand().equipment(actor));
         out.push(self.contents(119, 1));
         out.push(self.contents(120, 4));
+        self.grid_packets(out);
     }
 }
 

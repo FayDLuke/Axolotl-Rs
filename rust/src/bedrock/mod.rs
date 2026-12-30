@@ -745,6 +745,16 @@ impl<'a> Session<'a> {
                     }
                 }
                 0x90 if self.playing() => self.input(&mut r, &mut output)?,
+                0x2f if self.playing() => {
+                    let window = r.byte()?;
+                    let kind = r.byte()?;
+                    r.flag()?;
+                    r.end()?;
+                    self.edit_inventory(|inv, _| inv.close_inventory(self.actor, &mut output))?;
+                    let mut ack = Packet::new(0x2f);
+                    ack.raw(&[window, kind, 0]);
+                    output.push(ack);
+                }
                 0x1e if self.playing() => self.transaction(&mut r, &mut output)?,
                 0x24 if self.playing() => self.action(&mut r, &mut output)?,
                 0x138 if self.player.is_some() => {

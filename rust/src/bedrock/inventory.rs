@@ -1,6 +1,7 @@
 //! Bedrock InventoryManager and transactional stack requests for supported items.
 mod armor;
 mod commands;
+mod crafting;
 mod enchant;
 mod equipment;
 pub(super) use commands::Change;
@@ -16,7 +17,8 @@ const MAIN: usize = 36;
 const CURSOR: usize = MAIN;
 const ARMOR: usize = CURSOR + 1;
 const OFFHAND: usize = ARMOR + 4;
-const SIZE: usize = OFFHAND + 1;
+const GRID: usize = OFFHAND + 1;
+const SIZE: usize = GRID + 4;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -156,6 +158,7 @@ impl Slot {
         match (self.container, self.slot) {
             (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
             (59, 0) => Ok(CURSOR),
+            (13, 28..=31) => Ok(GRID + self.slot as usize - 28),
             (6, 0..=3) => Ok(ARMOR + self.slot as usize),
             // The Bedrock client sometimes sends a different offhand slot.
             (34, _) => Ok(OFFHAND),
@@ -166,6 +169,10 @@ impl Slot {
 
 enum Action {
     Create(u32),
+    Craft(u32, u8, bool),
+    Consume(u8, Slot),
+    Result(u8),
+    Prediction,
     Transfer(u8, Slot, Slot),
     Swap(Slot, Slot),
     Destroy(u8, Slot),
@@ -201,6 +208,18 @@ impl Request {
                     action
                 }
                 (4, 4) => Action::Destroy(r.byte()?, Slot::read(r)?),
+                (5, 5) => Action::Consume(r.byte()?, Slot::read(r)?),
+                (6, 6) => Action::Result(r.byte()?),
+                (10, 12) => Action::Craft(r.uint()?, r.byte()?, false),
+                (11, 13) => {
+                    let action = Action::Craft(r.uint()?, r.byte()?, true);
+                    crafting::predictions(r, false)?;
+                    action
+                }
+                (18, 20) => {
+                    crafting::predictions(r, true)?;
+                    Action::Prediction
+                }
                 (9, 11) => {
                     r.int()?;
                     r.int()?;
@@ -310,6 +329,13 @@ impl Inventory {
             out.push(self.contents(window, count))
         }
         out.push(self.hand().equipment(actor));
+        if self.slots[CURSOR].count > 0 {
+            out.push(self.slot_packet(CURSOR));
+        }
+        if self.slots[GRID..].iter().any(|s| s.count > 0) {
+            self.grid_packets(out);
+        }
+        out.push(Self::recipe_packet());
         out.push(Self::creative_catalog());
     }
     pub fn creative_catalog() -> Packet {
@@ -374,9 +400,23 @@ impl Inventory {
             Ok(index)
         };
         let mut created = None;
+        let mut craft: Option<crafting::Craft> = None;
         for action in &req.actions {
             match *action {
-                Action::Create(index) if creative => {
+                Action::Craft(id, reps, auto) if craft.is_none() && created.is_none() => {
+                    craft = Some(crafting::Craft::begin(id, reps, auto, &staged)?);
+                }
+                Action::Consume(n, source) => {
+                    let index = check(source)?;
+                    let item = staged[index].remove(n)?;
+                    craft
+                        .as_mut()
+                        .context("no craft")?
+                        .consume(index, item, n)?;
+                }
+                Action::Result(0) if craft.is_some() => {}
+                Action::Prediction => {}
+                Action::Create(index) if creative && craft.is_none() => {
                     let item = CATALOG
                         .get(index as usize)
                         .context("unknown creative index")?;
@@ -388,10 +428,14 @@ impl Inventory {
                 }
                 Action::Transfer(count, source, dest) => {
                     let item = if (source.container, source.slot) == (60, 50) {
-                        created
-                            .as_mut()
-                            .context("empty creative output")?
-                            .remove(count)?
+                        if let Some(craft) = craft.as_mut() {
+                            craft.take(count)?
+                        } else {
+                            created
+                                .as_mut()
+                                .context("empty creative output")?
+                                .remove(count)?
+                        }
                     } else {
                         staged[check(source)?].remove(count)?
                     };
@@ -409,6 +453,7 @@ impl Inventory {
                 _ => anyhow::bail!("unavailable action"),
             }
         }
+        ensure!(craft.is_none_or(|c| c.complete()), "incomplete craft");
         let mut next_id = self.next_id;
         for (index, slot) in staged.iter_mut().enumerate() {
             if !changed[index] {
@@ -503,7 +548,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 695);
+        assert_eq!(catalog()?.len(), 771);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

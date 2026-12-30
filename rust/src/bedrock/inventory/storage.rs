@@ -1,5 +1,5 @@
 //! Map network stacks to the named item compounds in Human::saveNBT().
-use super::{Inventory, Item, Stack, ARMOR, CATALOG, CURSOR, MAIN, OFFHAND};
+use super::{Inventory, Item, Stack, ARMOR, CATALOG, CURSOR, GRID, OFFHAND};
 use anyhow::{ensure, Context, Result};
 use fastnbt::Value;
 use flate2::read::ZlibDecoder;
@@ -74,35 +74,12 @@ fn no_slot(slot: &i8) -> bool {
 impl Inventory {
     pub(crate) fn save(&self) -> Result<(i32, Vec<SavedStack>, Option<SavedStack>)> {
         let mut saved = Vec::new();
-        // Evacuate temporary cursor contents into the snapshot. Do not mutate a
-        // live player's cursor or network stack IDs during an autosave.
-        let mut slots = self.slots;
-        let mut cursor = slots[CURSOR];
-        for empty in [false, true] {
-            for slot in &mut slots[..MAIN] {
-                if cursor.count == 0 {
-                    break;
-                }
-                if (slot.count == 0) != empty || (!empty && slot.item != cursor.item) {
-                    continue;
-                }
-                let count = cursor.count.min(cursor.item.limit() - slot.count);
-                if count != 0 {
-                    slot.add(cursor.remove(count)?, count)?;
-                }
-            }
-        }
-        if cursor.count > 0 {
-            eprintln!(
-                "No room for {} cursor items in saved inventory",
-                cursor.count
-            );
-        }
+        // Keep overflow in private save slots when the main inventory is full.
+        let mut snapshot = self.clone();
+        snapshot.evacuate()?;
+        let slots = snapshot.slots;
         let mut offhand = None;
         for (index, stack) in slots.iter().enumerate() {
-            if index == CURSOR {
-                continue;
-            }
             if stack.count == 0 {
                 continue;
             }
@@ -118,6 +95,8 @@ impl Inventory {
             let saved_stack = SavedStack {
                 slot: match index {
                     OFFHAND => 0,
+                    CURSOR => 120,
+                    GRID..=usize::MAX => (121 + index - GRID) as i8,
                     ARMOR..OFFHAND => (100 + index - ARMOR) as i8,
                     _ => (index + 9) as i8,
                 },
@@ -152,6 +131,8 @@ impl Inventory {
                 (
                     match s.slot {
                         9..=44 => Some(s.slot as usize - 9),
+                        120 => Some(CURSOR),
+                        121..=124 => Some(GRID + s.slot as usize - 121),
                         100..=103 => Some(ARMOR + s.slot as usize - 100),
                         _ => None,
                     },

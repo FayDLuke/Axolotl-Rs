@@ -388,7 +388,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let ids: Vec<_> = wire::split(&state)?.iter().map(|p| p.0).collect();
         assert_eq!(
             ids,
-            [0x1d, 0x4c, 0xbb, 0xbc, 0x27, 0x31, 0x31, 0x31, 0x1f, 0x91, 0x3f]
+            [0x1d, 0x4c, 0xbb, 0xbc, 0x27, 0x31, 0x31, 0x31, 0x1f, 0x34, 0x91, 0x3f]
         );
         let mut metadata = wire::split(&state)?.remove(4).1;
         assert_eq!(metadata.uint()?, actor);
