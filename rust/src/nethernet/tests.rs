@@ -1659,6 +1659,61 @@ async fn death_creative_clears_without_drops_and_rejoin_respawns() -> Result<()>
 }
 
 #[tokio::test]
+async fn mending_spends_orb_points_before_level_up_and_syncs_the_tool() -> Result<()> {
+    fn shovel_tag(packets: &[Packet]) -> Result<&[u8]> {
+        let main = packets
+            .iter()
+            .find(|p| p.0.starts_with(&[0x31, 0, 36]))
+            .unwrap();
+        let mut r = wire::Reader(&main.0[3..]);
+        r.take(4)?;
+        r.uint()?;
+        assert!(r.flag()?);
+        r.int()?;
+        r.uint()?;
+        r.bytes()
+    }
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    game.targeted(None, "give", "Bob iron_shovel");
+    game.targeted(None, "enchant", "Bob mending");
+    let fresh = shovel_tag(&b.tick())?.to_vec();
+    let pos = [3, 3, 0];
+    b.receive(&block_action(2, 0, pos)?).await?;
+    for _ in 0..3 {
+        game.tick_entities();
+    }
+    b.receive(&block_action(2, 26, pos)?).await?;
+    game.targeted(None, "xp", "50 Bob");
+    game.targeted(None, "xp", "1L Alice");
+    let worn = b.tick();
+    assert_ne!(shovel_tag(&worn)?, fresh);
+    assert!(level_data(&worn, 1051)?.is_empty());
+    assert!(!worn.iter().any(|p| p.0[0] == 0x7b && p.0[1] == 7));
+    a.tick();
+    game.targeted(None, "kill", "Alice");
+    for _ in 0..170 {
+        game.tick_entities();
+    }
+    let picked = b.tick();
+    assert_eq!(shovel_tag(&picked)?, fresh);
+    // 50 points plus 6 after one point of repair crosses level 5.
+    for packets in [picked, a.tick()] {
+        assert!(level_data(&packets, 1051)?.is_empty());
+        let mut sounds = packets.iter().filter(|p| p.0[0] == 0x7b);
+        assert_sound(
+            sounds.next().unwrap(),
+            "levelup",
+            [0.5, 4., 0.5],
+            0x1000_0000,
+        )?;
+        assert!(sounds.next().is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn xp_command_persistence_death_orbs_and_pickup() -> Result<()> {
     use crate::bedrock::Game;
     fn level(packets: &[Packet]) -> Option<f32> {
@@ -1711,6 +1766,7 @@ async fn xp_command_persistence_death_orbs_and_pickup() -> Result<()> {
         }
         let picked = bob.tick();
         assert_eq!(level(&picked), Some(1.));
+        assert_eq!(level_data(&picked, 1051)?, [0]);
         assert!(picked.iter().any(|p| p.0 == [0x0e, 2 * actor as u8]));
         assert_eq!(level(&alice.tick()), None);
     }

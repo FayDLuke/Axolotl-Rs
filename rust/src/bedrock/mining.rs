@@ -174,15 +174,26 @@ impl Slot {
         self.swings = self.swings.wrapping_add(1);
         self.vitals.exhaust(0.005);
         self.wear_tool(false);
-        // The next target may have started with this same tool before
-        // durability was charged. Never transfer progress to another item.
-        if let Some(next) = &mut self.mining {
-            let hand = self.inventory.hand();
-            if next.hand == m.hand && hand.stack.count > 0 {
-                next.hand = hand;
+        self.refresh_mining_hand(m.hand);
+        true
+    }
+    // The same tool can change durability while mining (Mending or the
+    // previous queued break). Only update snapshots of that exact hand.
+    pub(super) fn refresh_mining_hand(&mut self, before: Hand) {
+        let after = self.inventory.hand();
+        if before == after || after.stack.count == 0 {
+            return;
+        }
+        if let Some(m) = &mut self.mining {
+            if m.hand == before {
+                m.hand = after;
             }
         }
-        true
+        if let Some(PendingBreak::Waiting(m, _)) = &mut self.pending_break {
+            if m.hand == before {
+                m.hand = after;
+            }
+        }
     }
     pub(super) fn advance_mining(&mut self, game: &Game) {
         // A held button can already be targeting the next block. Keep its

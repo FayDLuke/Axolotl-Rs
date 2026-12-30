@@ -69,7 +69,7 @@ impl Entity {
         }
     }
 
-    fn orb_tick(&mut self, players: &mut HashMap<uuid::Uuid, super::Slot>) -> bool {
+    fn orb_tick(&mut self, game: &Game, players: &mut HashMap<uuid::Uuid, super::Slot>) -> bool {
         let Payload::Orb { value, target } = &mut self.payload else {
             unreachable!()
         };
@@ -104,8 +104,7 @@ impl Entity {
             && (z - c).abs() < 0.425
             && (-0.25..1.8).contains(&(b - (y - EYE_HEIGHT)))
         {
-            s.xp.add(*value);
-            s.xp_cooldown = 2;
+            s.pickup_xp(game, *value);
             return false;
         }
         true
@@ -306,7 +305,7 @@ impl Game {
             e.step(&self.terrain);
             e.delay = e.delay.saturating_sub(1);
             if matches!(e.payload, Payload::Orb { .. }) {
-                return e.orb_tick(&mut players);
+                return e.orb_tick(self, &mut players);
             }
             if e.delay != 0 {
                 return true;

@@ -1,7 +1,9 @@
 //! ExperienceManager, ExperienceUtils and XpCommand.
 use super::{
     commands::{argument, by_prefix},
-    Game,
+    world::EYE_HEIGHT,
+    world_event::Kind,
+    Game, Slot,
 };
 
 pub(super) const MAX_LEVEL: i32 = 24791;
@@ -55,6 +57,31 @@ impl Experience {
             }
         }
         orbs
+    }
+}
+
+impl Slot {
+    pub(super) fn pickup_xp(&mut self, game: &Game, value: i32) {
+        self.xp_cooldown = 2;
+        let before = self.inventory.hand();
+        let remaining = std::sync::Arc::make_mut(&mut self.inventory).mend(value);
+        if remaining != value {
+            self.inventory_dirty = true;
+            self.refresh_mining_hand(before);
+        }
+        if remaining == 0 {
+            return;
+        }
+        let old = self.xp;
+        self.xp.add(remaining);
+        let mut pos = self.pose.position;
+        pos[1] -= EYE_HEIGHT;
+        if self.xp.level / 5 > old.level / 5 {
+            let volume = 0x1000_0000 * (self.xp.level.min(30) / 5);
+            game.emit(pos, Kind::Sound("levelup"), volume);
+        } else if self.xp.current() > old.current() {
+            game.emit(pos, Kind::Level(1051), 0);
+        }
     }
 }
 

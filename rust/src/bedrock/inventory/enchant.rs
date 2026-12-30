@@ -1,5 +1,5 @@
 //! Enchantment IDs from EnchantmentIds.php and limits from VanillaEnchantmentsInputs.php.
-use super::{Item, Packet};
+use super::{Inventory, Item, Packet, ARMOR, OFFHAND};
 use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +141,46 @@ impl Item {
     }
 }
 
+impl Inventory {
+    // ExperienceManager::onPickupXp chooses from *all* equipped durable
+    // Mending items, including undamaged ones. A book in hand is ineligible.
+    fn mending_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.selected as usize, OFFHAND]
+            .into_iter()
+            .chain(ARMOR..OFFHAND)
+            .filter(|&i| {
+                let stack = self.slots[i];
+                stack.count != 0
+                    && stack.item.level("mending") != 0
+                    && (stack.item.tool().is_some() || stack.item.armor().is_some())
+            })
+    }
+
+    // Consume two points of damage per orb point. An odd last point of
+    // damage costs one XP too. Unspent XP goes to the player.
+    pub(crate) fn mend(&mut self, points: i32) -> i32 {
+        let mut slots = [0; 6];
+        let mut count = 0;
+        for slot in self.mending_slots() {
+            slots[count] = slot;
+            count += 1;
+        }
+        let choice = match count {
+            0 => return points,
+            1 => 0,
+            _ => getrandom::u32().unwrap_or(0) as usize % count,
+        };
+        let stack = &mut self.slots[slots[choice]];
+        let repaired = i32::from(stack.item.damage).min(points.saturating_mul(2));
+        if repaired <= 0 {
+            return points;
+        }
+        stack.item.damage -= repaired as u16;
+        stack.request = 0;
+        points - (repaired + 1) / 2
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +197,44 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()?;
         Inventory::restore(selected, restored, offhand)
     }
+    #[test]
+    fn mending_consumes_only_needed_points_and_persists() -> anyhow::Result<()> {
+        let mut inv = Inventory::default();
+        assert_eq!(run(&mut inv, "give", "iron_pickaxe"), Ok(1));
+        for _ in 0..5 {
+            assert!(inv.wear(false));
+        }
+        assert_eq!(inv.mend(5), 5);
+        assert_eq!(run(&mut inv, "enchant", "mending"), Ok(1));
+        assert_eq!(inv.mend(2), 0);
+        assert_eq!(inv.hand().stack.item.damage, 1);
+        assert_eq!(inv.mend(7), 6);
+        assert_eq!(inv.mend(7), 7);
+        let restored = roundtrip(&inv)?;
+        assert_eq!(restored.hand().stack.item.damage, 0);
+        assert_eq!(restored.hand().stack.item.level("mending"), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mending_targets_equipped_durables_even_when_undamaged() {
+        let mut inv = Inventory::default();
+        assert_eq!(run(&mut inv, "give", "diamond_helmet"), Ok(1));
+        assert_eq!(run(&mut inv, "enchant", "mending"), Ok(1));
+        assert!(inv.equip_held(0, inv.hand().stack.item.id));
+        inv.wear_armor(12.);
+        assert_eq!(inv.slots[ARMOR].item.damage, 3);
+        assert_eq!(run(&mut inv, "give", "iron_pickaxe"), Ok(1));
+        assert_eq!(run(&mut inv, "enchant", "mending"), Ok(1));
+        assert_eq!(inv.mending_slots().collect::<Vec<_>>(), [0, ARMOR]);
+        inv.selected = 1;
+        assert_eq!(run(&mut inv, "give", "book 1"), Ok(1));
+        assert_eq!(run(&mut inv, "enchant", "mending"), Ok(1));
+        assert_eq!(inv.mending_slots().collect::<Vec<_>>(), [ARMOR]);
+        assert_eq!(inv.mend(4), 2);
+        assert_eq!(inv.slots[ARMOR].item.damage, 0);
+    }
+
     #[test]
     fn tool_stacks_durability_and_tags() -> anyhow::Result<()> {
         let mut inv = Inventory::default();
