@@ -12,7 +12,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat dan sebagian katalog | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
-| crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2 dan 174 resep manual atau otomatis | meja 3×3, sisa resep, furnace dan brewing |
+| crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 456 resep manual atau otomatis | sisa resep, furnace dan brewing |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
 | data | 99 | `bedrock/inventory/storage.rs`, `bedrock/terrain/storage.rs` dan generator registry | konversi data lama, entity, biome, item dan tag lengkap |
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
@@ -62,4 +62,5 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 - `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes HTTP dengan issuer lokal memeriksa token RS256, tanda tangan klien ES384, pencocokan identitas WebRTC dan konversi skin Persona sampai spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
 - `rust/src/raknet/tests.rs` menguji login dan spawn lewat sesi UDP terenkripsi dengan klien Rust, serta receipt saat retransmisi.
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
+- Klien aiortc di `rust/tests/webrtc_interop.py` juga memeriksa tag Sharpness V pada pedang, membaca ID resep dan stack dari paket server, lalu menukar satu oak log menjadi empat planks melalui transaksi buku resep.
 - Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji VPS dari klien Bedrock mencapai `phase=Ready` lalu timeout di `SCTP shapes` dengan 3.039 byte tertunda. Uji lokal `rust/tests/webrtc_interop.py` dengan aiortc dan relay pembatas ukuran datagram mencapai konfirmasi spawn setelah perubahan segmentasi. Hasil di HP pada jalur VPS tersebut belum terkonfirmasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.

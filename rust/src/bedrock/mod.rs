@@ -750,10 +750,9 @@ impl<'a> Session<'a> {
                     let kind = r.byte()?;
                     r.flag()?;
                     r.end()?;
-                    self.edit_inventory(|inv, _| inv.close_inventory(self.actor, &mut output))?;
-                    let mut ack = Packet::new(0x2f);
-                    ack.raw(&[window, kind, 0]);
-                    output.push(ack);
+                    self.edit_inventory(|inv, _| {
+                        inv.acknowledge_close(self.actor, window, kind, &mut output)
+                    })?;
                 }
                 0x1e if self.playing() => self.transaction(&mut r, &mut output)?,
                 0x24 if self.playing() => self.action(&mut r, &mut output)?,

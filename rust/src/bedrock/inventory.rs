@@ -18,7 +18,7 @@ const CURSOR: usize = MAIN;
 const ARMOR: usize = CURSOR + 1;
 const OFFHAND: usize = ARMOR + 4;
 const GRID: usize = OFFHAND + 1;
-const SIZE: usize = GRID + 4;
+const SIZE: usize = GRID + 9;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -154,11 +154,12 @@ impl Slot {
             expected: i32::from_le_bytes(r.take(4)?.try_into()?),
         })
     }
-    fn index(self) -> Result<usize> {
+    fn index(self, table: bool) -> Result<usize> {
         match (self.container, self.slot) {
             (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
             (59, 0) => Ok(CURSOR),
-            (13, 28..=31) => Ok(GRID + self.slot as usize - 28),
+            (13, 32..=40) if table => Ok(GRID + self.slot as usize - 32),
+            (13, 28..=31) if !table => Ok(GRID + self.slot as usize - 28),
             (6, 0..=3) => Ok(ARMOR + self.slot as usize),
             // The Bedrock client sometimes sends a different offhand slot.
             (34, _) => Ok(OFFHAND),
@@ -250,6 +251,8 @@ pub struct Inventory {
     slots: [Stack; SIZE],
     selected: u8,
     next_id: i32,
+    table: Option<super::Pos>,
+    window: u8,
 }
 impl Default for Inventory {
     fn default() -> Self {
@@ -257,6 +260,8 @@ impl Default for Inventory {
             slots: [Stack::default(); SIZE],
             selected: 0,
             next_id: 1,
+            table: None,
+            window: 1,
         }
     }
 }
@@ -292,6 +297,7 @@ impl Inventory {
         true
     }
     pub(super) fn take_on_death(&mut self) -> Vec<Stack> {
+        self.table = None;
         self.selected = 0;
         // Empty the cursor as well and keep next_id monotonic across respawns.
         self.slots
@@ -383,7 +389,7 @@ impl Inventory {
         let mut updates = Changes::new();
         let mut changed = [false; SIZE];
         let mut check = |slot: Slot| -> Result<usize> {
-            let index = slot.index()?;
+            let index = slot.index(self.table.is_some())?;
             let old = self.slots[index];
             ensure!(
                 old.id == slot.expected
@@ -404,7 +410,13 @@ impl Inventory {
         for action in &req.actions {
             match *action {
                 Action::Craft(id, reps, auto) if craft.is_none() && created.is_none() => {
-                    craft = Some(crafting::Craft::begin(id, reps, auto, &staged)?);
+                    craft = Some(crafting::Craft::begin(
+                        id,
+                        reps,
+                        auto,
+                        &staged,
+                        self.table.is_some(),
+                    )?);
                 }
                 Action::Consume(n, source) => {
                     let index = check(source)?;

@@ -207,6 +207,21 @@ impl Session<'_> {
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         let hand = player.inventory.hand();
+        if !player.dead
+            && player.mode != GameMode::Spectator
+            && hand.stack.item.id == item
+            && i32::from(hand.slot) == slot
+            && super::Inventory::is_workbench(terrain.get(pos))
+        {
+            player.eating = None;
+            if std::sync::Arc::make_mut(&mut player.inventory)
+                .open_workbench(pos, self.actor, out)
+                .is_err()
+            {
+                player.inventory_dirty = true;
+            }
+            return;
+        }
         let block = hand.placement(slot, item);
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)

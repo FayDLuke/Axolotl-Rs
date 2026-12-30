@@ -96,7 +96,8 @@ impl Inventory {
                 slot: match index {
                     OFFHAND => 0,
                     CURSOR => 120,
-                    GRID..=usize::MAX => (121 + index - GRID) as i8,
+                    GRID..=usize::MAX if index < GRID + 4 => (121 + index - GRID) as i8,
+                    GRID..=usize::MAX => (110 + index - GRID - 4) as i8,
                     ARMOR..OFFHAND => (100 + index - ARMOR) as i8,
                     _ => (index + 9) as i8,
                 },
@@ -132,6 +133,7 @@ impl Inventory {
                     match s.slot {
                         9..=44 => Some(s.slot as usize - 9),
                         120 => Some(CURSOR),
+                        110..=114 => Some(GRID + 4 + s.slot as usize - 110),
                         121..=124 => Some(GRID + s.slot as usize - 121),
                         100..=103 => Some(ARMOR + s.slot as usize - 100),
                         _ => None,

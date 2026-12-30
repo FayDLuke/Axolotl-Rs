@@ -1,4 +1,4 @@
-//! CraftingDataPacket and atomic personal-grid crafting for protocol 2259.
+//! CraftingDataPacket and atomic personal and workbench crafting for protocol 2259.
 use super::{Change, Inventory, Item, Packet, Reader, Stack, CURSOR, GRID, MAIN, SIZE};
 use anyhow::{ensure, Context, Result};
 use std::sync::LazyLock;
@@ -128,6 +128,11 @@ fn matches(input: &str, item: Item) -> bool {
         "#minecraft:planks" => {
             Item::by_block(item.block as i32).is_some_and(|(_, name)| name.ends_with("_planks"))
         }
+        "#minecraft:stone_tool_materials" => {
+            Item::by_block(item.block as i32).is_some_and(|(_, name)| {
+                matches!(name, "cobblestone" | "blackstone" | "cobbled_deepslate")
+            })
+        }
         "#minecraft:coals" => matches!(
             item.equipment_name(),
             Some("minecraft:coal" | "minecraft:charcoal")
@@ -139,32 +144,32 @@ fn matches(input: &str, item: Item) -> bool {
 impl Recipe {
     // Each manual-grid cell owes exactly one ingredient per repetition. Allow
     // mirrored and translated shapes, but never consume a substitute slot.
-    fn layout(&self, grid: &[Stack]) -> Option<[Option<usize>; 4]> {
+    fn layout(&self, grid: &[Stack], side: usize) -> Option<[Option<usize>; 9]> {
         if self.width == 0 {
-            let mut indices = [None; 4];
+            let mut indices = [None; 9];
             for (i, ingredient) in self.inputs.iter().enumerate() {
-                let cell =
-                    (0..4).find(|&j| indices[j].is_none() && matches(ingredient, grid[j].item))?;
+                let cell = (0..grid.len())
+                    .find(|&j| indices[j].is_none() && matches(ingredient, grid[j].item))?;
                 indices[cell] = Some(i);
             }
-            return (0..4)
+            return (0..grid.len())
                 .all(|j| indices[j].is_some() || grid[j].count == 0)
                 .then_some(indices);
         }
         let height = self.inputs.len() / self.width;
-        for x in 0..=2 - self.width {
-            for y in 0..=2 - height {
+        for x in 0..=side - self.width {
+            for y in 0..=side - height {
                 for reverse in [false, true] {
-                    let mut indices = [None; 4];
+                    let mut indices = [None; 9];
                     for (i, input) in self.inputs.iter().enumerate() {
                         if input.is_empty() {
                             continue;
                         }
                         let col = i % self.width;
                         let dx = if reverse { self.width - 1 - col } else { col };
-                        indices[2 * (y + i / self.width) + x + dx] = Some(i);
+                        indices[side * (y + i / self.width) + x + dx] = Some(i);
                     }
-                    if (0..4).all(|j| match indices[j] {
+                    if (0..grid.len()).all(|j| match indices[j] {
                         Some(i) => matches(self.inputs[i], grid[j].item),
                         None => grid[j].count == 0,
                     }) {
@@ -179,24 +184,37 @@ impl Recipe {
 
 pub(super) struct Craft {
     recipe: &'static Recipe,
-    cells: Option<[Option<usize>; 4]>,
-    owed: [u8; 4],
+    cells: Option<[Option<usize>; 9]>,
+    owed: [u8; 9],
     remaining: u16,
 }
 impl Craft {
-    pub fn begin(id: u32, reps: u8, auto: bool, slots: &[Stack; SIZE]) -> Result<Self> {
+    pub fn begin(
+        id: u32,
+        reps: u8,
+        auto: bool,
+        slots: &[Stack; SIZE],
+        table: bool,
+    ) -> Result<Self> {
         ensure!(id > 0 && reps > 0, "invalid craft");
         let recipe = RECIPES.get((id - 1) as usize).context("unknown recipe")?;
+        let side = if table { 3 } else { 2 };
+        ensure!(
+            recipe.width <= side
+                && recipe.inputs.len() <= side * side
+                && (recipe.width == 0 || recipe.inputs.len() / recipe.width <= side),
+            "requires a workbench"
+        );
         let cells = if auto {
             None
         } else {
             Some(
                 recipe
-                    .layout(&slots[GRID..])
+                    .layout(&slots[GRID..GRID + side * side], side)
                     .context("incorrect crafting grid")?,
             )
         };
-        let mut owed = [0; 4];
+        let mut owed = [0; 9];
         for (i, name) in recipe.inputs.iter().enumerate() {
             if !name.is_empty() {
                 owed[i] = reps;
@@ -230,7 +248,7 @@ impl Craft {
         anyhow::bail!("unexpected ingredient")
     }
     pub fn take(&mut self, n: u8) -> Result<Item> {
-        ensure!(self.owed == [0; 4], "unpaid craft");
+        ensure!(self.owed == [0; 9], "unpaid craft");
         self.remaining = self
             .remaining
             .checked_sub(u16::from(n))
@@ -238,11 +256,16 @@ impl Craft {
         Ok(self.recipe.output)
     }
     pub fn complete(&self) -> bool {
-        self.remaining == 0 && self.owed == [0; 4]
+        self.remaining == 0 && self.owed == [0; 9]
     }
 }
 
 impl Inventory {
+    pub(crate) fn is_workbench(id: i32) -> bool {
+        static TABLE: LazyLock<i32> =
+            LazyLock::new(|| Item::by_name("crafting_table").unwrap().block as i32);
+        id == *TABLE
+    }
     pub(super) fn recipe_packet() -> Packet {
         Packet(NETWORK.clone())
     }
@@ -261,7 +284,53 @@ impl Inventory {
         }
         Ok(())
     }
+    pub(crate) fn open_workbench(
+        &mut self,
+        pos: crate::bedrock::Pos,
+        actor: u32,
+        out: &mut Vec<Packet>,
+    ) -> Result<()> {
+        if self.table.is_some() {
+            return Ok(());
+        }
+        self.close_inventory(actor, out)?;
+        self.window = ((self.window + 1) % 100).max(1);
+        self.table = Some(pos);
+        let mut packet = Packet::new(0x2e);
+        packet.raw(&[self.window, 1]);
+        for coord in pos {
+            packet.int(coord);
+        }
+        packet.int(-1);
+        out.push(packet);
+        if self.slots[GRID..].iter().any(|s| s.count > 0) {
+            self.grid_packets(out);
+        }
+        Ok(())
+    }
+    pub(crate) fn acknowledge_close(
+        &mut self,
+        actor: u32,
+        id: u8,
+        kind: u8,
+        out: &mut Vec<Packet>,
+    ) -> Result<()> {
+        let current = self.table.is_some();
+        let id = if current && id == 255 {
+            self.window
+        } else {
+            id
+        };
+        if (current && id == self.window) || (!current && matches!(id, 0 | 255)) {
+            self.close_inventory(actor, out)?;
+        }
+        let mut ack = Packet::new(0x2f);
+        ack.raw(&[id, if current { 1 } else { kind }, 0]);
+        out.push(ack);
+        Ok(())
+    }
     pub(crate) fn close_inventory(&mut self, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
+        self.table = None;
         if self.slots[CURSOR].count != 0 || self.slots[GRID..].iter().any(|s| s.count != 0) {
             let mut next = self.clone();
             next.evacuate()?;
@@ -271,9 +340,36 @@ impl Inventory {
         Ok(())
     }
     pub(super) fn grid_packets(&self, out: &mut Vec<Packet>) {
-        for index in GRID..SIZE {
+        for index in GRID..GRID + if self.table.is_some() { 9 } else { 4 } {
             out.push(self.slot_packet(index));
         }
+    }
+}
+
+impl crate::bedrock::Slot {
+    // Check both on ticks and immediately before stack requests. A player
+    // cannot keep the larger grid after moving away or removing its block.
+    pub(crate) fn validate_workbench(&mut self, terrain: &crate::bedrock::Terrain) {
+        let Some(pos) = self.inventory.table else {
+            return;
+        };
+        if !self.dead
+            && self.mode != crate::config::GameMode::Spectator
+            && self.pose.reaches(pos, 8.)
+            && Inventory::is_workbench(terrain.get(pos))
+        {
+            return;
+        }
+        let inv = std::sync::Arc::make_mut(&mut self.inventory);
+        inv.table = None;
+        let mut next = inv.clone();
+        if next.evacuate().is_ok() {
+            *inv = next;
+        }
+        self.inventory_dirty = true;
+        let mut close = Packet::new(0x2f);
+        close.raw(&[inv.window, 1, 1]);
+        let _ = self.inbox.lock().unwrap().deliver(close, false);
     }
 }
 
@@ -339,7 +435,7 @@ mod tests {
             assert_eq!(inv.slots, before);
         }
         inv.slots.swap(GRID + 1, GRID + 2);
-        assert!(Craft::begin(id, 1, false, &inv.slots).is_err());
+        assert!(Craft::begin(id, 1, false, &inv.slots, false).is_err());
         inv.slots.swap(GRID + 1, GRID + 2);
         inv.apply(&request(2, 2, 8), false)?;
         assert_eq!(inv.slots[CURSOR].count, 8);
@@ -427,7 +523,7 @@ mod tests {
     }
     #[test]
     fn registry_matches_every_recipe() -> Result<()> {
-        assert_eq!(RECIPES.len(), 174);
+        assert_eq!(RECIPES.len(), 456);
         for r in RECIPES.iter() {
             for name in &r.inputs {
                 assert!(
@@ -435,7 +531,7 @@ mod tests {
                     "{name}"
                 );
             }
-            assert_eq!(r.output.limit(), 64);
+            assert!(r.count <= r.output.limit());
         }
         let mut r = Reader(&NETWORK);
         assert_eq!(r.uint()?, 0x34);
@@ -482,5 +578,108 @@ mod tests {
         assert_eq!(r.take(9)?, [0; 9]);
         assert!(r.flag()?);
         r.end()
+    }
+    #[test]
+    fn three_by_three_requires_live_workbench_and_close_returns_items() -> Result<()> {
+        use crate::bedrock::{world::AIR, Game, Player};
+        use std::sync::Arc;
+        let game = Game::new(&crate::config::Settings::parse("gamemode=survival").unwrap())?;
+        let player = Arc::new(Player {
+            name: "Crafter".into(),
+            uuid: uuid::Uuid::nil(),
+            skin: vec![],
+            xuid: String::new(),
+        });
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
+        let mut players = game.players.lock().unwrap();
+        let p = players.get_mut(&player.uuid).unwrap();
+        p.active = true;
+        let pos = [2, 4, 0];
+        let block = Item::by_name("crafting_table").unwrap().block as i32;
+        assert!(game.terrain.change(pos, AIR, block));
+        let recipe = recipe(
+            &["minecraft:diamond", "minecraft:diamond", "minecraft:stick"],
+            "diamond_sword",
+        );
+        let inv = Arc::make_mut(&mut p.inventory);
+        give(inv, "diamond 2");
+        give(inv, "stick 1");
+        let craft = || Request {
+            id: -1,
+            actions: vec![
+                Action::Craft(recipe, 1, true),
+                Action::Consume(2, slot(12, 0, 1)),
+                Action::Consume(1, slot(12, 1, 2)),
+                output(1),
+            ],
+        };
+        assert!(inv.apply(&craft(), false).is_err());
+        inv.open_workbench(pos, 1, &mut vec![])?;
+        let old = inv.window;
+        p.validate_workbench(&game.terrain);
+        assert!(p.inventory.table.is_some());
+        p.pose.position[0] = 25.;
+        p.validate_workbench(&game.terrain);
+        assert!(p.inventory.table.is_none());
+        p.pose.position[0] = 0.5;
+        let inv = Arc::make_mut(&mut p.inventory);
+        inv.open_workbench(pos, 1, &mut vec![])?;
+        inv.acknowledge_close(1, old, 1, &mut vec![])?;
+        assert_eq!(inv.table, Some(pos));
+        inv.apply(&craft(), false)?;
+        let sword = Item::by_name("diamond_sword").unwrap();
+        assert_eq!(inv.slots[CURSOR].item, sword);
+        assert!(game.terrain.change(pos, block, AIR));
+        p.validate_workbench(&game.terrain);
+        assert!(p.inventory.table.is_none());
+        assert_eq!(p.inventory.hand().stack.item, sword);
+        assert_eq!(p.inventory.slots[CURSOR].count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn mirrored_axe_shape_and_grid_limits() -> Result<()> {
+        let id = recipe(
+            &[
+                "#minecraft:planks",
+                "#minecraft:planks",
+                "#minecraft:planks",
+                "minecraft:stick",
+                "",
+                "minecraft:stick",
+            ],
+            "wooden_axe",
+        );
+        let mut inv = Inventory::default();
+        give(&mut inv, "oak_planks 3");
+        give(&mut inv, "stick 2");
+        assert!(slot(13, 40, 0).index(false).is_err());
+        assert!(slot(13, 28, 0).index(true).is_err());
+        inv.open_workbench([0; 3], 1, &mut vec![])?;
+        let mut moves = vec![];
+        for i in [1, 2, 5, 4, 7] {
+            let source = if [4, 7].contains(&i) { 1 } else { 0 };
+            moves.push(Action::Transfer(
+                1,
+                slot(12, source, 1 + i32::from(source)),
+                slot(13, 32 + i, 0),
+            ));
+        }
+        inv.apply(
+            &Request {
+                id: -1,
+                actions: moves,
+            },
+            false,
+        )?;
+        let mut actions = vec![Action::Craft(id, 1, false)];
+        for i in [1, 2, 5, 4, 7] {
+            actions.push(Action::Consume(1, slot(13, 32 + i, -1)));
+        }
+        actions.push(output(1));
+        inv.apply(&Request { id: -3, actions }, false)?;
+        assert_eq!(inv.slots[CURSOR].item, Item::by_name("wooden_axe").unwrap());
+        assert_eq!(inv.slots[CURSOR].count, 1);
+        Ok(())
     }
 }

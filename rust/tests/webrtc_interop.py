@@ -97,6 +97,46 @@ def read_uint(stream):
     raise ValueError("invalid varint")
 
 
+def oak_recipe(data):
+    """Read the shaped recipes published by the server, not the generated registry."""
+    stream = BytesIO(data)
+
+    def string():
+        return stream.read(read_uint(stream))
+
+    def signed():
+        n = read_uint(stream)
+        return (n >> 1) ^ -(n & 1)
+
+    for _ in range(read_uint(stream)):
+        string()
+        width, height = signed(), signed()
+        if read_uint(stream) != width * height:
+            raise ValueError("bad ingredient count")
+        ingredients = []
+        for _ in range(width * height):
+            if stream.read(1) == b"\x01":
+                string()
+                ingredients.append(string())
+            signed()
+            signed()
+        outputs = []
+        for _ in range(read_uint(stream)):
+            outputs.append((signed(), struct.unpack("<H", stream.read(2))[0]))
+            read_uint(stream)
+            signed()
+            string()
+        stream.read(16)
+        string()
+        signed()
+        if stream.read(4) != b"\x01\x01\x02\x00":
+            raise ValueError("unexpected unlock requirement")
+        net_id = read_uint(stream)
+        if ingredients == [b"minecraft:oak_log"] and outputs == [(5, 4)]:
+            return net_id
+    raise ValueError("missing oak planks recipe")
+
+
 def packets(data):
     stream = BytesIO(data)
     result = []
@@ -253,7 +293,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(packets(await batch(rx))[0][0], 7)
         send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
         for pid in (0x139, 0x0b, 0xa2, 0x1d):
-            self.assertEqual(packets(await batch(rx))[0][0], pid)
+            initial = packets(await batch(rx))
+            self.assertEqual(initial[0][0], pid)
+        recipe = oak_recipe(dict(initial)[0x34])
         send(reliable, b"\x45\x0c\x10")
         # Time sync packets can arrive before the radius reply on slower paths.
         radius = False
@@ -306,7 +348,38 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(extra, b"\xff\xff\x01\x0a\0\0\x09\x04\0ench\x0a\x01\0\0\0"
                                      b"\x02\x02\0id\x09\0\x02\x03\0lvl\x05\0" + bytes(10))
                     found = True
+        async with asyncio.timeout(6):
+            await self.craft_oak(proc, reliable, rx, recipe)
         self.assertEqual(relay.dropped, {relay.client, relay.server})
+
+    async def craft_oak(self, proc, reliable, rx, recipe):
+        proc.stdin.write(b"clear Interop\ngive Interop oak_log 1\n")
+        await proc.stdin.drain()
+        stack_id = 0
+        while not stack_id:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x31 and body.startswith(b"\0\x24" + struct.pack("<hH", 17, 1)):
+                    stream = BytesIO(body[6:])
+                    self.assertEqual(read_uint(stream), 0)
+                    self.assertEqual(stream.read(1), b"\x01")
+                    stack_id = read_uint(stream) >> 1
+        # Recipe book, consume the log in slot zero, move the result to slot one.
+        craft = bytes([11, 13]) + uint(recipe) + bytes([1, 0])
+        consume = bytes([5, 5, 1, 12, 0, 0]) + struct.pack("<i", stack_id)
+        take = bytes([0, 0, 4, 60, 0, 50]) + struct.pack("<i", -1) + bytes([12, 0, 1]) + bytes(4)
+        send(reliable, uint(0x93) + bytes([1, 1, 3]) + craft + consume + take + bytes(5))
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid != 0x94:
+                    continue
+                self.assertEqual(body[:8], bytes([1, 0, 1, 1, 1, 12, 0, 2]))
+                stream = BytesIO(body[8:])
+                for slot, count in [(0, 0), (1, 4)]:
+                    self.assertEqual(stream.read(4), bytes([slot, slot, count, 1]))
+                    self.assertEqual(read_uint(stream) > 0, count > 0)
+                    self.assertEqual(stream.read(4), bytes([0, 1, 0, 0]))
+                self.assertEqual(stream.read(), b"")
+                return
 
 
 if __name__ == "__main__":

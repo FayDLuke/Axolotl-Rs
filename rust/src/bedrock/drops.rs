@@ -291,6 +291,7 @@ impl Game {
                 // Keep a live player and their inventory intact if the entity pool is full.
                 slot.vitals.health = 1.0;
             }
+            slot.validate_workbench(&self.terrain);
             slot.advance_mining(&self.terrain);
         }
         let mut drops = self.drops.0.lock().unwrap();
@@ -348,6 +349,7 @@ impl Session<'_> {
         let slot = players
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
+        slot.validate_workbench(&self.game.terrain);
         let mut drops = self.game.drops.0.lock().unwrap();
         let capacity = if self.playing() && !slot.dead && slot.mode != GameMode::Spectator {
             (MAX_DROPS - drops.len()).min(32 - self.edits)

@@ -296,9 +296,9 @@ def creative(save_ids):
 
 
 def recipes(supported, lookup, save_ids):
-    """Personal grid recipes with a single concrete output."""
+    """Personal grid and workbench recipes with a single concrete output."""
     found = []
-    tags = {"minecraft:planks", "minecraft:coals"}
+    tags = {"minecraft:planks", "minecraft:coals", "minecraft:stone_tool_materials"}
     for kind in ("shaped", "shapeless"):
         for recipe in json.loads(read(f"recipes/{kind}_crafting.json")):
             if recipe["block"] != "crafting_table" or len(recipe["output"]) != 1:
@@ -314,10 +314,10 @@ def recipes(supported, lookup, save_ids):
             if kind == "shaped":
                 shape = recipe["shape"]
                 width = len(shape[0])
-                if len(shape) > 2 or width > 2:
+                if len(shape) > 3 or width > 3:
                     continue
                 inputs = [inputs[k] if k != " " else None for k in "".join(shape)]
-            if not 1 <= len(inputs) <= 4:
+            if not 1 <= len(inputs) <= 9:
                 continue
             names = []
             for entry in inputs:
@@ -336,7 +336,7 @@ def recipes(supported, lookup, save_ids):
             else:
                 if any(names):
                     found.append([width, names, output[2], output[1], result.get("count",1)])
-    print(f"Personal recipes: {len(found)}")
+    print(f"Crafting recipes: {len(found)}")
     (OUTPUT / "recipes.json").write_text("[\n" + ",\n".join(map(json.dumps,found)) + "\n]\n",encoding="utf8")
 
 

@@ -1736,3 +1736,24 @@ async fn food_start_and_finish_sync_metadata_and_effects() -> Result<()> {
         .any(|p| p.0.starts_with(&[0x31, 0, 36, 0, 0, 0, 0])));
     Ok(())
 }
+
+#[tokio::test]
+async fn workbench_open_and_close_packets() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+    player.tick();
+    game.targeted(None, "give", "Builder crafting_table 1");
+    let updates = player.tick();
+    let equipment = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let placement = wire::encode(&[place_block(&equipment[2..equipment.len() - 3], 3)])?;
+    let response = player.receive(&placement).await?;
+    let mut click = place_block(&response[0].0[5..], 3);
+    click.0[8] = 8; // y = 4, where the table was just placed
+    let open = player.receive(&wire::encode(&[click])?).await?;
+    assert_eq!(open[0].0, [0x2e, 2, 1, 6, 8, 0, 1]);
+    let mut close = Packet::new(0x2f);
+    close.raw(&[2, 1, 0]);
+    let ack = player.receive(&wire::encode(&[close])?).await?;
+    assert_eq!(ack[0].0, [0x2f, 2, 1, 0]);
+    Ok(())
+}
