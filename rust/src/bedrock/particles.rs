@@ -1,22 +1,8 @@
 //! ParticleCommand and LevelEventPacket::standardParticle.
-use super::{
-    inventory::Item,
-    teleport::coordinate,
-    wire::Packet,
-    world::{View, EYE_HEIGHT},
-    Game,
-};
-use tokio::sync::broadcast;
+use super::{inventory::Item, teleport::coordinate, world::EYE_HEIGHT, world_event::Kind, Game};
 
 const USAGE: &str = "Usage: /particle <name> <x y z> <dx dy dz> [count] [data]";
 const MAX_PARTICLES: usize = 512;
-
-#[derive(Clone, Copy)]
-pub(super) struct Particle {
-    id: i32,
-    position: [f32; 3],
-    data: i32,
-}
 
 fn color(value: &str) -> Option<i32> {
     let mut fields = value.split('_');
@@ -122,29 +108,9 @@ impl Game {
                 let n = u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]);
                 origin[i] + spread[i] * (f32::from(n) / 32767.5 - 1.)
             });
-            let _ = self.particles.send(Particle { id, position, data });
+            self.emit(position, Kind::Level(0x4000 | id), data);
         }
         Ok(format!("Spawned {count} {name} particles"))
-    }
-}
-
-pub(super) fn receive(rx: &mut broadcast::Receiver<Particle>, view: &View, out: &mut Vec<Packet>) {
-    for _ in 0..MAX_PARTICLES {
-        let effect = match rx.try_recv() {
-            Ok(p) => p,
-            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-            Err(_) => break,
-        };
-        if !view.contains(effect.position.map(|v| v.floor() as i32)) {
-            continue;
-        }
-        let mut p = Packet::new(0x19);
-        p.int(0x4000 | effect.id);
-        for v in effect.position {
-            p.float(v);
-        }
-        p.int(effect.data);
-        out.push(p);
     }
 }
 

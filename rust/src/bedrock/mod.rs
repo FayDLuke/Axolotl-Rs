@@ -38,6 +38,7 @@ mod particles;
 mod peers;
 mod player;
 mod profiles;
+mod world_event;
 use peers::{Peers, Pose};
 pub use profiles::Options as PlayerOptions;
 use std::sync::{
@@ -137,7 +138,7 @@ pub struct Game {
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
-    particles: broadcast::Sender<particles::Particle>,
+    world_events: broadcast::Sender<world_event::WorldEvent>,
     messages: broadcast::Sender<String>,
     access: RwLock<access::Access>,
 }
@@ -189,7 +190,7 @@ impl Game {
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
             access: RwLock::new(access::Access::open(std::path::Path::new("."), settings)?),
-            particles: broadcast::channel(1024).0,
+            world_events: broadcast::channel(1024).0,
             messages: broadcast::channel(128).0,
         })
     }
@@ -292,7 +293,7 @@ pub struct Session<'a> {
     items: drops::Visible,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
-    particles: Option<broadcast::Receiver<particles::Particle>>,
+    world_events: Option<broadcast::Receiver<world_event::WorldEvent>>,
     updates: broadcast::Receiver<terrain::BlockChange>,
     edits: usize,
     download: packs::Download,
@@ -352,7 +353,7 @@ impl<'a> Session<'a> {
             items: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
-            particles: None,
+            world_events: None,
             updates: game.terrain.subscribe(),
             edits: 0,
             download: Default::default(),
@@ -647,8 +648,8 @@ impl<'a> Session<'a> {
         } else {
             output.extend(self.view.tick(terrain));
         }
-        if let Some(rx) = &mut self.particles {
-            particles::receive(rx, &self.view, &mut output);
+        if let Some(rx) = &mut self.world_events {
+            world_event::receive(rx, &self.view, &mut output);
         }
         if let Some(rx) = &mut self.messages {
             for _ in 0..16 {
@@ -753,7 +754,7 @@ impl<'a> Session<'a> {
                         .get_mut(&player.uuid)
                         .unwrap()
                         .active = true;
-                    self.particles = Some(self.game.particles.subscribe());
+                    self.world_events = Some(self.game.world_events.subscribe());
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
                     output.push(player::metadata(

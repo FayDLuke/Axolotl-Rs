@@ -42,13 +42,11 @@ impl BlockChange {
         if self.after == AIR {
             // LevelEvent::PARTICLE_DESTROY plays both the material sound
             // and the debris effect. A separate break sound would double it.
-            let mut effect = Packet::new(0x19);
-            effect.int(2001);
-            for n in self.pos {
-                effect.float(n as f32 + 0.5);
-            }
-            effect.int(self.before);
-            out.push(effect);
+            out.push(super::world_event::level_event(
+                2001,
+                self.pos.map(|n| n as f32 + 0.5),
+                self.before,
+            ));
         }
     }
 }

@@ -3,7 +3,8 @@ use super::{
     inventory::{Hand, Item, Kind},
     wire::Packet,
     world::{self, View},
-    Game, Pos, Pose, Session, Slot, Terrain,
+    world_event::{level_event, Kind as Event},
+    Effects, Game, Pos, Pose, Session, Slot, Terrain,
 };
 use crate::config::GameMode;
 use std::collections::HashMap;
@@ -24,13 +25,15 @@ pub(super) struct Mining {
     original: i32,
     product: Option<Item>,
     hand: Hand,
-    ticks: u16,
-    // In fifths of a normal tick, so airborne players progress at 1/5 speed.
-    progress: u16,
-    grounded: bool,
+    face: i32,
+    base_rate: f64,
+    rate: f64,
+    progress: f64,
+    fx_delay: u8,
+    completed_ticks: u8,
 }
 impl Mining {
-    fn start(pos: Pos, original: i32, pose: Pose, terrain: &Terrain, hand: Hand) -> Option<Self> {
+    fn start(pos: Pos, original: i32, face: i32, hand: Hand) -> Option<Self> {
         // BlockBreakInfo hardness * 20 ticks * 1.5 when harvestable, * 5 otherwise.
         let held = hand.stack.item;
         let silk = held.level("silk_touch") != 0;
@@ -66,16 +69,36 @@ impl Mining {
                 }
             }
         };
-        let ticks = base.div_ceil(held.mining_speed(kind));
+        let base_rate = f64::from(held.mining_speed(kind)) / f64::from(base);
         Some(Self {
             pos,
             original,
             hand,
             product,
-            ticks,
-            progress: 0,
-            grounded: on_ground(pose, terrain),
+            face,
+            base_rate,
+            rate: base_rate,
+            progress: 0.,
+            fx_delay: 0,
+            completed_ticks: 0,
         })
+    }
+    // SurvivalBlockBreakHandler::calculateBreakProgressPerTick. Apply
+    // modifiers before rounding so a changing effect preserves prior work.
+    fn update_rate(&mut self, grounded: bool, effects: &Effects) {
+        let haste = effects.level(3) as i32;
+        let fatigue = effects.level(4) as i32;
+        let mut rate = self.base_rate;
+        if !grounded {
+            rate /= 5.;
+        }
+        if haste > 0 {
+            rate *= (1. + 0.2 * f64::from(haste)) * 1.2_f64.powi(haste);
+        }
+        if fatigue > 0 {
+            rate *= 0.21_f64.powi(fatigue);
+        }
+        self.rate = rate.min(1.);
     }
     fn advance(&mut self, slot: &Slot, terrain: &Terrain) -> bool {
         if !slot.active
@@ -84,23 +107,41 @@ impl Mining {
             || self.hand != slot.inventory.hand()
             || !slot.pose.reaches(self.pos, 7.0)
             || terrain.get(self.pos) != self.original
-            || self.progress > self.ticks * 5 + 200
+            || self.completed_ticks >= 40
         {
             return false;
         }
-        self.grounded = on_ground(slot.pose, terrain);
-        self.progress += if self.grounded { 5 } else { 1 };
+        self.update_rate(on_ground(slot.pose, terrain), &slot.effects);
+        if self.complete() {
+            self.completed_ticks += 1;
+        } else {
+            self.progress += self.rate;
+        }
         true
     }
     fn near_completion(&self) -> bool {
-        let per_tick = if self.grounded { 5 } else { 1 };
-        self.progress + MAX_LEAD_TICKS * per_tick >= self.ticks * 5
+        self.progress + f64::from(MAX_LEAD_TICKS) * self.rate >= 1. - 1e-12
     }
     fn complete(&self) -> bool {
-        self.progress >= self.ticks * 5
+        self.progress >= 1. - 1e-12
     }
     fn speed(&self) -> i32 {
-        65535 / (i32::from(self.ticks) * if self.grounded { 1 } else { 5 })
+        (65535. * self.rate) as i32
+    }
+    fn punch(&mut self, game: &Game) -> bool {
+        if self.complete() {
+            return false;
+        }
+        if self.fx_delay > 0 {
+            self.fx_delay -= 1;
+            return false;
+        }
+        self.fx_delay = 4;
+        let pos = self.pos.map(|n| n as f32);
+        // This server negotiates indexed block IDs, not hashed IDs.
+        game.emit(pos, Event::Level(2014), self.original | (self.face << 24));
+        game.emit(pos, Event::Sound("hit"), self.original);
+        true
     }
 }
 pub(super) fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
@@ -130,6 +171,7 @@ impl Slot {
         if !game.harvest(m.pos, m.original, m.product) {
             return false;
         }
+        self.swings = self.swings.wrapping_add(1);
         self.vitals.exhaust(0.005);
         self.wear_tool(false);
         // The next target may have started with this same tool before
@@ -158,7 +200,14 @@ impl Slot {
             return;
         }
         if let Some(mut m) = self.mining {
-            self.mining = m.advance(self, &game.terrain).then_some(m);
+            if !m.advance(self, &game.terrain) {
+                self.mining = None;
+                return;
+            }
+            if m.punch(game) {
+                self.swings = self.swings.wrapping_add(1);
+            }
+            self.mining = Some(m);
         }
     }
 }
@@ -173,7 +222,7 @@ impl Session<'_> {
             }
             return;
         }
-        if !matches!(action, 0 | 26 | 27)
+        if !matches!(action, 0 | 18 | 26 | 27)
             || !(0..6).contains(&face)
             || self.edits >= 32
             || !self.can_reach(pos)
@@ -184,6 +233,12 @@ impl Session<'_> {
         let mut players = self.game.players.lock().unwrap();
         let slot = players.get_mut(&uuid).unwrap();
         if slot.dead {
+            return;
+        }
+        if action == 18 {
+            if let Some(m) = slot.mining.as_mut().filter(|m| m.pos == pos) {
+                m.face = face;
+            }
             return;
         }
         let terrain = &self.game.terrain;
@@ -198,7 +253,10 @@ impl Session<'_> {
                     .mining
                     .is_some_and(|m| m.pos == pos && m.original == block && m.hand == hand)
             {
-                slot.mining = Mining::start(pos, block, slot.pose, terrain, hand);
+                slot.mining = Mining::start(pos, block, face, hand);
+                if let Some(m) = &mut slot.mining {
+                    m.update_rate(on_ground(slot.pose, terrain), &slot.effects);
+                }
             }
             return;
         }
@@ -233,13 +291,7 @@ impl Session<'_> {
 }
 
 fn event(id: i32, pos: Pos, speed: i32) -> Packet {
-    let mut p = Packet::new(0x19);
-    p.int(id);
-    for n in pos {
-        p.float(n as f32)
-    }
-    p.int(speed);
-    p
+    level_event(id, pos.map(|n| n as f32), speed)
 }
 
 #[derive(Default)]
@@ -283,38 +335,22 @@ mod tests {
     use std::sync::Arc;
     #[test]
     fn stone_harvest_and_silk_touch() {
-        let terrain = Terrain::default();
         let stone = Item::by_name("stone").unwrap();
-        let mine = |inv: &Inventory| {
-            Mining::start(
-                [0, 3, 0],
-                stone.block as i32,
-                Pose::default(),
-                &terrain,
-                inv.hand(),
-            )
-            .unwrap()
-        };
+        let mine =
+            |inv: &Inventory| Mining::start([0, 3, 0], stone.block as i32, 1, inv.hand()).unwrap();
         let mut inv = Inventory::default();
         assert_eq!(mine(&inv).product, None);
         inv.apply_command(Change::parse("give", "diamond_pickaxe").unwrap())
             .unwrap();
-        assert_eq!(mine(&inv).ticks, 6);
+        assert_eq!((1. / mine(&inv).rate).ceil() as u16, 6);
         assert_eq!(mine(&inv).product, Item::by_name("cobblestone"));
         inv.apply_command(Change::parse("enchant", "efficiency 5").unwrap())
             .unwrap();
         inv.apply_command(Change::parse("enchant", "silk_touch").unwrap())
             .unwrap();
-        assert_eq!(mine(&inv).ticks, 2);
+        assert_eq!((1. / mine(&inv).rate).ceil() as u16, 2);
         assert_eq!(mine(&inv).product, Some(stone));
-        let grass = Mining::start(
-            [0, 3, 0],
-            world::GRASS_BLOCK,
-            Pose::default(),
-            &terrain,
-            inv.hand(),
-        )
-        .unwrap();
+        let grass = Mining::start([0, 3, 0], world::GRASS_BLOCK, 1, inv.hand()).unwrap();
         assert_eq!(grass.product.unwrap().block as i32, world::GRASS_BLOCK);
     }
     #[test]
@@ -343,13 +379,7 @@ mod tests {
             let mut players = game.players.lock().unwrap();
             let slot = players.get_mut(&player.uuid).unwrap();
             let [x, _, z] = slot.pose.block();
-            slot.mining = Mining::start(
-                [x, 3, z],
-                world::GRASS_BLOCK,
-                slot.pose,
-                &game.terrain,
-                slot.inventory.hand(),
-            );
+            slot.mining = Mining::start([x, 3, z], world::GRASS_BLOCK, 1, slot.inventory.hand());
             slot.advance_mining(&game);
             assert!(slot.mining.is_some());
         }

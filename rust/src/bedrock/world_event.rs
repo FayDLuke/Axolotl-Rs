@@ -1,0 +1,76 @@
+//! Transient events for viewers of a loaded chunk (Bedrock protocol 2259).
+use super::{wire::Packet, world::View, Game};
+use tokio::sync::broadcast;
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Level(i32),
+    Sound(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WorldEvent {
+    position: [f32; 3],
+    kind: Kind,
+    data: i32,
+}
+
+impl Game {
+    pub(super) fn emit(&self, position: [f32; 3], kind: Kind, data: i32) {
+        let _ = self.world_events.send(WorldEvent {
+            position,
+            kind,
+            data,
+        });
+    }
+}
+
+pub(super) fn level_event(id: i32, position: [f32; 3], data: i32) -> Packet {
+    let mut p = Packet::new(0x19);
+    p.int(id);
+    for n in position {
+        p.float(n);
+    }
+    p.int(data);
+    p
+}
+
+// LevelSoundEventPacket::nonActorSound. Protocol 2259 uses a string sound
+// name and a fixed-width little-endian actor ID, even for non-actor sounds.
+fn sound(name: &str, position: [f32; 3], data: i32) -> Packet {
+    let mut p = Packet::new(0x7b);
+    p.string(name);
+    for n in position {
+        p.float(n);
+    }
+    p.int(data);
+    p.string(":");
+    p.raw(&[0, 0]);
+    p.raw(&(-1i64).to_le_bytes());
+    p.raw(&[0]); // no fire position
+    p
+}
+
+pub(super) fn receive(
+    rx: &mut broadcast::Receiver<WorldEvent>,
+    view: &View,
+    out: &mut Vec<Packet>,
+) {
+    for _ in 0..512 {
+        let WorldEvent {
+            position,
+            kind,
+            data,
+        } = match rx.try_recv() {
+            Ok(p) => p,
+            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(_) => break,
+        };
+        if view.contains(position.map(|v| v.floor() as i32)) {
+            out.push(match kind {
+                Kind::Level(id) => level_event(id, position, data),
+                Kind::Sound(name) => sound(name, position, data),
+            });
+        }
+    }
+}

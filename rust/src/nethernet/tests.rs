@@ -1085,6 +1085,113 @@ fn mining_input(actions: &[(i32, [i32; 3])]) -> Result<Vec<u8>> {
     wire::encode(&[p])
 }
 
+fn level_data(packets: &[Packet], id: i32) -> Result<Vec<i32>> {
+    let mut data = Vec::new();
+    for packet in packets.iter().filter(|p| p.0[0] == 0x19) {
+        let mut r = wire::Reader(&packet.0[1..]);
+        if r.int()? == id {
+            r.take(12)?;
+            data.push(r.int()?);
+            r.end()?;
+        }
+    }
+    Ok(data)
+}
+
+fn assert_sound(packet: &Packet, sound: &str, pos: [f32; 3], extra: i32) -> Result<()> {
+    let mut r = wire::Reader(&packet.0);
+    assert_eq!(r.uint()?, 0x7b);
+    assert_eq!(r.string()?, sound);
+    assert_eq!([r.float()?, r.float()?, r.float()?], pos);
+    assert_eq!(r.int()?, extra);
+    assert_eq!(r.string()?, ":");
+    assert_eq!(r.take(2)?, [0, 0]);
+    assert_eq!(r.take(8)?, [255; 8]);
+    assert!(!r.flag()?);
+    r.end()
+}
+
+#[tokio::test]
+async fn mining_punch_tracks_face_cadence_and_viewers() -> Result<()> {
+    use crate::bedrock::world::GRASS_BLOCK;
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let pos = [3, 3, 0];
+    a.receive(&mining_input(&[(0, pos)])?).await?;
+    for tick in 1..=11 {
+        if tick == 2 {
+            let mut face = Packet::new(0x24);
+            face.raw(&[1, 36, 6, 6, 0, 0, 0, 0, 10]); // CRACK_BREAK, east
+            a.receive(&wire::encode(&[face])?).await?;
+        }
+        if tick == 7 {
+            a.receive(&block_action(1, 1, pos)?).await?;
+        }
+        game.tick_entities();
+        for (player, observer) in [(&mut a, false), (&mut b, true)] {
+            let packets = player.tick();
+            let hit = matches!(tick, 1 | 6);
+            let face = if tick == 1 { 1 } else { 5 };
+            assert_eq!(
+                level_data(&packets, 2014)?,
+                if hit {
+                    vec![GRASS_BLOCK | (face << 24)]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(packets.iter().any(|p| p.0[0] == 0x2c), observer && hit);
+            let sounds: Vec<_> = packets.iter().filter(|p| p.0[0] == 0x7b).collect();
+            assert_eq!(sounds.len(), usize::from(hit));
+            if hit {
+                assert_sound(sounds[0], "hit", [3., 3., 0.], GRASS_BLOCK)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mining_speed_changes_preserve_progress_and_limit_predictions() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    a.tick();
+    let pos = [3, 3, 0];
+    let start = block_action(1, 0, pos)?;
+    let finish = block_action(1, 26, pos)?;
+    a.receive(&start).await?;
+    assert_eq!(level_data(&a.tick(), 3600)?, [65535 / 18]);
+    for _ in 0..9 {
+        game.tick_entities();
+    }
+    game.targeted(None, "effect", "Alice haste infinite");
+    game.tick_entities();
+    assert_eq!(level_data(&a.tick(), 3602)?, [(65535. * 1.44 / 18.) as i32]);
+    for _ in 0..5 {
+        game.tick_entities();
+    }
+    // 9 normal + 6 boosted ticks are still just short of a full break.
+    assert!(a.receive(&finish).await?.is_empty());
+    game.tick_entities();
+    assert_eq!(level_data(&a.tick(), 2001)?.len(), 1);
+    game.targeted(None, "effect", "Alice clear");
+    game.targeted(None, "effect", "Alice mining_fatigue infinite");
+    let next = [4, 3, 0];
+    a.receive(&block_action(1, 0, next)?).await?;
+    assert_eq!(level_data(&a.tick(), 3600)?, [(65535. * 0.21 / 18.) as i32]);
+    for _ in 0..18 {
+        game.tick_entities();
+    }
+    let early = a.receive(&block_action(1, 26, next)?).await?;
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].0[0], 0x15);
+    assert!(level_data(&a.tick(), 2001)?.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn survival_prediction_waits_for_server_ticks_without_restoring_grass() -> Result<()> {
     use crate::bedrock::world::{AIR, GRASS_BLOCK};

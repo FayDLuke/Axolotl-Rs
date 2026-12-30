@@ -9,7 +9,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | Bagian | File PHP | Modul Rust dan perilaku yang tersedia | Pekerjaan tersisa |
 |---|---:|---|---|
 | root | 11 | `main.rs`, `config.rs` menjalankan loop 20 TPS, startup, shutdown dan sebagian konfigurasi | reload, pengelolaan memori, opsi server lainnya |
-| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog dan efek pecah blok | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
+| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog, efek pukulan dan pecah blok, Haste dan Mining Fatigue | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
 | crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 456 resep manual atau otomatis | sisa resep, furnace dan brewing |
