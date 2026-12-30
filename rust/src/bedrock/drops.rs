@@ -292,7 +292,7 @@ impl Game {
                 slot.vitals.health = 1.0;
             }
             slot.validate_workbench(&self.terrain);
-            slot.advance_mining(&self.terrain);
+            slot.advance_mining(self);
         }
         let mut drops = self.drops.0.lock().unwrap();
         drops.retain(|_, e| {

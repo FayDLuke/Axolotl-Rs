@@ -3,10 +3,20 @@ use super::{
     inventory::{Hand, Item, Kind},
     wire::Packet,
     world::{self, View},
-    Pos, Pose, Session, Slot, Terrain,
+    Game, Pos, Pose, Session, Slot, Terrain,
 };
 use crate::config::GameMode;
 use std::collections::HashMap;
+
+// Bedrock predicts the block disappearing on its own clock. Allow a short
+// lead, but never give the miner credit for ticks the server hasn't run.
+const MAX_LEAD_TICKS: u16 = 4;
+
+#[derive(Clone, Copy)]
+pub(super) enum PendingBreak {
+    Waiting(Mining, u16),
+    Correct(Pos),
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Mining {
@@ -67,6 +77,25 @@ impl Mining {
             grounded: on_ground(pose, terrain),
         })
     }
+    fn advance(&mut self, slot: &Slot, terrain: &Terrain) -> bool {
+        if !slot.active
+            || slot.dead
+            || slot.mode != GameMode::Survival
+            || self.hand != slot.inventory.hand()
+            || !slot.pose.reaches(self.pos, 7.0)
+            || terrain.get(self.pos) != self.original
+            || self.progress > self.ticks * 5 + 200
+        {
+            return false;
+        }
+        self.grounded = on_ground(slot.pose, terrain);
+        self.progress += if self.grounded { 5 } else { 1 };
+        true
+    }
+    fn near_completion(&self) -> bool {
+        let per_tick = if self.grounded { 5 } else { 1 };
+        self.progress + MAX_LEAD_TICKS * per_tick >= self.ticks * 5
+    }
     fn complete(&self) -> bool {
         self.progress >= self.ticks * 5
     }
@@ -91,21 +120,45 @@ impl Slot {
             self.inventory_dirty = true;
         }
     }
-    pub(super) fn advance_mining(&mut self, terrain: &Terrain) {
-        if let Some(m) = &mut self.mining {
-            if !self.active
-                || m.hand != self.inventory.hand()
-                || self.dead
-                || self.mode != GameMode::Survival
-                || !self.pose.reaches(m.pos, 7.0)
-                || terrain.get(m.pos) != m.original
-                || m.progress > m.ticks * 5 + 200
-            {
-                self.mining = None;
-                return;
+    pub(super) fn cancel_mining(&mut self) {
+        self.mining = None;
+        if let Some(PendingBreak::Waiting(m, _)) = self.pending_break {
+            self.pending_break = Some(PendingBreak::Correct(m.pos));
+        }
+    }
+    fn finish_mining(&mut self, game: &Game, m: Mining) -> bool {
+        if !game.harvest(m.pos, m.original, m.product) {
+            return false;
+        }
+        self.vitals.exhaust(0.005);
+        self.wear_tool(false);
+        // The next target may have started with this same tool before
+        // durability was charged. Never transfer progress to another item.
+        if let Some(next) = &mut self.mining {
+            let hand = self.inventory.hand();
+            if next.hand == m.hand && hand.stack.count > 0 {
+                next.hand = hand;
             }
-            m.grounded = on_ground(self.pose, terrain);
-            m.progress += if m.grounded { 5 } else { 1 };
+        }
+        true
+    }
+    pub(super) fn advance_mining(&mut self, game: &Game) {
+        // A held button can already be targeting the next block. Keep its
+        // start, but spend each server tick on at most one block.
+        if let Some(PendingBreak::Waiting(mut m, remaining)) = self.pending_break {
+            self.pending_break = if !m.advance(self, &game.terrain) {
+                Some(PendingBreak::Correct(m.pos))
+            } else if m.complete() {
+                (!self.finish_mining(game, m)).then_some(PendingBreak::Correct(m.pos))
+            } else if remaining > 1 {
+                Some(PendingBreak::Waiting(m, remaining - 1))
+            } else {
+                Some(PendingBreak::Correct(m.pos))
+            };
+            return;
+        }
+        if let Some(mut m) = self.mining {
+            self.mining = m.advance(self, &game.terrain).then_some(m);
         }
     }
 }
@@ -136,6 +189,9 @@ impl Session<'_> {
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
         let hand = slot.inventory.hand();
+        if matches!(slot.pending_break, Some(PendingBreak::Waiting(m, _)) if m.pos == pos) {
+            return;
+        }
         if action != 26 {
             if slot.mode == GameMode::Survival
                 && !slot
@@ -148,19 +204,25 @@ impl Session<'_> {
         }
         let changed = match slot.mode {
             GameMode::Creative => terrain.change(pos, block, world::AIR),
-            GameMode::Survival => slot.mining.take().is_some_and(|m| {
-                m.pos == pos
-                    && m.hand == hand
-                    && m.complete()
-                    && m.original == block
-                    && self.game.harvest(pos, block, m.product)
-            }),
+            GameMode::Survival => {
+                let Some(m) = slot.mining.filter(|m| m.pos == pos) else {
+                    out.push(terrain.update(pos));
+                    return;
+                };
+                slot.mining = None;
+                if m.hand != hand || m.original != block || slot.pending_break.is_some() {
+                    false
+                } else if m.complete() {
+                    slot.finish_mining(self.game, m)
+                } else if m.near_completion() {
+                    slot.pending_break = Some(PendingBreak::Waiting(m, MAX_LEAD_TICKS));
+                    return;
+                } else {
+                    false
+                }
+            }
             _ => false,
         };
-        if changed && slot.finite() {
-            slot.vitals.exhaust(0.005);
-            slot.wear_tool(false);
-        }
         drop(players);
         if changed {
             self.flush_changes(out);
@@ -288,13 +350,13 @@ mod tests {
                 &game.terrain,
                 slot.inventory.hand(),
             );
-            slot.advance_mining(&game.terrain);
+            slot.advance_mining(&game);
             assert!(slot.mining.is_some());
         }
         game.targeted(None, "clear", "Tester");
         let mut players = game.players.lock().unwrap();
         let slot = players.get_mut(&player.uuid).unwrap();
-        slot.advance_mining(&game.terrain);
+        slot.advance_mining(&game);
         assert!(slot.mining.is_none());
         Ok(())
     }

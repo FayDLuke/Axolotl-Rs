@@ -77,7 +77,7 @@ impl Game {
         }
         target.mode = mode;
         target.fall_distance = 0.;
-        target.mining = None;
+        target.cancel_mining();
         format!("Set {}'s game mode to {mode:?}", target.player.name)
     }
     fn command(&self, sender: &str, line: &str) -> Option<Packet> {

@@ -65,7 +65,7 @@ impl Game {
         slot.xp.level = 0;
         slot.xp.progress = 0.0;
         slot.dead = true;
-        slot.mining = None;
+        slot.cancel_mining();
         slot.eating = None;
         slot.inventory_dirty = true;
         let name = slot.player.name.clone();

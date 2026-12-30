@@ -105,6 +105,7 @@ struct Slot {
     spawn: Option<Pos>,
     teleport_id: u64,
     mining: Option<mining::Mining>,
+    pending_break: Option<mining::PendingBreak>,
     mode: GameMode,
     xp: Experience,
     vitals: Vitals,
@@ -249,6 +250,7 @@ impl Game {
                 spawn: None,
                 teleport_id: 0,
                 mining: None,
+                pending_break: None,
                 mode: acl.mode,
                 xp: Experience::default(),
                 vitals: Default::default(),
@@ -552,10 +554,16 @@ impl<'a> Session<'a> {
             let slots: Vec<_> = {
                 let mut players = self.game.players.lock().unwrap();
                 let slots = players.values().filter(|s| s.active).cloned().collect();
-                players
+                let me = players
                     .get_mut(&self.player.as_ref().unwrap().uuid)
-                    .unwrap()
-                    .inventory_dirty = false;
+                    .unwrap();
+                me.inventory_dirty = false;
+                if let Some(mining::PendingBreak::Correct(pos)) = me.pending_break {
+                    me.pending_break = None;
+                    if self.view.contains(pos) {
+                        output.push(terrain.update(pos));
+                    }
+                }
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {

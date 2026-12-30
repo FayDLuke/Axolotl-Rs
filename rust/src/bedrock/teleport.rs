@@ -57,7 +57,7 @@ impl Slot {
         self.pose = pose;
         self.fall_distance = 0.;
         self.teleport_id = self.teleport_id.wrapping_add(1);
-        self.mining = None;
+        self.cancel_mining();
     }
 }
 

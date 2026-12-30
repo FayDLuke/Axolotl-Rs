@@ -1068,6 +1068,135 @@ fn block_action(actor: u32, action: i32, pos: [i32; 3]) -> Result<Vec<u8>> {
     wire::encode(&[p])
 }
 
+fn mining_input(actions: &[(i32, [i32; 3])]) -> Result<Vec<u8>> {
+    let mut p = Packet::new(0x90);
+    for n in [0., 0., 0.5, 5.62, 0.5, 0., 0., 0.] {
+        p.float(n);
+    }
+    p.raw(&[0; 27]);
+    p.raw(&[1]);
+    p.uint(actions.len() as u32);
+    for &(action, [x, y, z]) in actions {
+        for n in [action, x, y, z, 1] {
+            p.int(n);
+        }
+    }
+    p.raw(&[0; 30]);
+    wire::encode(&[p])
+}
+
+#[tokio::test]
+async fn survival_prediction_waits_for_server_ticks_without_restoring_grass() -> Result<()> {
+    use crate::bedrock::world::{AIR, GRASS_BLOCK};
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let pos = [3, 3, 0];
+    a.receive(&mining_input(&[(0, pos)])?).await?;
+    for _ in 0..15 {
+        game.tick_entities();
+    }
+    // Bedrock repeats CONTINUE immediately before PREDICT. A release or
+    // duplicate prediction must not undo the submitted break.
+    let finish = mining_input(&[(27, pos), (26, pos)])?;
+    assert!(a.receive(&finish).await?.is_empty());
+    assert!(a.receive(&finish).await?.is_empty());
+    a.receive(&mining_input(&[(2, pos), (27, [4, 3, 0])])?)
+        .await?;
+    for _ in 0..2 {
+        game.tick_entities();
+        for s in [&mut a, &mut b] {
+            assert!(s.tick().iter().all(|p| !matches!(p.0[0], 0x15 | 0x0f)));
+        }
+    }
+    game.tick_entities();
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        let mut updates = packets.iter().filter(|p| p.0[0] == 0x15);
+        let mut r = wire::Reader(&updates.next().unwrap().0[1..]);
+        assert_eq!([r.int()?, r.int()?, r.int()?], pos);
+        assert_eq!(r.uint()?, AIR as u32);
+        assert!(updates.next().is_none());
+        let effects: Vec<_> = packets
+            .iter()
+            .filter(|p| p.0[0] == 0x19 && wire::Reader(&p.0[1..]).int().ok() == Some(2001))
+            .collect();
+        assert_eq!(effects.len(), 1);
+        assert_break(effects[0], [3.5, 3.5, 0.5], GRASS_BLOCK)?;
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0f).count(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn early_mining_rechecks_tool_and_corrects_only_the_miner() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let pos = [3, 3, 0];
+    let start = block_action(1, 0, pos)?;
+    let finish = block_action(1, 26, pos)?;
+    // Five ticks short is outside the queue. Keep the authoritative reply.
+    a.receive(&start).await?;
+    for _ in 0..13 {
+        game.tick_entities();
+    }
+    let rejected = a.receive(&finish).await?;
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].0[0], 0x15);
+    a.receive(&start).await?;
+    for _ in 0..14 {
+        game.tick_entities();
+    }
+    assert!(a.receive(&finish).await?.is_empty());
+    assert!(game
+        .targeted(None, "give", "Alice iron_shovel")
+        .contains("Gave 1"));
+    for _ in 0..5 {
+        game.tick_entities();
+    }
+    let miner = a.tick();
+    assert_eq!(miner.iter().filter(|p| p.0 == rejected[0].0).count(), 1);
+    assert!(!miner.iter().any(|p| p.0[0] == 0x0f));
+    assert!(!b.tick().iter().any(|p| matches!(p.0[0], 0x15 | 0x0f)));
+    assert!(!a.tick().iter().any(|p| p.0[0] == 0x15));
+    Ok(())
+}
+
+#[tokio::test]
+async fn consecutive_shovel_predictions_do_not_double_count_ticks_or_lose_tool() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    assert!(game
+        .targeted(None, "give", "Alice iron_shovel")
+        .contains("Gave 1"));
+    a.tick();
+    // An iron shovel needs three grounded ticks per grass block.
+    let first = [3, 3, 0];
+    let next = [4, 3, 0];
+    a.receive(&mining_input(&[(0, first)])?).await?;
+    game.tick_entities();
+    game.tick_entities();
+    assert!(a
+        .receive(&mining_input(&[(26, first), (27, next)])?)
+        .await?
+        .is_empty());
+    game.tick_entities();
+    assert_eq!(a.tick().iter().filter(|p| p.0[0] == 0x15).count(), 1);
+    game.tick_entities();
+    game.tick_entities();
+    assert!(a.receive(&mining_input(&[(26, next)])?).await?.is_empty());
+    game.tick_entities();
+    let packets = a.tick();
+    assert_eq!(packets.iter().filter(|p| p.0[0] == 0x15).count(), 1);
+    assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0f).count(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn mining_cracks_abort_and_single_drop() -> Result<()> {
     let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
