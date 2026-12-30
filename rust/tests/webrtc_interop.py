@@ -156,11 +156,9 @@ class Relay(asyncio.DatagramProtocol):
     def __init__(self, server, client):
         self.server = ("127.0.0.1", server)
         self.client = ("127.0.0.1", client)
-        self.active = False
+        self.server_udp_limit = None
         self.counts = {self.client: 0, self.server: 0}
         self.dropped = set()
-        self.restrict = False
-        self.oversized = 0
 
     def connection_made(self, transport):
         self.transport = transport
@@ -169,11 +167,11 @@ class Relay(asyncio.DatagramProtocol):
         if addr not in self.counts:
             return
         target = self.client if addr == self.server else self.server
-        if self.active and self.restrict and addr == self.server and len(data) > 1024:
-            self.oversized += 1
+        if (self.server_udp_limit is not None and addr == self.server
+                and len(data) > self.server_udp_limit):
             return
         delay = 0.035
-        if self.active and len(data) >= 800:
+        if self.server_udp_limit is not None and len(data) >= 700:
             self.counts[addr] += 1
             if self.counts[addr] == 2:
                 self.dropped.add(addr)
@@ -190,12 +188,12 @@ class Relay(asyncio.DatagramProtocol):
 
 class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_join(self):
-        await self.run_server(False)
+        await self.run_server(with_pack=False)
 
     async def test_constrained_pack_spawn_and_gameplay(self):
-        await self.run_server(True)
+        await self.run_server(with_pack=True)
 
-    async def run_server(self, restricted):
+    async def run_server(self, with_pack):
         with tempfile.TemporaryDirectory() as tmp:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -207,7 +205,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 "transport:\n  name: nethernet\n  nethernet:\n    ice-udp-mux: true\n"
                 f"    port-range: [{port}, {port}]\n    advertise-addresses: [127.0.0.1]\n")
             pack = None
-            if restricted:
+            if with_pack:
                 directory = Path(tmp, "resource_packs")
                 directory.mkdir()
                 directory.joinpath("resource_packs.yml").write_text(
@@ -234,6 +232,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 _, log = await asyncio.wait_for(proc.communicate(b"stop\n"), 5)
                 print(log.decode())
             self.assertEqual(proc.returncode, 0)
+            self.assertIn(b"SCTP registries acknowledged elapsed_ms=", log)
             self.assertIn(b"spawn confirmed by client", log)
 
     async def join(self, pc, port, proc, pack):
@@ -265,8 +264,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(event.wait() for event in opened))
         reliable.send(b"\0\x06\xc1\x01" + struct.pack(">I", protocol))
         self.assertEqual((await rx.get())[:4], b"\0\x0d\x8f\x01")
-        relay.restrict = pack is not None
-        relay.active = True
+        # At 944 bytes the old sender got through StartGame but stalled on
+        # the first pair of registry datagrams (2/29, 1758 bytes pending).
+        # Use a tighter path for the pack download and post-spawn traffic.
+        relay.server_udp_limit = 896 if pack else 944
         send(reliable, signed_login(protocol))
         self.assertEqual([pid for pid, _ in packets(await batch(rx))], [2, 6])
         if pack:
@@ -277,7 +278,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             stream = BytesIO(body)
             self.assertEqual(stream.read(read_uint(stream)), pack_id)
             size, count, total = struct.unpack("<IIQ", stream.read(16))
-            self.assertEqual((size, count, total), (192 * 1024, 2, len(original)))
+            self.assertEqual((size, count, total), (160 * 1024, 2, len(original)))
             self.assertEqual(stream.read(read_uint(stream)), hashlib.sha256(original).digest())
             received = bytearray()
             for index in range(count):

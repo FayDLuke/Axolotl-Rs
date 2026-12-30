@@ -120,20 +120,20 @@ impl TestPath {
             while let Ok((n, from)) = socket.recv_from(&mut buf).await {
                 let dest = if from == server {
                     if active.load(Ordering::Relaxed) {
-                        if n > 1024 {
+                        if n > 896 {
                             eprintln!("dropped oversized datagram {n}");
                             continue;
                         }
-                        // Lose the last DATA datagram of the fifth pair.
+                        // Lose the last DATA datagram of the third window.
                         // The sender must recover without restarting the
                         // NetherNet countdown or sending a second copy of the batch.
-                        if n > 800 {
+                        if n > 700 {
                             count += 1;
-                            if count == 10 {
+                            if count == 12 {
                                 lost = n;
                                 continue;
                             }
-                            if count == 11 {
+                            if count == 13 {
                                 let _ = report.take().unwrap().send((lost, n));
                             }
                         }
@@ -313,7 +313,7 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         let (id, mut fields) = wire::split(&metadata)?.pop().unwrap();
         assert_eq!(id, 0x52);
         assert_eq!(fields.string()?, ID);
-        assert_eq!(fields.take(4)?, (192 * 1024u32).to_le_bytes());
+        assert_eq!(fields.take(4)?, (160 * 1024u32).to_le_bytes());
         assert_eq!(fields.take(4)?, 2u32.to_le_bytes());
         let original = fs::read(resources.0.join("demo.mcpack"))?;
         assert_eq!(fields.take(8)?, (original.len() as u64).to_le_bytes());
@@ -366,10 +366,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(before, wire::decode(crate::bedrock::world::BEFORE)?);
         assert_eq!(wire::split(&before)?[0].0, 0x139);
         if let Some(path) = path.as_mut() {
-            // Fragment eleven is shorter than ten. A full-sized retransmit must
-            // precede it, even when the earlier fragments have been acknowledged.
+            // The last shapes fragment must be retransmitted before the
+            // smaller StartGame datagrams can leave the server.
             let (lost, next) = (&mut path.recovery).await?;
-            assert_eq!(lost, next, "final fragment sent before the tenth recovered");
+            assert_eq!(lost, next, "StartGame sent before shapes recovered");
         }
         let start = batch(&mut rx).await?;
         let (id, mut game) = wire::split(&start)?.pop().unwrap();

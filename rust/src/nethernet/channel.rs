@@ -9,15 +9,14 @@ pub const RELIABLE: &str = "ReliableDataChannel";
 pub const UNRELIABLE: &str = "UnreliableDataChannel";
 const MAX_PAYLOAD: usize = 256 * 9999;
 const MAX_SEGMENTS: usize = 255;
-// Limit the startup burst without imposing per-window round trips on normal
-// gameplay or on the already receipt-gated resource pack transfer.
-// Leave 128 bytes under a 1 KiB budget for the countdown and transport
-// headers. A pair of writes lets delayed-ACK peers respond to the second
-// message without having to wait for their acknowledgement timer.
-// Keep the same target after spawn. A successful spawn does not imply the
-// path can handle larger reliable messages during a registry or world update.
-const RELIABLE_PAYLOAD: usize = 896;
-const SPAWN_WINDOW: usize = 2;
+// With an 896-byte target the first two registry writes produced 945-byte
+// UDP datagrams, larger than the preceding shapes and StartGame writes.
+// Keep headroom on constrained paths for the whole session, including packs.
+const RELIABLE_PAYLOAD: usize = 768;
+// Two pairs let delayed-ACK peers recover after a lost window tail.
+// With just two writes, a reduced SCTP congestion window can serialize the
+// pair and leave each second write waiting for a retransmission timeout.
+const SPAWN_WINDOW: usize = 4;
 const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(12);
 
 // webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
@@ -124,15 +123,26 @@ impl Channel {
             packet.len()
         };
         let total = packet.len().div_ceil(size);
-        if let Delivery::PreSpawn { stage, trace, .. } = delivery {
+        let started = if let Delivery::PreSpawn {
+            stage,
+            trace,
+            deadline,
+        } = delivery
+        {
+            let now = tokio::time::Instant::now();
             trace.event(format_args!(
-                "SCTP {stage} segments={total} window={SPAWN_WINDOW}"
+                "SCTP {stage} segments={total} window={SPAWN_WINDOW} payload={size} bytes remaining_ms={}",
+                deadline.saturating_duration_since(now).as_millis()
             ));
-        }
+            Some(now)
+        } else {
+            None
+        };
         ensure!(
             self.inner.buffered_amount() + packet.len() + total <= 4194304,
             "send queue full"
         );
+        let elapsed_ms = || started.map_or(0, |t| t.elapsed().as_millis());
         for (i, part) in packet.chunks(size).enumerate() {
             let mut frame = Vec::with_capacity(part.len() + 1);
             frame.push((total - i - 1) as u8);
@@ -160,14 +170,15 @@ impl Channel {
                 continue;
             }
             // Preserve the original NetherNet countdown across windows.
-            // Each new pair still requires a receipt for the previous pair.
+            // Wait for the entire window before starting the next one.
             if tokio::time::timeout_at(deadline, self.drain())
                 .await
                 .is_err()
             {
                 trace.event(format_args!(
-                    "SCTP {stage} timeout queued={sent}/{total} pending bytes={}",
-                    self.inner.buffered_amount()
+                    "SCTP {stage} timeout queued={sent}/{total} pending bytes={} elapsed_ms={}",
+                    self.inner.buffered_amount(),
+                    elapsed_ms()
                 ));
                 anyhow::bail!("pre-spawn SCTP receipt timed out");
             }
@@ -175,9 +186,10 @@ impl Channel {
         match delivery {
             Delivery::Queue => {}
             Delivery::Receipt => self.drain().await,
-            Delivery::PreSpawn { stage, trace, .. } => {
-                trace.event(format_args!("SCTP {stage} acknowledged"))
-            }
+            Delivery::PreSpawn { stage, trace, .. } => trace.event(format_args!(
+                "SCTP {stage} acknowledged elapsed_ms={}",
+                elapsed_ms()
+            )),
         }
         Ok(())
     }
@@ -187,7 +199,7 @@ impl Transport for Channel {
     fn batch_budget(&self) -> usize {
         // Room for Bedrock framing, deflate expansion and the 255-segment
         // countdown, even for incompressible resource-pack contents.
-        (self.target * 220).clamp(1024, 192 * 1024)
+        (self.target * 220).clamp(1024, 160 * 1024)
     }
     fn trace_receive_timeout(&self, trace: JoinTrace) {
         trace.event(format_args!(
@@ -225,6 +237,17 @@ mod tests {
         assert_eq!(segment_size(1000, target, 500).unwrap(), 500);
         assert!(segment_size(255 * 500 + 1, target, 500).is_err());
         assert!(segment_size(0, target, 9999).is_err());
+    }
+    #[test]
+    fn startup_batches_leave_room_for_transport_headers() {
+        use crate::bedrock::world::{AFTER, BEFORE};
+        for batch in [BEFORE, AFTER] {
+            let size = segment_size(batch.len(), RELIABLE_PAYLOAD, 9999).unwrap();
+            // Allow an extra byte for the NetherNet countdown and up to
+            // 127 bytes for headers/padding on a path carrying 896 bytes.
+            assert!(size + 128 <= 896);
+            assert!(batch.len().div_ceil(size) <= MAX_SEGMENTS);
+        }
     }
     #[test]
     fn countdown_and_reset() {
