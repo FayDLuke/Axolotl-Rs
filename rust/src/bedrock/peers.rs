@@ -169,7 +169,7 @@ struct Visible {
 pub struct Peers {
     listed: HashMap<u32, Uuid>,
     dead: HashSet<u32>,
-    flags: HashMap<u32, (bool, bool)>,
+    flags: HashMap<u32, player::Flags>,
     hits: HashMap<u32, u64>,
     swings: HashMap<u32, u64>,
     visible: HashMap<u32, Visible>,
@@ -300,15 +300,9 @@ impl Peers {
                     }
                 }
             }
-            let invisible = slot.effects.invisible();
-            let eating = slot.eating.is_some();
-            if self
-                .flags
-                .insert(actor, (invisible, eating))
-                .unwrap_or_default()
-                != (invisible, eating)
-            {
-                output.push(player::metadata(actor, false, invisible, eating));
+            let flags = slot.flags();
+            if self.flags.insert(actor, flags).unwrap_or_default() != flags {
+                output.push(player::metadata(actor, false, flags));
             }
         }
     }

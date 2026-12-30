@@ -54,6 +54,8 @@ struct Data {
     rotation: [f32; 2],
     health: f32,
     #[serde(default)]
+    fire: i16,
+    #[serde(default)]
     absorption: f32,
     #[serde(default = "default_food", rename = "foodLevel")]
     food: i32,
@@ -194,6 +196,7 @@ impl Store {
         profile.spawn = data.spawn(world)?;
         profile.vitals = super::Vitals {
             health: data.health,
+            fire_ticks: data.fire,
             absorption: data.absorption,
             food_level: data.food,
             food_saturation_level: data.saturation,
@@ -282,6 +285,7 @@ impl Slot {
             xp_progress: self.xp.progress,
             xp_total: self.xp.lifetime,
             health: self.vitals.health,
+            fire: self.vitals.fire_ticks,
             absorption: self.vitals.absorption,
             food: self.vitals.food_level,
             saturation: self.vitals.food_saturation_level,
@@ -336,6 +340,7 @@ mod tests {
             last: 456,
             mode: 0,
             health: 20.0,
+            fire: 0,
             absorption: 0.,
             food: 20,
             saturation: 20.,

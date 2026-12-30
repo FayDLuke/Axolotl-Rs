@@ -61,6 +61,7 @@ impl Game {
     pub(super) fn die(&self, slot: &mut Slot) -> Result<(), &'static str> {
         self.drop_inventory(slot)?;
         slot.vitals.health = 0.0;
+        slot.vitals.fire_ticks = 0;
         slot.clear_effects(None);
         slot.xp.level = 0;
         slot.xp.progress = 0.0;

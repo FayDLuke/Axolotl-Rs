@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub(super) enum Cause {
     Melee,
     Fall,
+    FireTick,
     Void,
     Other,
 }
@@ -12,6 +13,7 @@ pub(super) enum Cause {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Vitals {
     pub health: f32,
+    pub fire_ticks: i16,
     pub absorption: f32,
     pub food_level: i32,
     pub food_saturation_level: f32,
@@ -24,6 +26,7 @@ impl Default for Vitals {
     fn default() -> Self {
         Self {
             health: 20.,
+            fire_ticks: 0,
             absorption: 0.,
             food_level: 20,
             food_saturation_level: 20.,
@@ -37,6 +40,7 @@ impl Default for Vitals {
 impl Vitals {
     pub fn valid(self) -> bool {
         (0.0..=1044.).contains(&self.health)
+            && self.fire_ticks >= 0
             && (0.0..=1024.).contains(&self.absorption)
             && (0..=20).contains(&self.food_level)
             && (0.0..=20.).contains(&self.food_saturation_level)
@@ -45,6 +49,7 @@ impl Vitals {
     }
     pub fn changed(self, mut previous: Self) -> bool {
         previous.food_tick_timer = self.food_tick_timer;
+        previous.fire_ticks = self.fire_ticks; // ONFIRE is metadata, not an attribute
         self != previous
     }
     pub fn heal(&mut self, points: f32) {
@@ -88,6 +93,29 @@ impl Slot {
     pub fn finite(&self) -> bool {
         matches!(self.mode, GameMode::Survival | GameMode::Adventure)
     }
+    pub(super) fn ignite(&mut self, seconds: i16) {
+        // Living::setOnFire truncates the reduction to whole seconds.
+        let protection = i32::from(self.inventory.fire_protection());
+        let seconds = i32::from(seconds);
+        let ticks = (seconds - seconds * protection * 15 / 100) * 20;
+        self.vitals.fire_ticks = self
+            .vitals
+            .fire_ticks
+            .max(ticks.min(i32::from(i16::MAX)) as i16);
+    }
+    fn tick_fire(&mut self) {
+        if self.vitals.fire_ticks <= 0 {
+            return;
+        }
+        if !self.finite() {
+            self.vitals.fire_ticks = 0;
+            return;
+        }
+        self.vitals.fire_ticks -= 1;
+        if self.vitals.fire_ticks % 20 == 0 && self.effects.level(12) == 0. {
+            self.hurt(1., Cause::FireTick);
+        }
+    }
     pub fn hurt(&mut self, amount: f32, cause: Cause) -> bool {
         if !self.finite() || self.dead || self.damage.protection != 0 || self.vitals.health <= 0. {
             return false;
@@ -110,7 +138,7 @@ impl Slot {
         } else {
             0
         };
-        let protection = self.inventory.protection(cause == Cause::Fall);
+        let protection = self.inventory.protection(cause);
         let damage = (amount - previous)
             * (1. - 0.04 * f32::from(defense))
             * (1. - reduction)
@@ -149,6 +177,10 @@ impl Slot {
         self.damage.protection = self.damage.protection.saturating_sub(1);
         self.damage.cooldown = self.damage.cooldown.saturating_sub(1);
         self.tick_food();
+        self.tick_fire();
+        if self.vitals.health <= 0. {
+            return;
+        }
         self.tick_effects();
         if !self.finite() || self.vitals.health <= 0. {
             return;

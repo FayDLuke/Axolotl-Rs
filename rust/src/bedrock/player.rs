@@ -2,9 +2,26 @@
 use super::{wire::Packet, Experience};
 use crate::config::GameMode;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Flags {
+    invisible: bool,
+    eating: bool,
+    burning: bool,
+}
+
+impl super::Slot {
+    pub(super) fn flags(&self) -> Flags {
+        Flags {
+            invisible: self.effects.invisible(),
+            eating: self.eating.is_some(),
+            burning: self.vitals.fire_ticks > 0,
+        }
+    }
+}
+
 // NetworkSession disables client prediction until the terrain is ready and
 // the local player acknowledges spawn. FLAGS is replaced as a whole.
-pub(super) fn metadata(actor: u32, waiting: bool, invisible: bool, eating: bool) -> Packet {
+pub(super) fn metadata(actor: u32, waiting: bool, state: Flags) -> Packet {
     const CAN_SHOW_NAMETAG: u64 = 1 << 14;
     const NO_AI: u64 = 1 << 16;
     const CAN_CLIMB: u64 = 1 << 19;
@@ -12,10 +29,13 @@ pub(super) fn metadata(actor: u32, waiting: bool, invisible: bool, eating: bool)
     const HAS_COLLISION: u64 = 1 << 48;
     const AFFECTED_BY_GRAVITY: u64 = 1 << 49;
     let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
-    if eating {
+    if state.burning {
+        flags |= 1;
+    }
+    if state.eating {
         flags |= 1 << 4;
     }
-    if invisible {
+    if state.invisible {
         flags = (flags & !CAN_SHOW_NAMETAG) | (1 << 5);
     }
     if waiting {

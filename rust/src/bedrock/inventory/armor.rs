@@ -1,4 +1,5 @@
 //! Armor slots, offhand and the observer equipment packets.
+use super::super::vitals::Cause;
 use super::{Inventory, Item, Packet, Stack, ARMOR, OFFHAND};
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -98,7 +99,14 @@ impl Inventory {
             .map(|a| a.1)
             .sum()
     }
-    pub(crate) fn protection(&self, fall: bool) -> f32 {
+    pub(crate) fn fire_protection(&self) -> u8 {
+        self.slots[ARMOR..OFFHAND]
+            .iter()
+            .map(|stack| stack.item.level("fire_protection"))
+            .max()
+            .unwrap_or(0)
+    }
+    pub(in crate::bedrock) fn protection(&self, cause: Cause) -> f32 {
         let factor = |level: u8, scale: f32| {
             if level == 0 {
                 0
@@ -112,7 +120,10 @@ impl Inventory {
                 continue;
             }
             total += factor(s.item.level("protection"), 0.75);
-            if fall {
+            if cause == Cause::FireTick {
+                total += factor(s.item.level("fire_protection"), 1.25);
+            }
+            if cause == Cause::Fall {
                 total += factor(s.item.level("feather_falling"), 2.5);
             }
         }
@@ -128,23 +139,54 @@ impl Inventory {
                 continue;
             };
             let cost = ((damage / 4.) as u16).clamp(1, max);
-            let level = u32::from(s.item.level("unbreaking"));
-            let wear = if level == 0 {
-                cost
-            } else {
-                (0..cost)
-                    .filter(|_| {
-                        getrandom::u32().unwrap_or(0) % 100 < 60
-                            || getrandom::u32().unwrap_or(0) <= u32::MAX / (level + 1)
-                    })
-                    .count() as u16
-            };
-            s.item.damage += wear;
-            s.request = 0;
-            if s.item.damage >= max {
-                *s = Stack::default();
-            }
+            wear_piece(s, cost, max);
         }
+    }
+
+    pub(crate) fn has_thorns(&self) -> bool {
+        self.slots[ARMOR..OFFHAND]
+            .iter()
+            .any(|s| s.item.level("thorns") != 0)
+    }
+
+    // Living::applyPostDamageEffects rolls independently for each surviving
+    // armor piece. Even a failed roll costs one extra durability.
+    pub(crate) fn thorns(&mut self, mut roll: impl FnMut(u32) -> u32) -> u16 {
+        let mut reflected = 0;
+        for s in &mut self.slots[ARMOR..OFFHAND] {
+            let level = s.item.level("thorns");
+            if level == 0 {
+                continue;
+            }
+            let Some((_, _, max)) = s.item.armor() else {
+                continue;
+            };
+            let triggered = roll(100) < u32::from(level) * 15;
+            if triggered {
+                reflected += 1 + roll(4) as u16;
+            }
+            wear_piece(s, if triggered { 3 } else { 1 }, max);
+        }
+        reflected
+    }
+}
+
+fn wear_piece(s: &mut Stack, cost: u16, max: u16) {
+    let level = u32::from(s.item.level("unbreaking"));
+    let wear = if level == 0 {
+        cost
+    } else {
+        (0..cost)
+            .filter(|_| {
+                getrandom::u32().unwrap_or(0) % 100 < 60
+                    || getrandom::u32().unwrap_or(0) <= u32::MAX / (level + 1)
+            })
+            .count() as u16
+    };
+    s.item.damage += wear;
+    s.request = 0;
+    if s.item.damage >= max {
+        *s = Stack::default();
     }
 }
 
@@ -153,7 +195,6 @@ mod tests {
     use super::*;
     use crate::bedrock::{
         inventory::{Action, Change, Request, Slot},
-        vitals::Cause,
         Game, Player,
     };
     use crate::config::Settings;
@@ -185,6 +226,25 @@ mod tests {
         )
         .is_ok()
     }
+    #[test]
+    fn thorns_chance_and_wear_are_per_piece() {
+        let mut inv = Inventory::default();
+        for (slot, name) in ["diamond_helmet", "diamond_chestplate"]
+            .into_iter()
+            .enumerate()
+        {
+            give(&mut inv, name);
+            inv.apply_command(Change::parse("enchant", "thorns 2").unwrap())
+                .unwrap();
+            assert!(transfer(&mut inv, 6, slot as u8));
+        }
+        let mut draws = [29, 2, 30].into_iter();
+        assert_eq!(inv.thorns(|_| draws.next().unwrap()), 3);
+        assert_eq!(inv.slots[ARMOR].item.damage, 3);
+        assert_eq!(inv.slots[ARMOR + 1].item.damage, 1);
+        assert_eq!(inv.thorns(|_| 0), 2);
+    }
+
     #[test]
     fn equipment_validation_sync_and_storage() -> anyhow::Result<()> {
         let mut inv = Inventory::default();

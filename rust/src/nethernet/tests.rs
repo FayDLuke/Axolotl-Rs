@@ -1978,6 +1978,93 @@ async fn hunger_absorption_resistance_and_regeneration() -> Result<()> {
     Ok(())
 }
 
+fn entity_flags(packets: &[Packet], actor: u32) -> Result<Option<u64>> {
+    for packet in packets.iter().filter(|p| p.0[0] == 0x27) {
+        let mut r = wire::Reader(&packet.0[1..]);
+        if r.uint()? == actor {
+            assert_eq!(r.take(4)?, [1, 0, 7, 7]);
+            return Ok(Some(r.ulong()? >> 1));
+        }
+    }
+    Ok(None)
+}
+
+#[tokio::test]
+async fn fire_aspect_attack_resistance_and_rejoin_sync() -> Result<()> {
+    let mut game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let dir = TempKey::new();
+    game.open_profiles(&dir.0, Default::default())?;
+    {
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+        for (cmd, args) in [
+            ("tp", "Bob 0.5 4 3.5"),
+            ("give", "Alice wooden_sword"),
+            ("enchant", "Alice fire_aspect"),
+            ("enchant", "Alice sharpness"),
+            ("effect", "Bob invisibility infinite"),
+            ("effect", "Bob fire_resistance 1"),
+        ] {
+            game.targeted(None, cmd, args);
+        }
+        alice.tick();
+        bob.tick();
+        let mut hit = Packet::new(0x1e);
+        hit.raw(&[0, 0, 3, 0, 2, 2, 0, 0]);
+        hit.raw(&310i16.to_le_bytes());
+        hit.raw(&[0; 30]);
+        let hit = wire::encode(&[hit])?;
+        alice.receive(&hit).await?;
+        let reply = bob.tick();
+        assert_eq!(current_attribute(&reply, "health"), Some(14.));
+        for packets in [reply, alice.tick()] {
+            let flags = entity_flags(&packets, 2)?.unwrap();
+            assert_eq!(flags & 33, 33); // invisible and on fire
+            assert_eq!(flags & (1 << 14), 0);
+            let sound = packets.iter().find(|p| p.0[0] == 0x7b).unwrap();
+            let mut r = wire::Reader(&sound.0[1..]);
+            assert_eq!(r.string()?, "attack.strong");
+            r.take(12)?;
+            assert_eq!(r.int()?, -1);
+            assert_eq!(r.string()?, "minecraft:player");
+            assert!(packets
+                .iter()
+                .any(|p| p.0 == [0x2c, 5, 2, 0, 0, 112, 65, 0, 0]));
+        }
+        for _ in 0..5 {
+            game.tick_entities();
+        }
+        alice.receive(&hit).await?;
+        let cooldown = bob.tick();
+        assert_eq!(current_attribute(&cooldown, "health"), None);
+        assert!(cooldown
+            .iter()
+            .any(|p| p.0.starts_with(b"\x7b\x0fattack.nodamage")));
+        for _ in 0..15 {
+            game.tick_entities();
+        }
+        assert_eq!(current_attribute(&bob.tick(), "health"), None);
+        for _ in 0..20 {
+            game.tick_entities();
+        }
+        assert_eq!(current_attribute(&bob.tick(), "health"), Some(13.));
+        drop(bob);
+        let mut bob = spawn_player(&game, "Bob", "b2", 3).await?;
+        assert_eq!(entity_flags(&bob.initial(), 3)?.unwrap() & 33, 33);
+        for _ in 0..39 {
+            game.tick_entities();
+        }
+        assert_eq!(current_attribute(&bob.tick(), "health"), Some(12.));
+        game.tick_entities();
+        let ending = bob.tick();
+        assert_eq!(entity_flags(&ending, 3)?.unwrap() & 33, 32);
+        // Natural hunger regeneration and the last burn both run on tick 80.
+        assert_eq!(current_attribute(&ending, "health"), Some(12.));
+    }
+    fs::remove_dir_all(&dir.0)?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn melee_respects_pvp_range_cooldown_and_hand() -> Result<()> {
     for pvp in ["off", "on"] {

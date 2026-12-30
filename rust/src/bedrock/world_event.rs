@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 pub(super) enum Kind {
     Level(i32),
     Sound(&'static str),
+    PlayerSound(&'static str),
+    Animation(u32, u8),
 }
 
 #[derive(Clone, Copy)]
@@ -37,14 +39,14 @@ pub(super) fn level_event(id: i32, position: [f32; 3], data: i32) -> Packet {
 
 // LevelSoundEventPacket::nonActorSound. Protocol 2259 uses a string sound
 // name and a fixed-width little-endian actor ID, even for non-actor sounds.
-fn sound(name: &str, position: [f32; 3], data: i32) -> Packet {
+fn sound(name: &str, entity: &str, position: [f32; 3], data: i32) -> Packet {
     let mut p = Packet::new(0x7b);
     p.string(name);
     for n in position {
         p.float(n);
     }
     p.int(data);
-    p.string(":");
+    p.string(entity);
     p.raw(&[0, 0]);
     p.raw(&(-1i64).to_le_bytes());
     p.raw(&[0]); // no fire position
@@ -69,7 +71,11 @@ pub(super) fn receive(
         if view.contains(position.map(|v| v.floor() as i32)) {
             out.push(match kind {
                 Kind::Level(id) => level_event(id, position, data),
-                Kind::Sound(name) => sound(name, position, data),
+                Kind::Sound(name) => sound(name, ":", position, data),
+                Kind::PlayerSound(name) => sound(name, "minecraft:player", position, data),
+                Kind::Animation(actor, action) => {
+                    super::combat::animation(actor, action, data as f32)
+                }
             });
         }
     }
