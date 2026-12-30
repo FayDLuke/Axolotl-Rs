@@ -246,12 +246,29 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Main,
+    Workbench(super::Pos),
+}
+
+impl Window {
+    fn kind(self) -> u8 {
+        match self {
+            Self::Main => 255, // WindowTypes::INVENTORY (-1 on the wire)
+            Self::Workbench(_) => 1,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Inventory {
     slots: [Stack; SIZE],
     selected: u8,
     next_id: i32,
-    table: Option<super::Pos>,
+    open: Option<Window>,
+    closing: Option<u8>,
+    deferred: Option<Window>,
     window: u8,
 }
 impl Default for Inventory {
@@ -260,7 +277,9 @@ impl Default for Inventory {
             slots: [Stack::default(); SIZE],
             selected: 0,
             next_id: 1,
-            table: None,
+            open: None,
+            closing: None,
+            deferred: None,
             window: 1,
         }
     }
@@ -297,7 +316,9 @@ impl Inventory {
         true
     }
     pub(super) fn take_on_death(&mut self) -> Vec<Stack> {
-        self.table = None;
+        self.open = None;
+        self.closing = None;
+        self.deferred = None;
         self.selected = 0;
         // Empty the cursor as well and keep next_id monotonic across respawns.
         self.slots
@@ -389,7 +410,7 @@ impl Inventory {
         let mut updates = Changes::new();
         let mut changed = [false; SIZE];
         let mut check = |slot: Slot| -> Result<usize> {
-            let index = slot.index(self.table.is_some())?;
+            let index = slot.index(self.table().is_some())?;
             let old = self.slots[index];
             ensure!(
                 old.id == slot.expected
@@ -415,7 +436,7 @@ impl Inventory {
                         reps,
                         auto,
                         &staged,
-                        self.table.is_some(),
+                        self.table().is_some(),
                     )?);
                 }
                 Action::Consume(n, source) => {

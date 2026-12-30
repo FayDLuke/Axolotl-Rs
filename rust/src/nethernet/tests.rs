@@ -822,7 +822,8 @@ async fn survival_placement_consumes_only_after_success() -> Result<()> {
     assert!(game
         .targeted(None, "clear", "Builder dirt 0")
         .contains("Found 1"));
-    assert_eq!(player.tick()[0].0[0], 0x15);
+    assert_eq!(response[1].0[0], 0x15);
+    assert!(!player.tick().iter().any(|p| p.0[0] == 0x15));
     let rejected = player.receive(&place).await?;
     assert_eq!(rejected[0].0[0], 0x15);
     assert_eq!(&rejected[1].0[7..9], &[1, 0]);
@@ -899,14 +900,17 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     // Place the selected block next to the players and check both clients.
     let wrapper = &change[0].0[2..change[0].0.len() - 3];
     let place = place_block(wrapper, 3);
-    assert!(bob.receive(&wire::encode(&[place])?).await?.is_empty());
+    let immediate = bob.receive(&wire::encode(&[place])?).await?;
     let added = alice.tick();
     assert_eq!(added.len(), 1);
-    assert_eq!(bob.tick()[0].0, added[0].0);
+    assert_eq!(immediate.len(), 1);
+    assert_eq!(immediate[0].0, added[0].0);
+    assert!(bob.tick().is_empty());
     let mut r = wire::Reader(&added[0].0);
     assert_eq!(r.uint()?, 0x15);
     assert_eq!([r.int()?, r.int()?, r.int()?], [3, 4, 0]);
-    assert_ne!(r.uint()?, crate::bedrock::world::AIR as u32);
+    let placed = r.uint()?;
+    assert_ne!(placed, crate::bedrock::world::AIR as u32);
     // PREDICT_DESTROY_BLOCK embedded in a PlayerAuthInput.
     let mut destroy = Packet::new(0x90);
     for value in [0.0, 0.0, 1.5, 5.62, 1.0, 0.0, 0.0, 0.0] {
@@ -918,8 +922,16 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
         destroy.int(value)
     }
     destroy.raw(&[0; 30]);
-    bob.receive(&wire::encode(&[destroy])?).await?;
+    let broken = bob.receive(&wire::encode(&[destroy])?).await?;
     let changes = alice.tick();
+    assert_eq!(broken.len(), 2);
+    assert_eq!(changes.len(), 3);
+    // This PlayerAuthInput also reset Bob's rotation.
+    assert_eq!(&changes[2].0[..2], &[0x13, 2]);
+    assert_eq!(broken[0].0, changes[0].0);
+    assert_eq!(broken[1].0, changes[1].0);
+    assert_break(&broken[1], [3.5, 4.5, 0.5], placed as i32)?;
+    assert!(!bob.tick().iter().any(|p| matches!(p.0[0], 0x15 | 0x19)));
     let mut r = wire::Reader(&changes[0].0);
     assert_eq!(r.take(4)?, [0x15, 6, 8, 0]);
     assert_eq!(r.uint()?, crate::bedrock::world::AIR as u32);
@@ -1035,6 +1047,15 @@ async fn drop_and_pickup_share_actor_and_respect_delay() -> Result<()> {
     Ok(())
 }
 
+fn assert_break(packet: &Packet, pos: [f32; 3], block: i32) -> Result<()> {
+    let mut r = wire::Reader(&packet.0);
+    assert_eq!(r.uint()?, 0x19);
+    assert_eq!(r.int()?, 2001);
+    assert_eq!([r.float()?, r.float()?, r.float()?], pos);
+    assert_eq!(r.int()?, block);
+    r.end()
+}
+
 fn block_action(actor: u32, action: i32, pos: [i32; 3]) -> Result<Vec<u8>> {
     let mut p = Packet::new(0x24);
     p.uint(actor);
@@ -1080,12 +1101,25 @@ async fn mining_cracks_abort_and_single_drop() -> Result<()> {
     for _ in 0..18 {
         game.tick_entities()
     }
-    assert!(a.receive(&finish).await?.is_empty());
-    assert_eq!(b.receive(&block_action(2, 26, grass)?).await?[0].0[0], 0x15);
-    for s in [&mut a, &mut b] {
+    let broken = a.receive(&finish).await?;
+    assert_eq!(broken.len(), 2);
+    assert_eq!(broken[0].0[0], 0x15);
+    assert_break(
+        &broken[1],
+        [3.5, 3.5, 0.5],
+        crate::bedrock::world::GRASS_BLOCK,
+    )?;
+    let stale = b.receive(&block_action(2, 26, grass)?).await?;
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0].0[0], 0x15);
+    for (s, expected) in [(&mut a, 0), (&mut b, 1)] {
         let packets = s.tick();
         assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0f).count(), 1);
-        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x15).count(), 1);
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x15).count(), expected);
+        assert_eq!(
+            packets.iter().filter(|p| p.0 == broken[1].0).count(),
+            expected
+        );
     }
     // Stand over the hole for the 10-tick pickup delay.
     let mut input = Packet::new(0x90);
@@ -1751,9 +1785,40 @@ async fn workbench_open_and_close_packets() -> Result<()> {
     click.0[8] = 8; // y = 4, where the table was just placed
     let open = player.receive(&wire::encode(&[click])?).await?;
     assert_eq!(open[0].0, [0x2e, 2, 1, 6, 8, 0, 1]);
+    let main = wire::encode(&[Packet(vec![0x21, 6, 1, 0])])?;
+    let wait = player.receive(&main).await?;
+    assert_eq!(wait.len(), 1);
+    assert_eq!(wait[0].0, [0x2f, 2, 1, 1]);
     let mut close = Packet::new(0x2f);
     close.raw(&[2, 1, 0]);
     let ack = player.receive(&wire::encode(&[close])?).await?;
     assert_eq!(ack[0].0, [0x2f, 2, 1, 0]);
+    assert_eq!(ack[1].0, [0x2e, 3, 255, 0, 0, 0, 2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn personal_inventory_checks_owner_and_window_ids() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let _a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    let packet = |bytes: &[u8]| wire::encode(&[Packet(bytes.to_vec())]);
+    for ignored in [[0x21, 4, 2, 0], [0x21, 6, 1, 0]] {
+        assert!(b.receive(&packet(&ignored)?).await?.is_empty());
+    }
+    assert!(b.receive(&packet(&[0x21, 6, 2, 1, 0])?).await.is_err());
+    let mut with_position = vec![0x21, 6, 2, 1];
+    with_position.extend([0; 12]);
+    let request = packet(&with_position)?;
+    let first = b.receive(&request).await?;
+    assert_eq!(first[0].0, [0x2e, 2, 255, 0, 0, 0, 4]);
+    assert!(b.receive(&request).await?.is_empty());
+    let rejected = b.receive(&packet(&[0x2f, 255, 255, 0])?).await?;
+    assert_eq!(rejected[0].0, [0x2f, 2, 255, 0]);
+    assert_eq!(b.receive(&request).await?[0].0[1], 3);
+    b.receive(&packet(&[0x2f, 2, 255, 0])?).await?;
+    assert!(b.receive(&request).await?.is_empty());
+    b.receive(&packet(&[0x2f, 3, 255, 0])?).await?;
+    assert_eq!(b.receive(&request).await?[0].0[1], 4);
     Ok(())
 }

@@ -161,7 +161,10 @@ impl Session<'_> {
             slot.vitals.exhaust(0.005);
             slot.wear_tool(false);
         }
-        if !changed {
+        drop(players);
+        if changed {
+            self.flush_changes(out);
+        } else {
             out.push(terrain.update(pos))
         }
     }

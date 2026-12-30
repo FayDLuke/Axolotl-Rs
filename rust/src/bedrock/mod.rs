@@ -291,7 +291,7 @@ pub struct Session<'a> {
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
     particles: Option<broadcast::Receiver<particles::Particle>>,
-    updates: broadcast::Receiver<Pos>,
+    updates: broadcast::Receiver<terrain::BlockChange>,
     edits: usize,
     download: packs::Download,
     phase: Phase,
@@ -497,6 +497,22 @@ impl<'a> Session<'a> {
     pub fn take_final(&self) -> Option<Packet> {
         self.inbox.lock().unwrap().take_final()
     }
+    // Successful local edits drain the same queue as the tick, so the
+    // acting client gets an immediate reply without a duplicate next tick.
+    fn flush_changes(&mut self, output: &mut Vec<Packet>) {
+        for _ in 0..256 {
+            match self.updates.try_recv() {
+                Ok(change) if self.view.contains(change.pos) => change.append(output),
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    self.view.refresh();
+                    self.updates = self.game.terrain.subscribe();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    }
     pub fn tick(&mut self) -> Vec<Packet> {
         let _span = self.game.timings.measure("session_tick");
         self.chat_budget = 2;
@@ -505,18 +521,7 @@ impl<'a> Session<'a> {
         let mut output = Vec::new();
         self.environment
             .sync(*terrain.environment.lock().unwrap(), &mut output);
-        for _ in 0..256 {
-            match self.updates.try_recv() {
-                Ok(pos) if self.view.contains(pos) => output.push(terrain.update(pos)),
-                Ok(_) => {}
-                Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                    self.view.refresh();
-                    self.updates = terrain.subscribe();
-                    break;
-                }
-                Err(_) => break,
-            }
-        }
+        self.flush_changes(&mut output);
         if self.playing() {
             self.inbox.lock().unwrap().drain(&mut output);
             let slots: Vec<_> = {
@@ -745,6 +750,20 @@ impl<'a> Session<'a> {
                     }
                 }
                 0x90 if self.playing() => self.input(&mut r, &mut output)?,
+                0x21 if self.playing() => {
+                    let action = r.byte()?;
+                    let target = r.ulong()?;
+                    if r.flag()? {
+                        for _ in 0..3 {
+                            r.float()?;
+                        }
+                    }
+                    r.end()?;
+                    // InteractPacket::ACTION_OPEN_INVENTORY targets the local actor.
+                    if action == 6 && target == u64::from(self.actor) {
+                        self.edit_inventory(|inv, _| inv.open_main(self.actor, &mut output))?;
+                    }
+                }
                 0x2f if self.playing() => {
                     let window = r.byte()?;
                     let kind = r.byte()?;

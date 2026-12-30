@@ -144,7 +144,7 @@ impl Inventory {
         } else if index >= GRID {
             (
                 124,
-                ((if self.table.is_some() { 32 } else { 28 }) + index - GRID) as u32,
+                ((if self.table().is_some() { 32 } else { 28 }) + index - GRID) as u32,
             )
         } else {
             (0, index as u32)

@@ -332,6 +332,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x27 and spawned:
                     initialized = True
         self.assertEqual(chunks, 113)
+        async with asyncio.timeout(6):
+            await self.inventory_and_break(reliable, rx)
         if pack:
             # Exercise a large, poorly compressible batch after the spawn ACK.
             proc.stdin.write(b"particle heart 0 5 0 4 1 4 512\n")
@@ -366,6 +368,31 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             await self.craft_oak(proc, reliable, rx, recipe)
         self.assertEqual(relay.dropped[relay.client], 1)
         self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+
+    async def inventory_and_break(self, reliable, rx):
+        async def response(first_id):
+            while True:
+                reply = packets(await batch(rx))
+                if reply[0][0] == first_id:
+                    return reply
+
+        # Open the actor's own inventory, close it, then open a fresh window.
+        for window in (2, 3):
+            send(reliable, bytes([0x21, 6, 1, 0]))
+            self.assertEqual(await response(0x2e), [(0x2e, bytes([window, 255, 0, 0, 0, 2]))])
+            send(reliable, bytes([0x2f, window, 255, 0]))
+            self.assertEqual(await response(0x2f), [(0x2f, bytes([window, 255, 0]))])
+
+        # Creative PlayerAuthInput predicting a grass break at (3, 3, 0).
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+        actions = bytes([1, 1, 52, 6, 6, 0, 2])
+        send(reliable, uint(0x90) + pose + bytes(27) + actions + bytes(30))
+        update = bytes([6, 6, 0]) + uint(19888) + bytes([3, 0])
+        effect = uint(2001 * 2) + struct.pack("<3f", 3.5, 3.5, 0.5) + uint(17307 * 2)
+        self.assertEqual(await response(0x15), [(0x15, update), (0x19, effect)])
+        # A repeated break only corrects the block. No second sound or debris.
+        send(reliable, bytes([0x24, 1, 52, 6, 6, 0, 0, 0, 0, 2]))
+        self.assertEqual(await response(0x15), [(0x15, update)])
 
     async def craft_oak(self, proc, reliable, rx, recipe):
         proc.stdin.write(b"clear Interop\ngive Interop oak_log 1\n")

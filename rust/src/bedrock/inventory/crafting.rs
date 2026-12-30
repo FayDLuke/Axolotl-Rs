@@ -1,5 +1,5 @@
 //! CraftingDataPacket and atomic personal and workbench crafting for protocol 2259.
-use super::{Change, Inventory, Item, Packet, Reader, Stack, CURSOR, GRID, MAIN, SIZE};
+use super::{Change, Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, SIZE};
 use anyhow::{ensure, Context, Result};
 use std::sync::LazyLock;
 
@@ -284,29 +284,66 @@ impl Inventory {
         }
         Ok(())
     }
+    pub(super) fn table(&self) -> Option<crate::bedrock::Pos> {
+        match self.open {
+            Some(Window::Workbench(pos)) => Some(pos),
+            _ => None,
+        }
+    }
+    pub(crate) fn open_main(&mut self, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
+        self.request_window(Window::Main, actor, out)
+    }
     pub(crate) fn open_workbench(
         &mut self,
         pos: crate::bedrock::Pos,
         actor: u32,
         out: &mut Vec<Packet>,
     ) -> Result<()> {
-        if self.table.is_some() {
+        self.request_window(Window::Workbench(pos), actor, out)
+    }
+    fn request_window(&mut self, next: Window, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
+        if self.open == Some(next) {
             return Ok(());
         }
-        self.close_inventory(actor, out)?;
-        self.window = ((self.window + 1) % 100).max(1);
-        self.table = Some(pos);
-        let mut packet = Packet::new(0x2e);
-        packet.raw(&[self.window, 1]);
-        for coord in pos {
-            packet.int(coord);
+        if let Some(current) = self.open {
+            self.close_inventory(actor, out)?;
+            out.push(self.begin_close(current));
         }
-        packet.int(-1);
+        // Bedrock can discard an open sent before it acknowledges the old close.
+        if self.closing.is_some() {
+            self.deferred = Some(next);
+            return Ok(());
+        }
+        if matches!(next, Window::Workbench(_)) {
+            self.close_inventory(actor, out)?;
+        }
+        self.window = ((self.window + 1) % 100).max(1);
+        self.open = Some(next);
+        let mut packet = Packet::new(0x2e);
+        packet.raw(&[self.window, next.kind()]);
+        match next {
+            Window::Main => {
+                packet.raw(&[0, 0, 0]);
+                packet.ulong(u64::from(actor) << 1); // signed actor unique ID
+            }
+            Window::Workbench(pos) => {
+                for coord in pos {
+                    packet.int(coord);
+                }
+                packet.int(-1);
+            }
+        }
         out.push(packet);
         if self.slots[GRID..].iter().any(|s| s.count > 0) {
             self.grid_packets(out);
         }
         Ok(())
+    }
+    fn begin_close(&mut self, current: Window) -> Packet {
+        self.closing = Some(current.kind());
+        let mut close = Packet::new(0x2f);
+        close.raw(&[self.window, current.kind(), 1]);
+        close
     }
     pub(crate) fn acknowledge_close(
         &mut self,
@@ -315,22 +352,29 @@ impl Inventory {
         kind: u8,
         out: &mut Vec<Packet>,
     ) -> Result<()> {
-        let current = self.table.is_some();
-        let id = if current && id == 255 {
+        // 255 means the client rejected the most recent window.
+        let active = self.open.map(Window::kind).or(self.closing);
+        let id = if active.is_some() && id == 255 {
             self.window
         } else {
             id
         };
-        if (current && id == self.window) || (!current && matches!(id, 0 | 255)) {
+        let matches = active.is_some() && id == self.window;
+        if (matches && self.open.is_some()) || (active.is_none() && matches!(id, 0 | 255)) {
             self.close_inventory(actor, out)?;
         }
         let mut ack = Packet::new(0x2f);
-        ack.raw(&[id, if current { 1 } else { kind }, 0]);
+        ack.raw(&[id, active.unwrap_or(kind), 0]);
         out.push(ack);
+        if matches && self.closing.take().is_some() {
+            if let Some(next) = self.deferred.take() {
+                self.request_window(next, actor, out)?;
+            }
+        }
         Ok(())
     }
     pub(crate) fn close_inventory(&mut self, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
-        self.table = None;
+        self.open = None;
         if self.slots[CURSOR].count != 0 || self.slots[GRID..].iter().any(|s| s.count != 0) {
             let mut next = self.clone();
             next.evacuate()?;
@@ -340,7 +384,7 @@ impl Inventory {
         Ok(())
     }
     pub(super) fn grid_packets(&self, out: &mut Vec<Packet>) {
-        for index in GRID..GRID + if self.table.is_some() { 9 } else { 4 } {
+        for index in GRID..GRID + if self.table().is_some() { 9 } else { 4 } {
             out.push(self.slot_packet(index));
         }
     }
@@ -350,7 +394,7 @@ impl crate::bedrock::Slot {
     // Check both on ticks and immediately before stack requests. A player
     // cannot keep the larger grid after moving away or removing its block.
     pub(crate) fn validate_workbench(&mut self, terrain: &crate::bedrock::Terrain) {
-        let Some(pos) = self.inventory.table else {
+        let Some(pos) = self.inventory.table() else {
             return;
         };
         if !self.dead
@@ -361,14 +405,13 @@ impl crate::bedrock::Slot {
             return;
         }
         let inv = std::sync::Arc::make_mut(&mut self.inventory);
-        inv.table = None;
+        inv.open = None;
         let mut next = inv.clone();
         if next.evacuate().is_ok() {
             *inv = next;
         }
         self.inventory_dirty = true;
-        let mut close = Packet::new(0x2f);
-        close.raw(&[inv.window, 1, 1]);
+        let close = inv.begin_close(Window::Workbench(pos));
         let _ = self.inbox.lock().unwrap().deliver(close, false);
     }
 }
@@ -617,21 +660,21 @@ mod tests {
         inv.open_workbench(pos, 1, &mut vec![])?;
         let old = inv.window;
         p.validate_workbench(&game.terrain);
-        assert!(p.inventory.table.is_some());
+        assert!(p.inventory.table().is_some());
         p.pose.position[0] = 25.;
         p.validate_workbench(&game.terrain);
-        assert!(p.inventory.table.is_none());
+        assert!(p.inventory.table().is_none());
         p.pose.position[0] = 0.5;
         let inv = Arc::make_mut(&mut p.inventory);
         inv.open_workbench(pos, 1, &mut vec![])?;
         inv.acknowledge_close(1, old, 1, &mut vec![])?;
-        assert_eq!(inv.table, Some(pos));
+        assert_eq!(inv.table(), Some(pos));
         inv.apply(&craft(), false)?;
         let sword = Item::by_name("diamond_sword").unwrap();
         assert_eq!(inv.slots[CURSOR].item, sword);
         assert!(game.terrain.change(pos, block, AIR));
         p.validate_workbench(&game.terrain);
-        assert!(p.inventory.table.is_none());
+        assert!(p.inventory.table().is_none());
         assert_eq!(p.inventory.hand().stack.item, sword);
         assert_eq!(p.inventory.slots[CURSOR].count, 0);
         Ok(())

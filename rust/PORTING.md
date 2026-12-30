@@ -9,7 +9,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | Bagian | File PHP | Modul Rust dan perilaku yang tersedia | Pekerjaan tersisa |
 |---|---:|---|---|
 | root | 11 | `main.rs`, `config.rs` menjalankan loop 20 TPS, startup, shutdown dan sebagian konfigurasi | reload, pengelolaan memori, opsi server lainnya |
-| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat dan sebagian katalog | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
+| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog dan efek pecah blok | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
 | crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 456 resep manual atau otomatis | sisa resep, furnace dan brewing |
@@ -18,7 +18,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
-| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, armor dan totem di offhand | window, item offhand lain dan container |
+| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor dan totem di offhand | item offhand lain dan container lainnya |
 | item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment. `bedrock/food.rs` menangani 38 makanan | makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
@@ -62,5 +62,5 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 - `rust/src/nethernet/tests.rs` menguji WebRTC loopback, transfer pack, penolakan versi lama, login dan spawn. Tes HTTP dengan issuer lokal memeriksa token RS256, tanda tangan klien ES384, pencocokan identitas WebRTC dan konversi skin Persona sampai spawn. Tes gameplay tambahan memakai sesi Bedrock di memori, termasuk dua pemain dan pemulihan profil.
 - `rust/src/raknet/tests.rs` menguji login dan spawn lewat sesi UDP terenkripsi dengan klien Rust, serta receipt saat retransmisi.
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
-- Klien aiortc di `rust/tests/webrtc_interop.py` juga memeriksa tag Sharpness V pada pedang, membaca ID resep dan stack dari paket server, lalu menukar satu oak log menjadi empat planks melalui transaksi buku resep.
-- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Pada uji VPS dengan target 768 byte dan jendela tetap, `shapes` kehabisan waktu dengan 2.280 byte tertunda. Relay aiortc yang membuang tiga datagram berturut-turut membuat build lama menunggu retransmisi, tetapi tidak mereproduksi timeout 30 detik. Dengan jendela geser, klien lokal menerima segmen kelima sebelum retransmisi dan mengonfirmasi spawn. Penyebab pada jalur VPS dan hasil di HP belum terkonfirmasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.
+- Klien aiortc di `rust/tests/webrtc_interop.py` juga memeriksa buka-tutup inventory, perubahan blok, event suara dan serpihan, serta tag Sharpness V pada pedang, membaca ID resep dan stack dari paket server, lalu menukar satu oak log menjadi empat planks melalui transaksi buku resep.
+- Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji Bedrock pada HP yang terhubung ke VPS menggunakan NetherNet (`f7be059d9`) sudah mencapai spawn, chat dan penghancuran blok. Log putus setelah chat sesuai dengan pemain keluar. Pengujian lokal memeriksa paket inventory dan efek blok. Tampilan, suara dan respons aksi pada HP setelah perubahan ini masih perlu diverifikasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.

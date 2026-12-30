@@ -28,10 +28,35 @@ pub(super) struct Counts {
     pub dirty_chunks: usize,
 }
 
+// Keep both states from the successful edit. A later edit may have already
+// replaced the block by the time another viewer processes this notification.
+#[derive(Clone, Copy)]
+pub(super) struct BlockChange {
+    pub pos: Pos,
+    before: i32,
+    after: i32,
+}
+impl BlockChange {
+    pub fn append(self, out: &mut Vec<Packet>) {
+        out.push(block_update(self.pos, self.after));
+        if self.after == AIR {
+            // LevelEvent::PARTICLE_DESTROY plays both the material sound
+            // and the debris effect. A separate break sound would double it.
+            let mut effect = Packet::new(0x19);
+            effect.int(2001);
+            for n in self.pos {
+                effect.float(n as f32 + 0.5);
+            }
+            effect.int(self.before);
+            out.push(effect);
+        }
+    }
+}
+
 pub struct Terrain {
     pub(super) environment: Mutex<Environment>,
     chunks: Mutex<HashMap<Coords, Edits>>,
-    updates: broadcast::Sender<Pos>,
+    updates: broadcast::Sender<BlockChange>,
     dirty: Mutex<HashSet<Coords>>,
     storage: Mutex<Option<Storage>>,
 }
@@ -124,7 +149,7 @@ impl Terrain {
             rotation: [0.0; 3],
         }
     }
-    pub fn subscribe(&self) -> broadcast::Receiver<Pos> {
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<BlockChange> {
         self.updates.subscribe()
     }
     pub fn get(&self, pos: Pos) -> i32 {
@@ -160,18 +185,15 @@ impl Terrain {
             }
         }
         self.dirty.lock().unwrap().insert(coord);
-        let _ = self.updates.send(pos);
+        let _ = self.updates.send(BlockChange {
+            pos,
+            before: expected,
+            after: new,
+        });
         true
     }
     pub fn update(&self, pos: Pos) -> Packet {
-        let mut p = Packet::new(0x15);
-        for coord in pos {
-            p.int(coord)
-        }
-        p.uint(self.get(pos) as u32);
-        p.uint(3);
-        p.uint(0);
-        p
+        block_update(pos, self.get(pos))
     }
     pub fn chunk(&self, x: i32, z: i32) -> Packet {
         let edits = self.chunks.lock().unwrap().get(&(x, z)).cloned();
@@ -201,6 +223,17 @@ impl Terrain {
         p.raw(&[0]);
         p
     }
+}
+
+fn block_update(pos: Pos, block: i32) -> Packet {
+    let mut p = Packet::new(0x15);
+    for coord in pos {
+        p.int(coord)
+    }
+    p.uint(block as u32);
+    p.uint(3);
+    p.uint(0);
+    p
 }
 
 fn blocks(edits: &Edits, sy: i32) -> [i32; 4096] {
@@ -302,6 +335,29 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn rapid_break_and_replace_keep_the_original_material() -> anyhow::Result<()> {
+        let terrain = Terrain::default();
+        let mut rx = terrain.subscribe();
+        let pos = [-3, 3, 0];
+        assert!(terrain.change(pos, GRASS_BLOCK, AIR));
+        assert!(!terrain.change(pos, GRASS_BLOCK, AIR));
+        assert!(terrain.change(pos, AIR, DIRT));
+        let mut packets = vec![];
+        while let Ok(change) = rx.try_recv() {
+            change.append(&mut packets);
+        }
+        assert_eq!(packets.len(), 3);
+        assert_eq!(packets[0].0, block_update(pos, AIR).0);
+        let mut r = crate::bedrock::wire::Reader(&packets[1].0);
+        assert_eq!((r.uint()?, r.int()?), (0x19, 2001));
+        assert_eq!([r.float()?, r.float()?, r.float()?], [-2.5, 3.5, 0.5]);
+        assert_eq!(r.int()?, GRASS_BLOCK);
+        r.end()?;
+        assert_eq!(packets[2].0, block_update(pos, DIRT).0);
+        Ok(())
+    }
+
+    #[test]
     fn edited_chunk_and_cleanup() -> anyhow::Result<()> {
         let terrain = Terrain::default();
         let initial = terrain.chunk(-2, -1);
@@ -309,13 +365,13 @@ mod tests {
         for pos in [[-17, -64, -1], [-17, 3, -1], [-17, 319, -1]] {
             let old = generated(pos[1]);
             assert!(terrain.change(pos, old, 123));
-            assert_eq!(updates.try_recv()?, pos);
+            assert_eq!(updates.try_recv()?.pos, pos);
             assert_eq!(terrain.get(pos), 123);
             assert!(!terrain.change(pos, old, 321));
             assert_ne!(terrain.chunk(-2, -1).0, initial.0);
             assert_eq!(terrain.get([-16, pos[1], -1]), old);
             assert!(terrain.change(pos, 123, old));
-            assert_eq!(updates.try_recv()?, pos);
+            assert_eq!(updates.try_recv()?.pos, pos);
             assert_eq!(terrain.chunk(-2, -1).0, initial.0);
         }
         assert!(terrain.chunks.lock().unwrap().is_empty());

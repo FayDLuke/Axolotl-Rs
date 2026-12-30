@@ -234,6 +234,8 @@ impl Session<'_> {
                 inventory.consume_held();
                 out.push(inventory.slot_packet(hand.slot as usize));
             }
+            drop(players);
+            self.flush_changes(out);
             return;
         }
         out.push(terrain.update(target));
