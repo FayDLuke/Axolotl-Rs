@@ -7,9 +7,14 @@ pub(super) struct Command {
     aliases: &'static [&'static str],
     usage: &'static str,
     description: &'static str,
-    pub public: bool,
+    public: bool,
 }
 
+impl Command {
+    pub fn permitted(&self, op: bool, console: bool) -> bool {
+        self.public || console || (op && self.name != "dumpmemory")
+    }
+}
 macro_rules! command {
     ($name:literal, $usage:literal, $description:literal, $public:literal $(, $alias:literal)*)=>{
         Command { name:$name,aliases:&[$($alias),*],usage:concat!("/",$name,$usage),description:$description,public:$public }
@@ -37,6 +42,7 @@ const COMMANDS: &[Command] = &[
         false
     ),
     command!("deop", " <player>", "Remove operator privileges", false),
+    command!("dumpmemory", " [path]", "Save memory statistics", false),
     command!(
         "effect",
         " <player> <effect|clear> [seconds|infinite] [amplifier] [hideParticles]",
@@ -55,6 +61,7 @@ const COMMANDS: &[Command] = &[
         "Change a player's game mode",
         false
     ),
+    command!("gc", "", "Compact world edits", false),
     command!(
         "give",
         " <player> <item> [count]",
@@ -123,6 +130,12 @@ const COMMANDS: &[Command] = &[
         false
     ),
     command!(
+        "timings",
+        " <on|off|reset|report|merged>",
+        "Record server timings",
+        false
+    ),
+    command!(
         "title",
         " <player> <action> [text]",
         "Display a title",
@@ -176,7 +189,7 @@ pub(super) fn help(args: &str, op: bool, console: bool) -> String {
     } else if let Ok(page) = input.parse::<i32>() {
         page.max(1) as usize
     } else {
-        let Some(c) = lookup(&input).filter(|c| op || c.public) else {
+        let Some(c) = lookup(&input).filter(|c| c.permitted(op, console)) else {
             return "Unknown command".into();
         };
         let mut text = format!("{}\n{}", c.description, c.usage);
@@ -186,7 +199,10 @@ pub(super) fn help(args: &str, op: bool, console: bool) -> String {
         return text;
     };
     let height = if console { COMMANDS.len() } else { 7 };
-    let commands: Vec<_> = COMMANDS.iter().filter(|c| op || c.public).collect();
+    let commands: Vec<_> = COMMANDS
+        .iter()
+        .filter(|c| c.permitted(op, console))
+        .collect();
     let pages = commands.len().div_ceil(height);
     let page = page.min(pages);
     let mut text = format!("Help ({page}/{pages})");
@@ -201,7 +217,7 @@ pub(super) fn available(op: bool) -> Packet {
     // each hard enum too, otherwise some clients only suggest its aliases.
     let commands: Vec<_> = COMMANDS
         .iter()
-        .filter(|c| c.name != "help" && (c.public || op))
+        .filter(|c| c.name != "help" && c.permitted(op, false))
         .collect();
     let enums: Vec<_> = commands.iter().filter(|c| !c.aliases.is_empty()).collect();
     let mut p = Packet::new(0x4c);
@@ -314,7 +330,7 @@ mod tests {
             assert!(seen.contains("clear"));
             assert_eq!(
                 seen.len(),
-                COMMANDS.iter().filter(|c| op || c.public).count() - 1
+                COMMANDS.iter().filter(|c| c.permitted(op, false)).count() - 1
             );
         }
         Ok(())

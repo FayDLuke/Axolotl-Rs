@@ -109,6 +109,7 @@ impl Game {
         by_prefix(self.players.lock().unwrap().values(), prefix).cloned()
     }
     pub fn targeted(&self, sender: Option<&str>, cmd: &str, args: &str) -> String {
+        let _span = self.timings.measure("command");
         self.dispatch(sender, cmd, args.trim())
             .unwrap_or_else(str::to_owned)
     }
@@ -123,11 +124,12 @@ impl Game {
         }
         let command = catalog::lookup(cmd).ok_or("Unknown command")?;
         let op = sender.is_none_or(|s| self.is_op(s));
-        if !command.public && !op {
+        if !command.permitted(op, sender.is_none()) {
             return Err("You do not have permission to use this command");
         }
         let cmd = command.name;
         match cmd {
+            "timings" | "gc" | "dumpmemory" => return self.diagnostic(cmd, args),
             "help" => return Ok(catalog::help(args, op, sender.is_none())),
             "status" => return Ok(self.status()),
             "list" => return Ok(chat::list(&self.names(), self.settings.max_players)),

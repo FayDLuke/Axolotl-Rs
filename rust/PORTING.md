@@ -30,7 +30,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | scheduler | 15 | `scheduler.rs` menjadwalkan, mengulang dan membatalkan task | API penjadwalan plugin, pengelolaan tugas per plugin |
 | stats | 1 | Belum tersedia | statistik penggunaan upstream |
 | thread | 13 | Tokio, worker UDP dan thread stdin | penyetaraan lifecycle worker dan pengukuran beban |
-| timings | 3 | Belum tersedia | profiling waktu per subsistem |
+| timings | 3 | `bedrock/diagnostics.rs` mengukur waktu proses per kategori dan menyimpan laporan JSON | handler plugin, unggahan dan format laporan PHP |
 | updater | 3 | Belum tersedia | pemeriksaan versi upstream |
 | utils | 33 | utilitas Rust tersebar di modul pemakai | audit perilaku parser, filesystem dan utilitas yang diperlukan |
 | wizard | 1 | Belum tersedia | panduan instalasi awal |
@@ -43,8 +43,8 @@ Nama berikut mengacu pada file di `src/command/defaults` dengan akhiran `Command
 
 | Dukungan | Kelas perintah |
 |---|---|
-| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, Effect, Gamemode, Give, Help, Kick, Kill, List, Me, Op, Pardon, PardonIp, Particle, Plugins, Save, SaveOff, SaveOn, Say, Seed, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Title, TransferServer, Version, Whitelist, Xp |
-| Belum | DumpMemory, Enchant, GarbageCollector, Timings |
+| Parsial | Ban, BanIp, BanList, Clear, DefaultGamemode, Deop, Difficulty, DumpMemory, Effect, Gamemode, GarbageCollector, Give, Help, Kick, Kill, List, Me, Op, Pardon, PardonIp, Particle, Plugins, Save, SaveOff, SaveOn, Say, Seed, SetWorldSpawn, Spawnpoint, Status, Stop, Tell, Teleport, Time, Timings, Title, TransferServer, Version, Whitelist, Xp |
+| Belum | Enchant |
 
 ## NetherNet
 

@@ -17,6 +17,11 @@ pub(super) struct Drops(Mutex<BTreeMap<u32, Entity>>);
 #[derive(Default)]
 pub(super) struct Visible(HashMap<u32, ([f32; 3], u8)>);
 
+impl Drops {
+    pub fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
 enum Payload {
     Item(Stack),
     Orb { value: i32, target: Option<u32> },
@@ -270,6 +275,7 @@ impl Game {
         true
     }
     pub fn tick_entities(&self) {
+        let _span = self.timings.measure("entity_tick");
         let difficulty = {
             let mut env = self.terrain.environment.lock().unwrap();
             env.tick();

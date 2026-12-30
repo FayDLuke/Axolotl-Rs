@@ -150,7 +150,10 @@ impl Storage {
                     ensure!((-4..20).contains(&sy), "subchunk outside world");
                     let edits = decode(&data, sy, &self.states)?;
                     if !edits.is_empty() {
-                        chunks.entry(coords).or_default().insert(sy, edits);
+                        chunks
+                            .entry(coords)
+                            .or_default()
+                            .insert(sy, std::sync::Arc::new(edits));
                     }
                 }
                 _ => anyhow::bail!("unsupported world record"),
@@ -186,7 +189,7 @@ impl Storage {
     }
 }
 
-fn decode(data: &[u8], sy: i32, states: &States) -> Result<std::collections::BTreeMap<usize, i32>> {
+fn decode(data: &[u8], sy: i32, states: &States) -> Result<super::Section> {
     let mut r = Reader(data);
     ensure!(
         r.take(2)? == [8, 1],
@@ -221,7 +224,7 @@ fn decode(data: &[u8], sy: i32, states: &States) -> Result<std::collections::BTr
         palette.push(id);
     }
     r.end()?;
-    let mut edits = std::collections::BTreeMap::new();
+    let mut edits = Vec::new();
     for i in 0usize..4096 {
         let index = if bits == 0 {
             0
@@ -232,9 +235,10 @@ fn decode(data: &[u8], sy: i32, states: &States) -> Result<std::collections::BTr
         };
         let id = *palette.get(index).context("bad block index")?;
         if id != generated(sy * 16 + (i & 15) as i32) {
-            edits.insert(i, id);
+            edits.push((i as u16, id));
         }
     }
+    edits.shrink_to_fit();
     Ok(edits)
 }
 impl Terrain {

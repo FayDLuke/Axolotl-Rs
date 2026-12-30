@@ -7,14 +7,27 @@ use super::{
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use storage::Storage;
 use tokio::sync::broadcast;
 
 pub type Pos = [i32; 3];
 type Coords = (i32, i32);
-type Edits = BTreeMap<i32, BTreeMap<usize, i32>>;
+// At most 4096 changes per section. Keep entries sorted by local index.
+// Streaming a chunk or saving it shares snapshots until the next mutation.
+type Section = Vec<(u16, i32)>;
+type Edits = BTreeMap<i32, Arc<Section>>;
+
+#[derive(serde::Serialize)]
+pub(super) struct Counts {
+    pub chunks: usize,
+    pub sections: usize,
+    pub changes: usize,
+    pub reserved_bytes: usize,
+    pub dirty_chunks: usize,
+}
+
 pub struct Terrain {
     pub(super) environment: Mutex<Environment>,
     chunks: Mutex<HashMap<Coords, Edits>>,
@@ -44,17 +57,55 @@ pub fn generated(y: i32) -> i32 {
 fn coords([x, _, z]: Pos) -> Coords {
     (x >> 4, z >> 4)
 }
-fn index([x, y, z]: Pos) -> usize {
-    (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as usize
+fn index([x, y, z]: Pos) -> u16 {
+    (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as u16
 }
 fn lookup(chunk: Option<&Edits>, pos: Pos) -> i32 {
     chunk
         .and_then(|c| c.get(&(pos[1] >> 4)))
-        .and_then(|s| s.get(&index(pos)))
-        .copied()
+        .and_then(|s| {
+            s.binary_search_by_key(&index(pos), |e| e.0)
+                .ok()
+                .map(|i| s[i].1)
+        })
         .unwrap_or_else(|| generated(pos[1]))
 }
 impl Terrain {
+    pub(super) fn counts(&self) -> Counts {
+        let chunks = self.chunks.lock().unwrap();
+        let mut counts = Counts {
+            chunks: chunks.len(),
+            sections: 0,
+            changes: 0,
+            reserved_bytes: 0,
+            dirty_chunks: self.dirty.lock().unwrap().len(),
+        };
+        for section in chunks.values().flat_map(|chunk| chunk.values()) {
+            counts.sections += 1;
+            counts.changes += section.len();
+            counts.reserved_bytes += section.capacity() * std::mem::size_of::<(u16, i32)>();
+        }
+        counts
+    }
+    pub(super) fn compact(&self) -> (usize, usize) {
+        let mut chunks = self.chunks.lock().unwrap();
+        let mut count = 0;
+        let mut bytes = 0;
+        for section in chunks.values_mut().flat_map(|chunk| chunk.values_mut()) {
+            // Never copy a snapshot still held by a sender or autosave.
+            if let Some(entries) = Arc::get_mut(section) {
+                let before = entries.capacity();
+                entries.shrink_to_fit();
+                if entries.capacity() < before {
+                    count += 1;
+                    bytes += (before - entries.capacity()) * std::mem::size_of::<(u16, i32)>();
+                }
+            }
+        }
+        chunks.shrink_to_fit();
+        self.dirty.lock().unwrap().shrink_to_fit();
+        (count, bytes)
+    }
     // Search the destination column for two free blocks, as in World::getSafeSpawn.
     // The flat-world subset treats non-air blocks as full cubes.
     pub fn safe_spawn(&self, [x, y, z]: Pos) -> super::Pose {
@@ -90,9 +141,12 @@ impl Terrain {
         }
         let sy = pos[1] >> 4;
         let chunk = chunks.entry(coord).or_default();
-        let sub = chunk.entry(sy).or_default();
+        let sub = Arc::make_mut(chunk.entry(sy).or_default());
+        let key = index(pos);
+        let found = sub.binary_search_by_key(&key, |e| e.0);
         if new == generated(pos[1]) {
-            sub.remove(&index(pos));
+            // The precondition checked above means the old value was an edit.
+            sub.remove(found.expect("existing edit"));
             if sub.is_empty() {
                 chunk.remove(&sy);
             }
@@ -100,7 +154,10 @@ impl Terrain {
                 chunks.remove(&coord);
             }
         } else {
-            sub.insert(index(pos), new);
+            match found {
+                Ok(i) => sub[i].1 = new,
+                Err(i) => sub.insert(i, (key, new)),
+            }
         }
         self.dirty.lock().unwrap().insert(coord);
         let _ = self.updates.send(pos);
@@ -154,8 +211,8 @@ fn blocks(edits: &Edits, sy: i32) -> [i32; 4096] {
         }
     }
     if let Some(changes) = edits.get(&sy) {
-        for (&i, &block) in changes {
-            blocks[i] = block;
+        for &(i, block) in changes.iter() {
+            blocks[usize::from(i)] = block;
         }
     }
     blocks
@@ -264,5 +321,35 @@ mod tests {
         assert!(terrain.chunks.lock().unwrap().is_empty());
         assert!(!terrain.change([0, 320, 0], AIR, DIRT));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+    #[test]
+    fn compact_preserves_edits_and_live_snapshots() {
+        let world = Terrain::default();
+        for i in (0..4096).rev() {
+            let p = [i >> 8, -64 + (i & 15), (i >> 4) & 15];
+            assert!(world.change(p, AIR, DIRT));
+        }
+        let snapshot = world.chunks.lock().unwrap()[&(0, 0)].clone();
+        for i in 1..4096 {
+            let p = [i >> 8, -64 + (i & 15), (i >> 4) & 15];
+            assert!(world.change(p, DIRT, AIR));
+        }
+        assert_eq!(blocks(&snapshot, -4), [DIRT; 4096]);
+        let packet = world.chunk(0, 0);
+        let before = world.counts();
+        let (count, bytes) = world.compact();
+        assert_eq!(count, 1);
+        assert_eq!(world.counts().reserved_bytes + bytes, before.reserved_bytes);
+        assert_eq!(world.counts().changes, 1);
+        assert_eq!(world.counts().dirty_chunks, 1);
+        assert_eq!(packet.0, world.chunk(0, 0).0);
+        assert_eq!(world.compact(), (0, 0));
+        assert!(world.change([0, -64, 0], DIRT, AIR));
+        assert_eq!(world.counts().chunks, 0);
     }
 }

@@ -72,6 +72,31 @@ class NetherNet(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
+    def test_diagnostics(self):
+        with running(self.tmp):
+            pass
+        commands = ('timings on\ngc\nsave-all\ntimings report\ntimings reset\ntimings merged\n'
+                    'timings off\ntimings report\ndumpmemory "custom dir"\n'
+                    'dumpmemory "custom dir"\ndumpmemory\nstop\n')
+        child = subprocess.run([SERVER], cwd=self.tmp, input=commands, capture_output=True,
+                               text=True, check=True, timeout=10)
+        self.assertIn("Compacted 0 sections", child.stdout)
+        self.assertIn("Cannot create report without overwriting", child.stdout)
+        reports = [json.loads(p.read_text())["samples"]
+                   for p in (self.tmp / "timings").glob("*.json")]
+        self.assertEqual(len(reports), 2)
+        before = next(r for r in reports if "save" in r)
+        self.assertEqual(before["save"]["calls"], 1)
+        self.assertGreaterEqual(before["command"]["calls"], 2)
+        self.assertGreaterEqual(before["command"]["total_ns"], before["command"]["max_ns"])
+        self.assertEqual(len(list((self.tmp / "memory_dumps").glob("*/memory.json"))), 1)
+        path = self.tmp / "custom dir" / "memory.json"
+        data = json.loads(path.read_text())
+        self.assertEqual(data["terrain"]["dirty_chunks"], 0)
+        self.assertEqual(data["active_players"], 0)
+        if os.name == "posix":
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+
     def test_runtime_properties_and_admin_files(self):
         def commands(child):
             child.stdin.write('op "Player One"\nwhitelist on\ndefaultgamemode survival\nban Bob testing\n')

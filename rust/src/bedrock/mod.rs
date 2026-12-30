@@ -20,6 +20,7 @@ pub(crate) use encryption::Encryption as TestCipher;
 use environment::Environment;
 use experience::Experience;
 mod death;
+mod diagnostics;
 mod drops;
 mod interaction;
 mod inventory;
@@ -124,6 +125,7 @@ pub struct Game {
     plugin_names: RwLock<Vec<String>>,
     pub stop_requested: AtomicBool,
     pub autosave: AtomicBool,
+    timings: diagnostics::Timings,
     pub metrics: metrics::Metrics,
     settings: Settings,
     terrain: Terrain,
@@ -154,6 +156,7 @@ impl Game {
         Ok(())
     }
     pub fn save(&self) -> Result<usize> {
+        let _span = self.timings.measure("save");
         let chunks = self.terrain.save();
         if let Some(store) = &self.profiles {
             store.save(self)?;
@@ -173,6 +176,7 @@ impl Game {
             plugin_names: Default::default(),
             stop_requested: AtomicBool::new(false),
             autosave: AtomicBool::new(true),
+            timings: Default::default(),
             metrics: Default::default(),
             settings: settings.clone(),
             terrain,
@@ -477,6 +481,7 @@ impl<'a> Session<'a> {
         self.inbox.lock().unwrap().take_final()
     }
     pub fn tick(&mut self) -> Vec<Packet> {
+        let _span = self.game.timings.measure("session_tick");
         self.chat_budget = 2;
         self.edits = 0;
         let terrain = &self.game.terrain;
@@ -594,6 +599,7 @@ impl<'a> Session<'a> {
         output
     }
     pub async fn receive(&mut self, frame: &[u8]) -> Result<Vec<Packet>> {
+        let _span = self.game.timings.measure("receive");
         let batch = wire::decode(frame)?;
         let mut output = Vec::new();
         let packets = wire::split(&batch)?;
