@@ -383,7 +383,32 @@ impl<'a> Session<'a> {
         session.transport = auth::LoginTransport::RakNet;
         session
     }
-    fn accept(&mut self, player: Player, output: &mut Vec<Packet>) -> Result<()> {
+    async fn accept(&mut self, player: Player, output: &mut Vec<Packet>) -> Result<()> {
+        // Like Axolotl-PM, retire the previous session only after login
+        // verification. Self-signed identities never displace another player.
+        if !player.xuid.is_empty() {
+            let previous = {
+                let players = self.game.players.lock().unwrap();
+                players
+                    .get(&player.uuid)
+                    .filter(|old| {
+                        old.player.xuid == player.xuid
+                            && old.player.name.eq_ignore_ascii_case(&player.name)
+                    })
+                    .and_then(|old| old.inbox.lock().unwrap().replace.clone())
+            };
+            if let Some(previous) = previous {
+                self.game
+                    .access
+                    .read()
+                    .unwrap()
+                    .check(&player.name.to_ascii_lowercase(), self.ip)?;
+                let _ = previous.send(());
+                tokio::time::timeout(std::time::Duration::from_secs(2), previous.closed())
+                    .await
+                    .context("previous session still closing")?;
+            }
+        }
         let player = Arc::new(player);
         self.actor = self.game.reserve(&player, self.ip, self.inbox.clone())?;
         self.player = Some(player.clone());
@@ -661,7 +686,7 @@ impl<'a> Session<'a> {
                         self.phase = Phase::Handshake;
                         output.push(challenge);
                     } else {
-                        self.accept(player, &mut output)?;
+                        self.accept(player, &mut output).await?;
                     }
                     continue;
                 }
@@ -672,7 +697,7 @@ impl<'a> Session<'a> {
                     );
                     r.end()?;
                     let player = self.waiting.take().unwrap();
-                    self.accept(player, &mut output)?;
+                    self.accept(player, &mut output).await?;
                     continue;
                 }
                 0x54 if self.phase == Phase::Packs => {

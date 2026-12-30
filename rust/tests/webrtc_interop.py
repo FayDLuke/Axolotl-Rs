@@ -153,7 +153,8 @@ def packets(data):
 class Relay(asyncio.DatagramProtocol):
     """Local NAT simulation with delay and controlled loss in both directions."""
 
-    def __init__(self, server, client):
+    def __init__(self, server, client, delay):
+        self.delay = delay
         self.server = ("127.0.0.1", server)
         self.client = ("127.0.0.1", client)
         self.server_udp_limit = None
@@ -171,7 +172,7 @@ class Relay(asyncio.DatagramProtocol):
         if (self.server_udp_limit is not None and addr == self.server
                 and len(data) > self.server_udp_limit):
             return
-        delay = 0.035
+        delay = self.delay
         if self.server_udp_limit is not None and len(data) >= 700:
             self.counts[addr] += 1
             losses = self.server_loss if addr == self.server else {2}
@@ -195,7 +196,11 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_constrained_pack_spawn_and_gameplay(self):
         await self.run_server(with_pack=True)
 
-    async def run_server(self, with_pack):
+    async def test_rejoin(self):
+        # Same account, world, UDP mux and server process for all six joins.
+        await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
+
+    async def run_server(self, with_pack, delays=(0.035,)):
         with tempfile.TemporaryDirectory() as tmp:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -222,23 +227,32 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             proc = await asyncio.create_subprocess_exec(
                 SERVER, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "AXOLOTL_JOIN_TRACE": "1"})
-            pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
             try:
-                async with asyncio.timeout(50):
+                async with asyncio.timeout(10):
                     while b"NetherNet LAN UDP" not in (line := await proc.stderr.readline()):
                         if not line:
                             self.fail("server did not start")
-                    await self.join(pc, port, proc, pack)
+                protocol = json.loads(query(port)[2])["protocol"]
+                login = signed_login(protocol)
+                for attempt, delay in enumerate(delays, 1):
+                    pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+                    try:
+                        async with asyncio.timeout(50):
+                            await self.join(pc, port, proc, pack, protocol, login, delay,
+                                            attempt if len(delays) > 1 else None)
+                    finally:
+                        await pc.close()
+                    if attempt < len(delays):
+                        # Allow the last DTLS packets to traverse the relay.
+                        await asyncio.sleep(0.4)
             finally:
-                await pc.close()
                 _, log = await asyncio.wait_for(proc.communicate(b"stop\n"), 5)
                 print(log.decode())
             self.assertEqual(proc.returncode, 0)
-            self.assertIn(b"SCTP registries acknowledged elapsed_ms=", log)
-            self.assertIn(b"spawn confirmed by client", log)
+            self.assertEqual(log.count(b"initial state queued elapsed_ms="), len(delays))
+            self.assertEqual(log.count(b"spawn confirmed by client"), len(delays))
 
-    async def join(self, pc, port, proc, pack):
-        protocol = json.loads(query(port)[2])["protocol"]
+    async def join(self, pc, port, proc, pack, protocol, login, delay, attempt):
         reliable = pc.createDataChannel("ReliableDataChannel")
         other = pc.createDataChannel("UnreliableDataChannel", ordered=False, maxRetransmits=0)
         opened = [asyncio.Event(), asyncio.Event()]
@@ -254,10 +268,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         candidate = next(line for line in offer.splitlines() if line.startswith("a=candidate:"))
         client_port = int(candidate.split()[5])
         transport, relay = await asyncio.get_running_loop().create_datagram_endpoint(
-            lambda: Relay(port, client_port), local_addr=("127.0.0.1", 0))
+            lambda: Relay(port, client_port, delay), local_addr=("127.0.0.1", 0))
         self.addCleanup(transport.close)
         relay_port = transport.get_extra_info("sockname")[1]
         offer = offer.replace(f"127.0.0.1 {client_port} typ", f"127.0.0.1 {relay_port} typ")
+        now = asyncio.get_running_loop().time
+        started = now()
         status, _, answer = query(port, "/v1/join/7", "POST",
                                   {"Content-Type": "application/sdp"}, offer.encode())
         self.assertEqual(status, 200, answer[:10])
@@ -270,7 +286,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         # the first pair of registry datagrams (2/29, 1758 bytes pending).
         # Use a tighter path for the pack download and post-spawn traffic.
         relay.server_udp_limit = 896 if pack else 944
-        send(reliable, signed_login(protocol))
+        send(reliable, login)
         self.assertEqual([pid for pid, _ in packets(await batch(rx))], [2, 6])
         if pack:
             pack_id, original = pack
@@ -294,21 +310,22 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(received, original)
         send(reliable, b"\x08\x02" + blob(b"downloadingfinished"))
         self.assertEqual(packets(await batch(rx))[0][0], 7)
-        # Recreate one delivered frame and three missing frames. Observe
-        # SCTP before ordered delivery so a retransmission cannot be mistaken
-        # for a new segment, without relying on wall-clock timing.
+        # Lose three consecutive DATA datagrams. Later batches may already
+        # be in flight, but the client must see all four in order.
         if not pack:
             relay.counts[relay.server] = 0
             relay.server_loss = {2, 3, 4}
-        with patch.object(pc.sctp, "_receive_data_chunk", wraps=pc.sctp._receive_data_chunk) as data:
-            send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
-            self.assertEqual(packets(await batch(rx))[0][0], 0x139)
-        if not pack:
-            tsns = [call.args[0].tsn for call in data.await_args_list]
-            self.assertEqual((tsns[1] - tsns[0]) % (1 << 32), 4)
-        for pid in (0x0b, 0xa2, 0x1d):
+        ready = now()
+        send(reliable, b"\x08\x03" + blob(b"resourcepackstackfinished"))
+        for pid in (0x139, 0x0b, 0xa2, 0x1d):
             initial = packets(await batch(rx))
             self.assertEqual(initial[0][0], pid)
+            if pid == 0x0b:
+                start_game = BytesIO(initial[0][1])
+                read_uint(start_game)  # signed unique ID
+                actor = read_uint(start_game)
+                self.assertEqual(actor, attempt or 1)
+        initial_received = now()
         recipe = oak_recipe(dict(initial)[0x34])
         send(reliable, b"\x45\x0c\x10")
         # Time sync packets can arrive before the radius reply on slower paths.
@@ -328,10 +345,18 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(spawned)
                     self.assertGreaterEqual(chunks, 50)
                     spawned = True
-                    send(reliable, b"\x71\x01")
+                    send(reliable, b"\x71" + uint(actor))
                 elif pid == 0x27 and spawned:
                     initialized = True
+                    if attempt is not None:
+                        print(f"join={attempt} rtt_ms={delay * 2000:.0f} "
+                              f"initial_ms={(initial_received - ready) * 1000:.0f} "
+                              f"post_to_spawn_ms={(now() - started) * 1000:.0f}")
         self.assertEqual(chunks, 113)
+        self.assertEqual(relay.dropped[relay.client], 1)
+        self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if attempt is not None:
+            return
         async with asyncio.timeout(6):
             await self.inventory_and_break(reliable, rx)
         if pack:
@@ -366,8 +391,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     found = True
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
-        self.assertEqual(relay.dropped[relay.client], 1)
-        self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+
 
     async def inventory_and_break(self, reliable, rx):
         async def response(first_id):

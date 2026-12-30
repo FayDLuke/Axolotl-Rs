@@ -5,6 +5,7 @@ use std::{collections::VecDeque, sync::atomic::Ordering};
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    pub(super) replace: Option<tokio::sync::watch::Sender<()>>,
     messages: VecDeque<Packet>,
     closing: bool,
     last: Option<Packet>,

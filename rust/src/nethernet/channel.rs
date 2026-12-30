@@ -13,12 +13,6 @@ const MAX_SEGMENTS: usize = 255;
 // UDP datagrams, larger than the preceding shapes and StartGame writes.
 // Keep headroom on constrained paths for the whole session, including packs.
 const RELIABLE_PAYLOAD: usize = 768;
-// Two pairs let delayed-ACK peers recover after a lost window tail.
-// With just two writes, a reduced SCTP congestion window can serialize the
-// pair and leave each second write waiting for a retransmission timeout.
-const SPAWN_WINDOW: usize = 4;
-const SPAWN_SPACING: std::time::Duration = std::time::Duration::from_millis(25);
-
 // webrtc-rs receive_mtu does not change its SCTP sender. Leave room for
 // IPv6/UDP, DTLS, one SCTP DATA chunk (including padding) and our countdown.
 // This is a target, not a datagram cap: SCTP may bundle several small writes.
@@ -106,14 +100,7 @@ impl Channel {
     // With a single writer and no later writes, the upstream receipt watermark
     // (total queued minus buffered) is reached exactly when the stream drains.
     async fn drain(&self) {
-        self.wait_for_buffer(0).await;
-    }
-
-    async fn wait_for_buffer(&self, threshold: usize) {
-        // Arm before checking. An ACK racing the check either leaves a Notify
-        // permit or is reflected in buffered_amount. Recheck stale permits.
-        self.inner.set_buffered_amount_low_threshold(threshold);
-        while self.inner.buffered_amount() > threshold {
+        while self.inner.buffered_amount() != 0 {
             self.drained.notified().await;
         }
     }
@@ -133,74 +120,25 @@ impl Channel {
             packet.len()
         };
         let total = packet.len().div_ceil(size);
-        let started = if let Delivery::PreSpawn {
-            stage,
-            trace,
-            deadline,
-        } = delivery
-        {
-            let now = tokio::time::Instant::now();
-            trace.event(format_args!(
-                "SCTP {stage} segments={total} window={SPAWN_WINDOW} sliding payload={size} bytes remaining_ms={}",
-                deadline.saturating_duration_since(now).as_millis()
-            ));
-            Some(now)
-        } else {
-            None
-        };
         ensure!(
             self.inner.buffered_amount() + packet.len() + total <= 4194304,
             "send queue full"
         );
-        let elapsed_ms = || started.map_or(0, |t| t.elapsed().as_millis());
+        // One writer, one ordered stream. SCTP controls the flight size and
+        // retransmits missing DATA. Keep later messages available to it, so
+        // a gap at a batch boundary can be recovered through selective ACKs.
         for (i, part) in packet.chunks(size).enumerate() {
             let mut frame = Vec::with_capacity(part.len() + 1);
             frame.push((total - i - 1) as u8);
             frame.extend(part);
             self.inner.write(&Bytes::from(frame)).await?;
-            let Delivery::PreSpawn {
-                stage,
-                trace,
-                deadline,
-            } = delivery
-            else {
-                // When two short fragments fit one SCTP packet, give the
-                // sender a chance to flush before writing the next. No ACK
-                // round trip is added to routine game traffic.
-                if total > 1 && i + 1 < total && size <= 600 {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-                continue;
-            };
-            let sent = i + 1;
-            // Leave at most three full frames outstanding before writing
-            // another. A partial SACK can now advance the countdown even if
-            // an earlier DATA chunk is lost. Only the stage boundary needs
-            // a full receipt. Retransmission stays entirely within SCTP.
-            let wait = async {
-                if sent == total {
-                    self.drain().await;
-                } else {
-                    let _ = tokio::time::timeout(SPAWN_SPACING, self.drain()).await;
-                    self.wait_for_buffer((SPAWN_WINDOW - 1) * (size + 1)).await;
-                }
-            };
-            if tokio::time::timeout_at(deadline, wait).await.is_err() {
-                trace.event(format_args!(
-                    "SCTP {stage} timeout queued={sent}/{total} pending bytes={} elapsed_ms={}",
-                    self.inner.buffered_amount(),
-                    elapsed_ms()
-                ));
-                anyhow::bail!("pre-spawn SCTP receipt timed out");
+            if total > 1 && i + 1 < total && size <= 600 {
+                // Let short fragments flush before SCTP bundles two writes.
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         }
-        match delivery {
-            Delivery::Queue => {}
-            Delivery::Receipt => self.drain().await,
-            Delivery::PreSpawn { stage, trace, .. } => trace.event(format_args!(
-                "SCTP {stage} acknowledged elapsed_ms={}",
-                elapsed_ms()
-            )),
+        if matches!(delivery, Delivery::Receipt) {
+            self.drain().await;
         }
         Ok(())
     }

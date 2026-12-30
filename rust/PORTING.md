@@ -64,3 +64,18 @@ Nama kelas di bawah memakai awalan `NetherNet` dalam `src/network/mcpe/nethernet
 - `rust/tests/nethernet.py` dan `rust/tests/udp.py` menjalankan binary release, membandingkan sebagian serializer dengan PHP dan memuat plugin contoh.
 - Klien aiortc di `rust/tests/webrtc_interop.py` juga memeriksa buka-tutup inventory, perubahan blok, event suara dan serpihan, serta tag Sharpness V pada pedang, membaca ID resep dan stack dari paket server, lalu menukar satu oak log menjadi empat planks melalui transaksi buku resep.
 - Pemeriksaan peta hanya memvalidasi inventaris source. Uji perilaku tetap diperlukan per fitur. Uji Bedrock pada HP yang terhubung ke VPS menggunakan NetherNet (`f7be059d9`) sudah mencapai spawn, chat dan penghancuran blok. Log putus setelah chat sesuai dengan pemain keluar. Pengujian lokal memeriksa paket inventory dan efek blok. Tampilan, suara dan respons aksi pada HP setelah perubahan ini masih perlu diverifikasi. Pembukaan world PHP serta perbandingan resource di beban pemain yang setara belum diuji.
+
+## Waktu masuk NetherNet
+
+- [gophertunnel](https://github.com/Sandertv/gophertunnel/blob/dd47b582c155fb454ce8a747242a71c88b8502a7/minecraft/conn.go#L1172-L1194) menyiapkan penerimaan permintaan radius dan konfirmasi pemain sebelum menulis data awal secara berurutan. [go-nethernet](https://github.com/df-mc/go-nethernet/blob/140327f78d50/conn.go#L190-L236) membagi pesan sesuai ukuran yang dinegosiasikan dan mengirim fragmen berurutan dengan satu byte penghitung.
+- [Axolotl-PM](https://github.com/axolotl-pm/PocketMine-MP/blob/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21/src/network/mcpe/handler/PreSpawnPacketHandler.php#L66-L174) memakai pengiriman biasa selama persiapan spawn. [NetherNet PHP](https://github.com/axolotl-pm/NetherNet/blob/6ca84f6c1d3f7207d1ecdb03992c41eb21f028d4/src/session/Session.php#L101-L159) hanya melacak konfirmasi ketika diminta. Rust sekarang mengantrekan empat batch berurutan tanpa menunggu antrean SCTP kosong di tiap batas batch. Target muatan 768 byte tetap khusus implementasi Rust untuk jalur UDP terbatas yang diuji.
+- [NetworkSession PHP](https://github.com/axolotl-pm/PocketMine-MP/blob/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21/src/network/mcpe/NetworkSession.php#L977-L1015) menangani login ganda sebelum memuat profil. Rust membatasi penggantian sesi pada login terverifikasi dengan XUID, UUID dan nama yang cocok. Tes dengan issuer lokal mencakup sesi lama yang macet saat server hanya punya satu slot.
+
+Median dari awal POST sampai klien uji menerima balasan setelah inisialisasi pemain, tiga percobaan per RTT per binary release, menggunakan skenario masuk ulang di `rust/tests/webrtc_interop.py`.
+
+| RTT dasar | `36e7d6b06` | Pengiriman berurutan tanpa jeda 25 ms |
+| --- | ---: | ---: |
+| 70 ms | 4,86 dtk | 3,15 dtk |
+| 220 ms | 11,27 dtk | 7,75 dtk |
+
+Kedua build berhasil 6/6 kali. Relay lokal menambahkan variasi latensi dan sengaja membuang satu datagram login serta tiga datagram data awal. Tes memakai autentikasi lokal tanpa resource pack, dengan radius 6. Sampel ini mengukur waktu di kondisi tersebut. Frekuensi kegagalan di HP dan VPS belum terukur.

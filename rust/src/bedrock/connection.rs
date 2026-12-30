@@ -38,11 +38,6 @@ impl JoinTrace {
 pub(crate) enum Delivery {
     Queue,
     Receipt,
-    PreSpawn {
-        stage: &'static str,
-        trace: JoinTrace,
-        deadline: tokio::time::Instant,
-    },
 }
 
 pub trait Transport {
@@ -109,7 +104,20 @@ pub async fn serve(
     io: &mut impl Transport,
     trace: JoinTrace,
 ) -> Result<()> {
-    let result = connect(session, trace, profile, io).await;
+    // A new authenticated connection may arrive before ICE times out the
+    // previous one. Cancellation must also interrupt a blocked pack receipt.
+    let (replace, mut replaced) = tokio::sync::watch::channel(());
+    session.inbox.lock().unwrap().replace = Some(replace);
+    let result = tokio::select! {
+        Ok(()) = replaced.changed() => {
+            trace.event(format_args!("session replaced by authenticated login"));
+            Ok(())
+        }
+        result = connect(session, trace, profile, io) => result,
+    };
+    // Dropping connect above releases the reservation and saves the profile
+    // before the new session is allowed to load it.
+    drop(replaced);
     if let Err(error) = &result {
         trace.event(format_args!(
             "session stopped reason={}",
@@ -211,27 +219,25 @@ async fn play(
 ) -> anyhow::Result<()> {
     use crate::bedrock::world;
     use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
-    let mut deadline = Instant::now() + Duration::from_secs(30);
-    let initial = |stage| Delivery::PreSpawn {
-        stage,
-        trace,
-        deadline,
+    let start = Instant::now();
+    let mut deadline = start + Duration::from_secs(30);
+    // PreSpawnPacketHandler uses ordinary ordered writes. Do not wait for a
+    // transport receipt between batches or before reading RequestChunkRadius.
+    let initial = async {
+        channel.send(world::BEFORE).await?;
+        channel
+            .send(&wire::encode(&[session.start_game()])?)
+            .await?;
+        channel.send(world::AFTER).await?;
+        channel.send(&wire::encode(&session.initial())?).await
     };
-    channel.transmit(world::BEFORE, initial("shapes")).await?;
-    channel
-        .transmit(
-            &wire::encode(&[session.start_game()])?,
-            initial("StartGame"),
-        )
-        .await?;
-    channel
-        .transmit(world::AFTER, initial("registries"))
-        .await?;
-    channel
-        .transmit(&wire::encode(&session.initial())?, initial("player"))
-        .await?;
+    tokio::time::timeout_at(deadline, initial)
+        .await
+        .context("initial send timeout")??;
     trace.event(format_args!(
-        "initial state sent, waiting for RequestChunkRadius"
+        "initial state queued elapsed_ms={} pending_bytes={} waiting for RequestChunkRadius",
+        start.elapsed().as_millis(),
+        channel.io.pending_bytes().unwrap_or_default()
     ));
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -291,7 +297,11 @@ async fn play(
         }
         if !was_playing {
             if old_radius != session.view.radius() {
-                trace.event(format_args!("chunk radius={}", session.view.radius()));
+                trace.event(format_args!(
+                    "chunk radius={} since_ready_ms={}",
+                    session.view.radius(),
+                    start.elapsed().as_millis()
+                ));
             }
             if !was_spawned && session.view.spawned() {
                 trace.event(format_args!(
@@ -300,7 +310,10 @@ async fn play(
                 ));
             }
             if session.playing() {
-                trace.event(format_args!("spawn confirmed by client"));
+                trace.event(format_args!(
+                    "spawn confirmed by client since_ready_ms={}",
+                    start.elapsed().as_millis()
+                ));
             }
         }
     }

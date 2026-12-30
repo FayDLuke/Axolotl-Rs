@@ -124,7 +124,7 @@ impl TestPath {
                             eprintln!("dropped oversized datagram {n}");
                             continue;
                         }
-                        // Lose the last DATA datagram of the third window.
+                        // Lose the last shapes DATA datagram.
                         // The sender must recover without restarting the
                         // NetherNet countdown or sending a second copy of the batch.
                         if n > 700 {
@@ -366,10 +366,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         assert_eq!(before, wire::decode(crate::bedrock::world::BEFORE)?);
         assert_eq!(wire::split(&before)?[0].0, 0x139);
         if let Some(path) = path.as_mut() {
-            // The last shapes fragment must be retransmitted before the
-            // smaller StartGame datagrams can leave the server.
+            // StartGame can now be in flight while shapes recovers. The
+            // ordered stream must still deliver the full shapes batch first.
             let (lost, next) = (&mut path.recovery).await?;
-            assert_eq!(lost, next, "StartGame sent before shapes recovered");
+            assert!(next < lost, "StartGame waited for the lost shapes tail");
         }
         let start = batch(&mut rx).await?;
         let (id, mut game) = wire::split(&start)?.pop().unwrap();
@@ -1820,5 +1820,69 @@ async fn personal_inventory_checks_owner_and_window_ids() -> Result<()> {
     assert!(b.receive(&request).await?.is_empty());
     b.receive(&packet(&[0x2f, 3, 255, 0])?).await?;
     assert_eq!(b.receive(&request).await?[0].0[1], 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn authenticated_rejoin_releases_a_stalled_session() -> Result<()> {
+    use crate::bedrock::{
+        connection::{serve, Delivery, JoinTrace, Transport},
+        Game, Session,
+    };
+    // Simulate a vanished peer after Login. The server has no close signal.
+    struct Stalled {
+        incoming: std::collections::VecDeque<Vec<u8>>,
+        admitted: Arc<tokio::sync::Notify>,
+    }
+    impl Transport for Stalled {
+        async fn recv(&mut self) -> Result<Vec<u8>> {
+            if let Some(frame) = self.incoming.pop_front() {
+                return Ok(frame);
+            }
+            self.admitted.notify_one();
+            std::future::pending().await
+        }
+        async fn transmit(&mut self, _: &[u8], _: Delivery) -> Result<()> {
+            Ok(())
+        }
+    }
+    let settings = Settings::parse("max-players=1\nxbox-auth=on").unwrap();
+    let game = Game::new(&settings)?;
+    let ip = "127.0.0.1".parse()?;
+    let path = TempKey::new();
+    let first = Identity::load(&path.0, "first".into())?;
+    let fp = format!("sha-256 {}", ["aa"; 32].join(":"));
+    let binding = identity::verify(&first.issue(&fp)?, &fp)?;
+    let mut request = vec![6, 0xc1, 1];
+    request.extend(crate::network::PROTOCOL.to_be_bytes());
+    let login = wire::encode(&[first.test_online_login(&game).await?])?;
+    let admitted = Arc::new(tokio::sync::Notify::new());
+    let mut old = Stalled {
+        incoming: [request, login].into(),
+        admitted: admitted.clone(),
+    };
+    let old_session = serve(
+        Session::new(&game, ip, Some(binding)),
+        1,
+        &mut old,
+        JoinTrace::default(),
+    );
+    let rejoin = async {
+        admitted.notified().await;
+        let path = TempKey::new();
+        let second = Identity::load(&path.0, "second".into())?;
+        let binding = identity::verify(&second.issue(&fp)?, &fp)?;
+        let login = wire::encode(&[second.test_online_login(&game).await?])?;
+        let mut invalid = Session::new(&game, ip, Some([0; 32]));
+        assert!(invalid.receive(&login).await.is_err());
+        let mut new = Session::new(&game, ip, Some(binding));
+        assert_eq!(new.receive(&login).await?.len(), 2);
+        assert_eq!(new.start_game().0[2], 2);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(old_session, rejoin)
+    })
+    .await??;
     Ok(())
 }
