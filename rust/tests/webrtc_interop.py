@@ -233,6 +233,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_constrained_pack_spawn_and_gameplay(self):
         await self.run_server(with_pack=True)
 
+    async def test_survival_mining(self):
+        await self.run_server(False, scenario="mining")
+
     async def test_rejoin(self):
         # Same account, world, UDP mux and server process for all six joins.
         await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
@@ -263,9 +266,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
+            mode = "survival" if scenario == "mining" else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
-                "gamemode=creative\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
+                f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
             Path(tmp, "pocketmine.yml").write_text(
                 "transport:\n  name: nethernet\n  nethernet:\n    ice-udp-mux: true\n"
                 f"    port-range: [{port}, {port}]\n    advertise-addresses: [127.0.0.1]\n")
@@ -461,6 +465,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "mining":
+            async with asyncio.timeout(6):
+                await self.survival_mining(reliable, rx)
         if attempt is not None or scenario is not None:
             return
         async with asyncio.timeout(6):
@@ -498,6 +505,42 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
 
+
+    async def survival_mining(self, reliable, rx):
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+
+        def actions(*codes):
+            body = b"".join(bytes([2 * code, 6, 6, 0, 2]) for code in codes)
+            send(reliable, uint(0x90) + pose + bytes(27) + bytes([1, len(codes)]) + body + bytes(30))
+
+        # The fourth hit is tick 16. Submit Bedrock's prediction then, so a
+        # fast response can arrive just before the full 18 server ticks.
+        pos = struct.pack("<3f", 3, 3, 0)
+        hit = blob(b"hit") + pos + uint(17307 * 2) + blob(b":") + bytes(2) + struct.pack("<qB", -1, 0)
+        punch = uint(2014 * 2) + pos + uint((17307 | 1 << 24) * 2)
+        broken = uint(2001 * 2) + struct.pack("<3f", 3.5, 3.5, 0.5) + uint(17307 * 2)
+        air = bytes([6, 6, 0]) + uint(19888) + bytes([3, 0])
+        hits = punches = updates = effects = drops = 0
+        actions(0)
+        while not (updates and effects and drops):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x7b:
+                    self.assertEqual(body, hit)
+                    hits += 1
+                    if hits == 4:
+                        actions(27, 26, 2)
+                elif pid == 0x19 and body.startswith(uint(2014 * 2)):
+                    self.assertEqual(body, punch)
+                    punches += 1
+                elif pid == 0x19 and body.startswith(uint(2001 * 2)):
+                    self.assertEqual(body, broken)
+                    effects += 1
+                elif pid == 0x15:
+                    self.assertEqual(body, air)
+                    updates += 1
+                elif pid == 0x0f:
+                    drops += 1
+        self.assertEqual((hits, punches, updates, effects, drops), (4, 4, 1, 1, 1))
 
     async def inventory_and_break(self, reliable, rx):
         async def response(first_id):

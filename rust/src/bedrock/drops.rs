@@ -1,4 +1,5 @@
 //! ItemEntity simulation. Advance once per server tick, independent of viewer count.
+mod merge;
 use super::{
     inventory::{Change, Request, Stack},
     wire::Packet,
@@ -294,7 +295,8 @@ impl Game {
             slot.advance_mining(self);
         }
         let mut drops = self.drops.0.lock().unwrap();
-        drops.retain(|_, e| {
+        let mut moving = Vec::new();
+        drops.retain(|&actor, e| {
             e.lifetime = e.lifetime.saturating_sub(1);
             if e.lifetime == 0 || e.position[1] < -64.0 {
                 return false;
@@ -307,8 +309,15 @@ impl Game {
             if matches!(e.payload, Payload::Orb { .. }) {
                 return e.orb_tick(self, &mut players);
             }
-            if e.delay != 0 {
-                return true;
+            if e.checks_merge() {
+                moving.push(actor);
+            }
+            true
+        });
+        merge::nearby(&mut drops, &moving);
+        for e in drops.values_mut() {
+            if e.taken.is_some() || e.delay != 0 || !matches!(e.payload, Payload::Item(_)) {
+                continue;
             }
             for s in players
                 .values_mut()
@@ -338,8 +347,7 @@ impl Game {
                     break;
                 }
             }
-            true
-        });
+        }
     }
 }
 impl Session<'_> {

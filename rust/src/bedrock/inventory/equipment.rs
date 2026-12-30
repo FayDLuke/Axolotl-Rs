@@ -92,7 +92,7 @@ impl Item {
         }
         EQUIPMENT.get(&self.id)?.1
     }
-    pub(super) fn limit(self) -> u8 {
+    pub(in crate::bedrock) fn limit(self) -> u8 {
         if self.block != 0
             || super::crafting::MATERIALS.contains(&self.id)
             || matches!(

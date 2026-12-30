@@ -1047,6 +1047,61 @@ async fn drop_and_pickup_share_actor_and_respect_delay() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn merged_drops_sync_to_both_viewers_and_are_picked_up_once() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    game.targeted(None, "give", "Alice dirt 5");
+    a.tick();
+    b.tick();
+    let mut request = Packet::new(0x93);
+    request.uint(1);
+    request.int(-1);
+    request.uint(2);
+    for n in [2, 3] {
+        request.raw(&[3, 3, n, 12, 0, 0]);
+        request.raw(&1i32.to_le_bytes());
+        request.raw(&[0]);
+    }
+    request.raw(&[0; 5]);
+    assert_eq!(a.receive(&wire::encode(&[request])?).await?[0].0[3], 0);
+    for s in [&mut a, &mut b] {
+        assert_eq!(s.tick().iter().filter(|p| p.0[0] == 0xf).count(), 2);
+    }
+    game.tick_entities();
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0e).count(), 2);
+        assert!(!packets.iter().any(|p| p.0[0] == 0x11));
+        let mut added = packets.iter().filter(|p| p.0[0] == 0x0f);
+        let item = added.next().unwrap();
+        assert_eq!(&item.0[..3], &[15, 8, 4]);
+        assert_eq!(&item.0[5..7], &[5, 0]);
+        assert!(added.next().is_none());
+    }
+    game.targeted(None, "tp", "Bob 0.5 4 4");
+    for _ in 0..38 {
+        game.tick_entities();
+    }
+    assert!(game
+        .targeted(None, "clear", "Bob dirt 0")
+        .contains("Found 0"));
+    game.tick_entities();
+    for s in [&mut a, &mut b] {
+        let packets = s.tick();
+        assert_eq!(packets.iter().filter(|p| p.0 == [0x11, 4, 2]).count(), 1);
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0x0e).count(), 1);
+    }
+    assert!(game
+        .targeted(None, "clear", "Bob dirt 0")
+        .contains("Found 5"));
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 0"));
+    Ok(())
+}
+
 fn assert_break(packet: &Packet, pos: [f32; 3], block: i32) -> Result<()> {
     let mut r = wire::Reader(&packet.0);
     assert_eq!(r.uint()?, 0x19);
@@ -1284,7 +1339,7 @@ async fn consecutive_shovel_predictions_do_not_double_count_ticks_or_lose_tool()
     a.tick();
     // An iron shovel needs three grounded ticks per grass block.
     let first = [3, 3, 0];
-    let next = [4, 3, 0];
+    let next = [5, 3, 0]; // keep drops out of merging range
     a.receive(&mining_input(&[(0, first)])?).await?;
     game.tick_entities();
     game.tick_entities();
