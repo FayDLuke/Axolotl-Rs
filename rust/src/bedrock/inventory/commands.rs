@@ -66,6 +66,9 @@ impl Inventory {
                     return Err("No item in hand");
                 }
                 let next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
+                if !stack.item.creative_extra.is_empty() {
+                    return Err("Cannot edit predefined Creative NBT");
+                }
                 if stack.item.equipment_name() == Some("minecraft:book") {
                     if stack.count != 1 {
                         return Err("Hold one book at a time");
@@ -108,10 +111,12 @@ impl Inventory {
             }
             Change::Clear(filter, maximum) => {
                 let mut total = 0;
-                for slot in &mut self.slots {
+                for slot in &mut self.slots[..super::PERSONAL] {
                     if slot.count == 0
                         || filter.is_some_and(|item| {
-                            item.id != slot.item.id || item.block != slot.item.block
+                            item.id != slot.item.id
+                                || item.block != slot.item.block
+                                || item.meta != slot.item.meta
                         })
                     {
                         continue;

@@ -3255,3 +3255,53 @@ async fn summoned_pig_syncs_combat_and_drops_once_with_pvp_disabled() -> Result<
     assert!(bob.tick().iter().any(|p| p.0 == [0xe, 6]));
     Ok(())
 }
+
+#[tokio::test]
+async fn storage_windows_place_open_transfer_and_close() -> Result<()> {
+    for (name, ui) in [
+        ("chest", 7),
+        ("trapped_chest", 7),
+        ("waxed_copper_chest", 7),
+        ("ender_chest", 7),
+        ("shulker_box", 30),
+        ("pink_shulker_box", 30),
+    ] {
+        let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+        let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+        player.tick();
+        game.targeted(None, "give", &format!("Builder {name} 1"));
+        let updates = player.tick();
+        let equipment = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+        let placement = wire::encode(&[place_block(&equipment[2..equipment.len() - 3], 3)])?;
+        let response = player.receive(&placement).await?;
+        let mut click = place_block(&response[0].0[5..], 3);
+        click.0[8] = 8;
+        let open = player.receive(&wire::encode(&[click])?).await?;
+        assert_eq!(open[0].0, [0x2e, 2, 0, 6, 8, 0, 1], "{name}");
+        assert_eq!(&open[1].0[..3], &[0x31, 2, 27]);
+        game.tick_entities();
+        assert!(player.tick().iter().any(|p| p.0 == [0x1a, 6, 8, 0, 2, 2]));
+        game.targeted(None, "give", "Builder diamond 1");
+        player.tick();
+        let mut req = Packet::new(0x93);
+        req.raw(&[1, 1, 1, 1, 1, 1, 12, 0, 0]);
+        req.raw(&2i32.to_le_bytes());
+        req.raw(&[ui, 0, 26]);
+        req.raw(&[0; 9]);
+        let request = wire::encode(&[req])?;
+        let result = player.receive(&request).await?;
+        assert_eq!(&result[0].0[..4], &[0x94, 1, 1, 0], "{name}");
+        assert!(game
+            .targeted(None, "clear", "Builder diamond 0")
+            .contains("Found 0"));
+        let close = player
+            .receive(&wire::encode(&[Packet(vec![0x2f, 2, 0, 0])])?)
+            .await?;
+        assert_eq!(close[0].0, [0x2f, 2, 0, 0]);
+        let rejected = player.receive(&request).await?;
+        assert_eq!(rejected[0].0[3], 1);
+        game.tick_entities();
+        assert!(player.tick().iter().any(|p| p.0 == [0x1a, 6, 8, 0, 2, 0]));
+    }
+    Ok(())
+}

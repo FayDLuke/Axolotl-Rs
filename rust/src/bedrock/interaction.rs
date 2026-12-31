@@ -19,16 +19,16 @@ fn floats(r: &mut Reader<'_>, n: usize) -> Result<()> {
     }
     Ok(())
 }
-fn wrapper(r: &mut Reader<'_>) -> Result<i16> {
+fn wrapper(r: &mut Reader<'_>) -> Result<(i16, u32)> {
     let id = i16::from_le_bytes(r.take(2)?.try_into()?);
     r.take(2)?;
-    r.uint()?;
+    let meta = r.uint()?;
     if r.flag()? {
         r.int()?;
     }
     r.uint()?;
     r.bytes()?;
-    Ok(id)
+    Ok((id, meta))
 }
 fn header(r: &mut Reader<'_>) -> Result<()> {
     r.int()?;
@@ -49,6 +49,7 @@ struct Placement {
     face: u8,
     slot: i32,
     item: i16,
+    meta: u32,
 }
 fn predicted_changes(r: &mut Reader<'_>) -> Result<()> {
     let actions = r.uint()?;
@@ -76,7 +77,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
     let face = r.byte()?;
     let slot = r.int()?;
     let main = r.byte()? == 0;
-    let item = wrapper(r)?;
+    let (item, meta) = wrapper(r)?;
     floats(r, 6)?;
     r.uint()?;
     r.flag()?;
@@ -88,6 +89,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
             face,
             slot,
             item,
+            meta,
         }),
     )
 }
@@ -178,6 +180,7 @@ impl Session<'_> {
             face,
             slot,
             item,
+            meta,
         } = placement;
         if air {
             if self.edits >= 32 {
@@ -189,7 +192,7 @@ impl Session<'_> {
             let player = players
                 .get_mut(&self.player.as_ref().unwrap().uuid)
                 .unwrap();
-            player.click_air(self.game, slot, item, peaceful, out);
+            player.click_air(self.game, slot, (item, meta), peaceful, out);
             return;
         }
         if !self.can_reach(pos) || self.edits >= 32 {
@@ -222,17 +225,29 @@ impl Session<'_> {
             player.eating = None;
             player.swings = player.swings.wrapping_add(1);
         }
-        if valid_hand
-            && (!player.movement.sneak_pressed || hand.stack.count == 0)
-            && super::Inventory::is_workbench(terrain.get(pos))
-        {
-            if std::sync::Arc::make_mut(&mut player.inventory)
-                .open_workbench(pos, self.actor, out)
-                .is_err()
-            {
-                player.inventory_dirty = true;
+        if valid_hand && (!player.movement.sneak_pressed || hand.stack.count == 0) {
+            let block = terrain.get(pos);
+            if let Some(kind) = super::inventory::containers::Container::at(block) {
+                if kind.accessible(terrain, pos) {
+                    let inv = std::sync::Arc::make_mut(&mut player.inventory);
+                    if inv
+                        .open_container(pos, kind, terrain, self.actor, out)
+                        .is_err()
+                    {
+                        player.inventory_dirty = true;
+                    }
+                }
+                return;
             }
-            return;
+            if super::Inventory::is_workbench(block) {
+                if std::sync::Arc::make_mut(&mut player.inventory)
+                    .open_workbench(pos, self.actor, out)
+                    .is_err()
+                {
+                    player.inventory_dirty = true;
+                }
+                return;
+            }
         }
         let block = hand.placement(slot, item);
         if !player.dead
@@ -283,7 +298,7 @@ impl Session<'_> {
             let action = r.int()?;
             let selected = r.int()?;
             let hand = r.byte()?;
-            let item = wrapper(r)?;
+            let (item, _) = wrapper(r)?;
             floats(r, 6)?;
             r.end()?;
             if hand == 0 {

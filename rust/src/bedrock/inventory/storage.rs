@@ -44,12 +44,17 @@ impl Item {
     pub(crate) fn by_name(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("minecraft:").unwrap_or(&name);
-        if let Some(item) = Item::equipment(&format!("minecraft:{name}")) {
-            return Some(item);
+        if name.ends_with("_potion") {
+            if let Some(alias) = Item::potion(name) {
+                return Some(alias);
+            }
         }
-        STATES.iter().find_map(|(item, def)| {
-            (def.name.strip_prefix("minecraft:") == Some(name)).then_some(*item)
-        })
+        let name = if name == "shulker_box" {
+            "undyed_shulker_box"
+        } else {
+            name
+        };
+        Item::vanilla(&format!("minecraft:{name}"))
     }
 }
 
@@ -61,6 +66,8 @@ pub(crate) struct SavedStack {
     count: i8,
     name: String,
     damage: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creative_extra: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     block: Option<Value>,
     #[serde(rename = "tag", skip_serializing_if = "Option::is_none")]
@@ -79,7 +86,7 @@ impl Inventory {
         snapshot.evacuate()?;
         let slots = snapshot.slots;
         let mut offhand = None;
-        for (index, stack) in slots.iter().enumerate() {
+        for (index, stack) in slots[..super::PERSONAL].iter().enumerate() {
             if stack.count == 0 {
                 continue;
             }
@@ -105,7 +112,8 @@ impl Inventory {
                 name,
                 block,
                 tag: stack.item.tag(),
-                damage: 0,
+                damage: i16::from(stack.item.meta),
+                creative_extra: stack.item.saved_extra(),
                 version: 1,
             };
             if index == OFFHAND {
@@ -145,7 +153,7 @@ impl Inventory {
         {
             let index = index.context("invalid saved slot")?;
             ensure!(
-                stack.version == 1 && stack.damage == 0 && (1..=64).contains(&stack.count),
+                stack.version == 1 && (1..=64).contains(&stack.count),
                 "invalid saved stack"
             );
             ensure!(inv.slots[index].count == 0, "duplicate inventory slot");
@@ -156,8 +164,12 @@ impl Inventory {
                     .context("unsupported saved block")?
                     .0
             } else {
-                Item::equipment(&stack.name).context("unsupported saved equipment")?
+                Item::vanilla(&stack.name)
+                    .filter(|item| item.block == 0)
+                    .context("unsupported saved equipment")?
             };
+            item.meta = u8::try_from(stack.damage)?;
+            item.restore_extra(stack.creative_extra.as_deref())?;
             ensure!(stack.count as u8 <= item.limit(), "stack exceeds capacity");
             if let Some(tag) = stack.tag {
                 item.restore_tag(tag)?;
@@ -178,6 +190,24 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_unknown_potion_and_non_potion_metadata() -> Result<()> {
+        for (name, damage) in [
+            ("potion", -1),
+            ("potion", 49),
+            ("potion", 256),
+            ("bread", 1),
+        ] {
+            let mut inv = Inventory::default();
+            inv.apply_command(super::super::Change::Give(Item::by_name(name).unwrap(), 1))
+                .unwrap();
+            let (selected, mut stacks, offhand) = inv.save()?;
+            stacks[0].damage = damage;
+            assert!(Inventory::restore(selected, stacks, offhand).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn cursor_returns_without_changing_live_inventory() -> Result<()> {
         let mut inv = Inventory::default();
