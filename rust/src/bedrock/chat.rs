@@ -96,6 +96,7 @@ impl Game {
         r: &mut Reader<'_>,
         remaining: &mut usize,
         out: &mut Vec<Packet>,
+        mut filter: impl FnMut(String, &mut Vec<Packet>) -> Option<String>,
     ) -> Result<()> {
         let message = if id == 9 { text(r)? } else { request(r)? };
         if message.len() > *remaining * 2049 {
@@ -115,7 +116,7 @@ impl Game {
             *remaining -= 1;
             if let Some(command) = line.strip_prefix('/').or_else(|| line.strip_prefix("./")) {
                 out.extend(self.command(sender, command))
-            } else {
+            } else if let Some(line) = filter(line.to_owned(), out) {
                 self.announce(format!("<{sender}> {line}"));
             }
         }
@@ -138,7 +139,14 @@ mod tests {
         chat.string("hi\n/say ignored\nlast");
         chat.raw(&[0, 0, 0]);
         let mut replies = Vec::new();
-        game.chat("Tester", 9, &mut Reader(&chat.0), &mut 2, &mut replies)?;
+        game.chat(
+            "Tester",
+            9,
+            &mut Reader(&chat.0),
+            &mut 2,
+            &mut replies,
+            |line, _| Some(line),
+        )?;
         assert_eq!(listener.try_recv()?, "<Tester> hi");
         assert!(listener.try_recv().is_err());
         assert_eq!(

@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust", "rust/sdk", "rust/examples/slots"]
+members = ["rust", "rust/sdk", "rust/examples/slots", "rust/examples/forms"]
 default-members = ["rust"]
 exclude = ["rust/third_party/webrtc-sctp"]
 resolver = "2"

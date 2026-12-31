@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -236,6 +237,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_creative_flight(self):
         await self.run_server(False, scenario="flight")
 
+    async def test_forms_plugin(self):
+        await self.run_server(False, scenario="forms")
+
     async def test_live_skin(self):
         await self.run_server(False, scenario="skin")
 
@@ -298,8 +302,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         "uuid": pack_id, "version": [1, 2, 3], "name": "Test"}}))
                     z.writestr("data.bin", os.urandom(260 * 1024))
                 pack = pack_id.encode(), archive.read_bytes()
+            args = [SERVER]
+            if scenario == "forms":
+                lib = {"win32": "forms.dll", "darwin": "libforms.dylib"}.get(sys.platform, "libforms.so")
+                args.extend(["--plugin", SERVER.with_name(lib)])
             proc = await asyncio.create_subprocess_exec(
-                SERVER, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *args, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "AXOLOTL_JOIN_TRACE": "1"})
             try:
                 async with asyncio.timeout(10):
@@ -448,6 +456,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         chunks = 0
         spawned = False
         initialized = False
+        greeted = False
         while not initialized or chunks < 113:
             for pid, body in packets(await batch(rx)):
                 if pid == 0x46:
@@ -461,6 +470,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     self.assertGreaterEqual(chunks, 50)
                     spawned = True
                     send(reliable, b"\x71" + uint(actor))
+                elif pid == 9 and scenario == "forms":
+                    self.assertEqual(body, bytes(3) + blob(b"Hi Interop, type !menu") + bytes(3))
+                    greeted = True
                 elif pid == 0x27 and spawned:
                     initialized = True
                     if attempt is not None:
@@ -477,6 +489,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "forms":
+            self.assertTrue(greeted)
+            async with asyncio.timeout(6):
+                await self.forms_plugin(reliable, rx)
         if scenario == "skin":
             async with asyncio.timeout(10):
                 await self.live_skin(reliable, rx, dict(initial)[0x3f])
@@ -563,6 +579,30 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def forms_plugin(self, reliable, rx):
+        async def next_event(expected):
+            while True:
+                for pid, body in packets(await batch(rx)):
+                    if pid in (9, 0x64):
+                        self.assertEqual(pid, expected)
+                        return body
+
+        chat = bytes([9, 0, 1, 1]) + blob(b"OtherName") + blob(b"!menu") + bytes(3)
+        for form_id, reply, expected in [(0, bytes([1]) + blob(b"true") + bytes(1), b"Interop"),
+                                          (1, bytes([0, 1, 0]), b"Closed")]:
+            send(reliable, chat)
+            stream = BytesIO(await next_event(0x64))
+            self.assertEqual(read_uint(stream), form_id)
+            menu = json.loads(stream.read(read_uint(stream)))
+            self.assertEqual(stream.read(), b"")
+            self.assertEqual(menu["type"], "modal")
+            self.assertEqual(menu["content"], "Show your name?")
+            response = bytes([0x65, form_id]) + reply
+            send(reliable, response)
+            self.assertEqual(await next_event(9), bytes(3) + blob(expected) + bytes(3))
+            if form_id == 0:
+                send(reliable, response)  # replay must not invoke the callback
 
     async def live_skin(self, reliable, rx, listing):
         # An incompressible 128x128 skin spans multiple messages in both directions.

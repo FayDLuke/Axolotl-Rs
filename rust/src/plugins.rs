@@ -1,6 +1,7 @@
 use crate::{config::Settings, network::QueryInfo};
-use axolotl_sdk::{Counts, QueryHook};
+use axolotl_sdk::{Action, Counts, PlayerEvent, PlayerHook, QueryHook, MAX_PLAYER_OUTPUT};
 use libloading::Library;
+use std::sync::Arc;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
@@ -97,8 +98,41 @@ fn clean(value: &str) -> String {
     value.replace([';', ':'], "").replace(' ', "_")
 }
 
+pub(crate) type Listener = Arc<dyn Fn(&PlayerEvent) -> Vec<Action> + Send + Sync>;
+
+fn listener(library: Arc<Library>, callback: PlayerHook) -> Listener {
+    Arc::new(move |event| {
+        // Sessions can outlive the main plugin list at shutdown.
+        let _keep_loaded = &library;
+        let Ok(input) = serde_json::to_vec(event) else {
+            return Vec::new();
+        };
+        let mut result = vec![0; MAX_PLAYER_OUTPUT];
+        // SAFETY: a trusted SDK v1 export is given live, disjoint buffers.
+        let n = unsafe {
+            callback(
+                input.as_ptr(),
+                input.len(),
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        };
+        if n == 0 {
+            return Vec::new();
+        }
+        result
+            .get(..n)
+            .and_then(|s| serde_json::from_slice(s).ok())
+            .unwrap_or_default()
+    })
+}
+
 enum Hook {
-    Native { _library: Library, query: QueryHook },
+    Native {
+        _library: Arc<Library>,
+        query: Option<QueryHook>,
+        player: Option<Listener>,
+    },
     Php(Php),
 }
 
@@ -114,9 +148,23 @@ impl Plugins {
             }
             Some(std::env::consts::DLL_EXTENSION) => {
                 // SAFETY: the operator explicitly selects a trusted SDK v1 library.
-                // Its code must implement QueryHook. The handle outlives every call.
-                let library = unsafe { Library::new(&path)? };
-                let query = unsafe { *library.get::<QueryHook>(b"axolotl_query_v1")? };
+                // Its exports must implement the corresponding SDK function types.
+                let library = Arc::new(unsafe { Library::new(&path)? });
+                let query = unsafe {
+                    library
+                        .get::<QueryHook>(b"axolotl_query_v1")
+                        .ok()
+                        .map(|s| *s)
+                };
+                let player = unsafe {
+                    library
+                        .get::<PlayerHook>(b"axolotl_player_v1")
+                        .ok()
+                        .map(|s| listener(library.clone(), *s))
+                };
+                if query.is_none() && player.is_none() {
+                    return Err("native plugin has no supported SDK v1 hooks".into());
+                }
                 let name = path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -126,6 +174,7 @@ impl Plugins {
                     Hook::Native {
                         _library: library,
                         query,
+                        player,
                     },
                 )
             }
@@ -135,12 +184,24 @@ impl Plugins {
         self.0.push((name, hook));
         Ok(())
     }
+    pub fn listeners(&self) -> Vec<Listener> {
+        self.0
+            .iter()
+            .filter_map(|(_, hook)| match hook {
+                Hook::Native { player, .. } => player.clone(),
+                Hook::Php(_) => None,
+            })
+            .collect()
+    }
     pub fn regenerate(&mut self, s: &Settings, players: usize) -> (QueryInfo, Vec<String>) {
         let mut q = QueryInfo::new(s);
         q.players = players as i64;
         self.0.retain_mut(|(name, hook)| {
             match hook {
-                Hook::Native { query, .. } => {
+                Hook::Native { query: None, .. } => {}
+                Hook::Native {
+                    query: Some(query), ..
+                } => {
                     let result = query(Counts {
                         players: q.players,
                         max_players: q.max_players,

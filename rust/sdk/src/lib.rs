@@ -18,3 +18,6 @@ macro_rules! query_plugin {
         }
     };
 }
+
+mod player;
+pub use player::*;

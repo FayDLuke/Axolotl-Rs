@@ -8,7 +8,7 @@ Lihat [peta port dan batas pengujian](PORTING.md) untuk cakupan modul upstream, 
 
 ## Coba di Linux
 
-Jalankan dari root repo dengan Rust 1.98 atau lebih baru, pkg-config dan header OpenSSL (libssl-dev pada Debian). Binary Linux memakai libssl dan libcrypto versi 3. Kalau memakai arsip Linux x86-64, binary dan plugin contoh sudah tersedia di lokasi yang sama dengan hasil build. Lewati perintah build.
+Jalankan dari root repo dengan Rust 1.98 atau lebih baru, pkg-config dan header OpenSSL (libssl-dev pada Debian). Binary Linux memakai libssl dan libcrypto versi 3. Kalau memakai paket Linux, ikuti petunjuk di BACA-DULU.txt untuk lokasi binary dan plugin.
 
 ~~~sh
 cargo build --release --locked --workspace
@@ -188,7 +188,24 @@ Contoh plugin Rust di rust/examples/slots memakai axolotl-sdk untuk mengekspor a
   --plugin target/release/libslots.so
 ~~~
 
-Contoh kedua memakai PHP CLI 8.2+ dengan ekstensi Phar dan yaml. Perintah pertama hanya untuk membuat contoh PHAR dari source jika belum ada. Arsip Linux telah menyertakan QuerySlots.phar.
+### Event pemain dan form dari Rust
+
+[Contoh forms](examples/forms/src/lib.rs) memakai `axolotl_sdk::player_plugin!` untuk mengekspor `axolotl_player_v1`. Jalankan dari hasil build workspace.
+
+~~~sh
+./target/release/axolotl-rs --config rust/loopback.properties --plugin target/release/libforms.so
+~~~
+
+Sesudah spawn, ketik `!menu` di chat. Plugin membatalkan pesan chat, lalu membuka dialog. Jawaban hanya dikirim ke plugin pembuat form pada sesi tersebut. Contoh ini aktif hanya saat library dimuat.
+
+- [SDK](sdk/src/player.rs) menerima `PlayerEvent` berisi nama, UUID, actor dan event `Join`, `Quit`, `Chat` atau `FormResponse`. Nama dan UUID berasal dari sesi. Server mengabaikan aksi yang dikembalikan saat keluar.
+- Listener chat dapat mengubah pesan dengan `SetChat` dan membatalkan siaran dengan `CancelChat`. Listener berikutnya menerima pesan terbaru beserta status pembatalan. Pesan hasil perubahan selalu diperlakukan sebagai chat. Perintah diproses terpisah.
+- `Message` mengirim pesan pribadi ke pemain. `SendForm` membawa tag dan objek JSON Bedrock. `CloseForms` meminta klien menutup semua form. Respons bertanda batal atau sibuk menghasilkan `null`. Batas respons 10 KiB dengan maksimal satu lapisan array atau objek. Plugin memvalidasi isi respons sesuai form miliknya.
+- Host membatasi sesi hingga 64 form tertunda dan keluaran tiap callback hingga 64 KiB JSON. SDK mengabaikan hasil jika handler panic atau hasilnya terlalu besar. Callback berjalan sinkron dan bisa dipanggil serentak dari beberapa sesi. Hindari operasi lambat dan lindungi data bersama.
+
+### Bridge PHAR
+
+Contoh PHAR memakai PHP CLI 8.2+ dengan ekstensi Phar dan yaml. Perintah pertama hanya untuk membuat contoh PHAR dari source jika belum ada. Gunakan QuerySlots.phar bawaan jika tersedia dalam paket.
 
 ~~~sh
 php -d phar.readonly=0 rust/examples/build-phar.php QuerySlots.phar
@@ -196,7 +213,7 @@ php -d phar.readonly=0 rust/examples/build-phar.php QuerySlots.phar
   --plugin target/release/libslots.so --plugin QuerySlots.phar
 ~~~
 
-Hook dipanggil sesuai urutan argumen saat startup dan setiap 20 tick. Dengan kapasitas awal 20, contoh Rust menghasilkan 19 lalu contoh PHAR menambah dua sehingga tampil 21. Perubahan tampilan tidak mengubah konfigurasi atau batas login.
+Hook Query dipanggil sesuai urutan argumen saat startup dan setiap 20 tick. Dengan kapasitas awal 20, contoh Rust menghasilkan 19 lalu contoh PHAR menambah dua sehingga tampil 21. Perubahan tampilan tidak mengubah konfigurasi atau batas login.
 
 Bridge PHP menerima plugin mandiri dengan plugin.yml, API 5 hingga 5.53.1, dan kelas utama turunan PluginBase. Dukungan mencakup onLoad, onEnable, onDisable, registerEvents untuk Listener dengan metode publik bertipe QueryRegenerateEvent, dan sebagian metode QueryInfo. Lihat rust/php/bridge.php untuk daftar persisnya. setServerName hanya memengaruhi Query, sesuai upstream. Belum ada Player, perintah plugin, dependensi antarplugin, prioritas event, atau scheduler di API PHP. PHAR yang gagal dimuat menghentikan startup dengan pesan error. Jika callback Query gagal, proses plugin dinonaktifkan dan nilai sebelumnya dipertahankan.
 

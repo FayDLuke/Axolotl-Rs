@@ -169,6 +169,7 @@ impl Service {
         options: Option<&Options>,
         player: crate::bedrock::PlayerOptions,
         plugins: &[String],
+        listeners: Vec<crate::plugins::Listener>,
     ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -176,6 +177,7 @@ impl Service {
             .build()?;
         let mut game = crate::bedrock::Game::new(s)?;
         game.set_plugins(plugins);
+        game.listeners = listeners;
         game.open_world()?;
         game.open_profiles(std::path::Path::new("players"), player)?;
         let game = Arc::new(game);

@@ -10,6 +10,7 @@ mod effects;
 mod emote;
 mod encryption;
 mod food;
+mod forms;
 mod vitals;
 use effects::Effects;
 use vitals::{Damage, Vitals};
@@ -134,6 +135,7 @@ struct Slot {
 pub struct Game {
     auth: Auth,
     plugin_names: RwLock<Vec<String>>,
+    pub(crate) listeners: Vec<crate::plugins::Listener>,
     pub stop_requested: AtomicBool,
     pub autosave: AtomicBool,
     timings: diagnostics::Timings,
@@ -185,6 +187,7 @@ impl Game {
         Ok(Self {
             auth: Auth::default(),
             plugin_names: Default::default(),
+            listeners: Vec::new(),
             stop_requested: AtomicBool::new(false),
             autosave: AtomicBool::new(true),
             timings: Default::default(),
@@ -328,11 +331,21 @@ pub struct Session<'a> {
     actor: u32,
     view: world::View,
     chat_budget: usize,
+    forms: forms::Forms,
     messages: Option<broadcast::Receiver<String>>,
 }
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         if let Some(player) = &self.player {
+            if self.playing() {
+                self.forms.dispatch(
+                    self.game,
+                    player,
+                    self.actor,
+                    axolotl_sdk::Event::Quit,
+                    &mut Vec::new(),
+                );
+            }
             if let Some(store) = &self.game.profiles {
                 store.logout(self.game, player);
             } else {
@@ -390,6 +403,7 @@ impl<'a> Session<'a> {
             actor: 0,
             view: Default::default(),
             chat_budget: 2,
+            forms: Default::default(),
             messages: None,
         }
     }
@@ -769,6 +783,13 @@ impl<'a> Session<'a> {
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
                     output.push(player::metadata(self.actor, false, self.sent_flags));
+                    self.forms.dispatch(
+                        self.game,
+                        player,
+                        self.actor,
+                        axolotl_sdk::Event::Join,
+                        &mut output,
+                    );
                 }
                 0x1f | 0x93 if self.ready() => {
                     if id == 0x1f {
@@ -778,9 +799,35 @@ impl<'a> Session<'a> {
                     }
                 }
                 9 | 0x4d if self.playing() => {
-                    let name = &self.player.as_ref().unwrap().name;
-                    self.game
-                        .chat(name, id, &mut r, &mut self.chat_budget, &mut output)?;
+                    let player = self.player.as_ref().unwrap();
+                    self.game.chat(
+                        &player.name,
+                        id,
+                        &mut r,
+                        &mut self.chat_budget,
+                        &mut output,
+                        |line, out| {
+                            self.forms.dispatch(
+                                self.game,
+                                player,
+                                self.actor,
+                                axolotl_sdk::Event::Chat {
+                                    message: line,
+                                    cancelled: false,
+                                },
+                                out,
+                            )
+                        },
+                    )?;
+                }
+                0x65 if self.playing() => {
+                    self.forms.response(
+                        self.game,
+                        self.player.as_ref().unwrap(),
+                        self.actor,
+                        &mut r,
+                        &mut output,
+                    )?;
                 }
                 0x3e if self.playing() => {
                     let requested = r.int()?;
