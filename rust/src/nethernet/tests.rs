@@ -800,6 +800,74 @@ fn place_block(wrapper: &[u8], x: i32) -> Packet {
 }
 
 #[tokio::test]
+async fn hoe_updates_clicked_grass_for_both_players() -> Result<()> {
+    let game =
+        crate::bedrock::Game::new(&Settings::parse("xbox-auth=off\ngamemode=survival").unwrap())?;
+    let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
+    let mut other = spawn_player(&game, "Observer", "b2", 2).await?;
+    player.tick();
+    other.tick();
+    game.targeted(None, "give", "Builder iron_hoe 1");
+    let updates = player.tick();
+    let hand = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let click = wire::encode(&[place_block(&hand[2..hand.len() - 3], 3)])?;
+    let result = player.receive(&click).await?;
+    let update = result.iter().find(|p| p.0[0] == 0x15).unwrap();
+    assert_eq!(&update.0[..4], &[0x15, 6, 6, 0]);
+    assert_ne!(
+        wire::Reader(&update.0[4..]).uint()?,
+        crate::bedrock::world::GRASS_BLOCK as u32
+    );
+    assert!(result.iter().any(|p| p.0[0] == 0x32));
+    assert!(other.tick().iter().any(|p| p.0 == update.0));
+    assert!(!player.tick().iter().any(|p| p.0[0] == 0x15));
+    Ok(())
+}
+
+#[tokio::test]
+async fn survival_diamond_ore_drops_one_stack_and_xp_once() -> Result<()> {
+    let game =
+        crate::bedrock::Game::new(&Settings::parse("xbox-auth=off\ngamemode=survival").unwrap())?;
+    let mut player = spawn_player(&game, "Miner", "a1", 1).await?;
+    player.tick();
+    game.targeted(None, "give", "Miner diamond_ore 1");
+    let updates = player.tick();
+    let hand = &updates.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let place = wire::encode(&[place_block(&hand[2..hand.len() - 3], 3)])?;
+    player.receive(&place).await?;
+    game.targeted(None, "give", "Miner iron_pickaxe 1");
+    game.targeted(None, "enchant", "Miner fortune 3");
+    player.tick();
+    let pos = [3, 4, 0];
+    player.receive(&mining_input(&[(0, pos)])?).await?;
+    for _ in 0..15 {
+        game.tick_entities();
+    }
+    let finish = mining_input(&[(27, pos), (26, pos)])?;
+    let packets = player.receive(&finish).await?;
+    assert!(packets.iter().any(|p| p.0.starts_with(&[0x15, 6, 8, 0])));
+    let packets = player.tick();
+    let mut loot = packets.iter().filter(|p| p.0[0] == 0x0f);
+    let mut stack = wire::Reader(&loot.next().unwrap().0[1..]);
+    stack.int()?;
+    stack.uint()?;
+    let id = i16::from_le_bytes(stack.take(2)?.try_into()?);
+    assert_eq!(id, 306); // minecraft:diamond in protocol 2259
+    assert!((1..=4).contains(&u16::from_le_bytes(stack.take(2)?.try_into()?)));
+    assert!(loot.next().is_none());
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| p.0[0] == 0x0d && p.0.windows(16).any(|s| s == b"minecraft:xp_orb"))
+            .count(),
+        1
+    );
+    player.receive(&finish).await?;
+    assert!(!player.tick().iter().any(|p| matches!(p.0[0], 0x0f | 0x0d)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn survival_placement_consumes_only_after_success() -> Result<()> {
     let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
     let mut player = spawn_player(&game, "Builder", "a1", 1).await?;
@@ -1679,7 +1747,11 @@ async fn last_death_follows_the_world_and_survives_logout_on_death_screen() -> R
         assert_death_marker(&alice.tick(), 1, first)?;
         assert_death_marker(&bob.tick(), 1, first)?;
         let mut late = spawn_player(&game, "Late", "c3", 3).await?;
-        assert_death_marker(&late.tick(), 1, first)?;
+        // Peers sends at most two skin additions per tick, including the viewer.
+        // Alice can be third in the player map regardless of join order.
+        let mut visible = late.tick();
+        visible.extend(late.tick());
+        assert_death_marker(&visible, 1, first)?;
         game.targeted(None, "tp", "Alice 5.75 8.5 -3.25");
         assert_eq!(game.targeted(None, "kill", "Alice"), "Killed Alice");
         assert_death_marker(&alice.tick(), 1, Some([5, 8, -4]))?;

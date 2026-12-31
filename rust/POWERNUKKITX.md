@@ -9,6 +9,19 @@ python3 rust/tools/pnx_stacks.py /path/to/PowerNukkitX
 python3 rust/tools/registries.py /path/to/BedrockData
 ```
 
+# Interaksi blok dan hasil tambang
+
+[Aturan hasil tambang](src/bedrock/mining/resources.rs) dan [interaksi alat](src/bedrock/block_use.rs) mengadaptasi kode Java [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/src/main/java/org/powernukkitx) ke Rust. Lisensi [LGPL-3.0](../LICENSE). Kredit untuk kontributor PowerNukkitX dan Nukkit, termasuk joserobjr, LoboMetalurgico, MagicDroidX, kvetinac97 dan xtypr.
+
+| Sumber di bawah `org/powernukkitx` | Aturan |
+|---|---|
+| `item/ItemTool.java`, `block/BlockOre.java`, kelas `Block*Ore` dan `utils/random/NukkitRandom.java` | Tier pickaxe, material mentah, bonus Fortune, Silk Touch, rentang XP dan kekerasan deepslate |
+| `block/BlockRaw.java`, kelas blok mineral, `BlockAncientDebris`, `BlockObsidian`, `BlockCryingObsidian` dan `BlockEnderChest` | Syarat panen, kekerasan dan delapan obsidian dari ender chest |
+| `block/BlockLog.java`, `BlockDirt`, `BlockGrassBlock`, `BlockGrassPath` dan `BlockCoarseDirt` | Pengupasan, pengolahan tanah dan botol air |
+| `block/BlockCopperBase.java`, `Waxable` dan `Oxidizable` | Wax, pelepasan wax dan pengikisan satu tingkat oksidasi |
+
+Server memakai state Creative yang tersedia di protokol 2259. Arah log mengikuti state bawaan. Transformasi tembaga mencakup blok biasa, cut, chiseled, grate dan bulb. Oksidasi otomatis, redstone pada bulb, hidrasi farmland, pertumbuhan tanaman dan bentuk tabrakan khusus belum disimulasikan. Durasi penambangan memakai perhitungan tick Rust yang sudah ada. Server membuat satu orb untuk total XP sebuah blok dan menolak penggalian jika ruang entitas tidak cukup.
+
 # Acuan prototipe hewan
 
 Implementasi Rust di [mobs.rs](src/bedrock/mobs.rs) dan [mobs/](src/bedrock/mobs/) mengadaptasi aturan hewan dewasa dan anak dari PowerNukkitX, commit [9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876). Ketiga kelas mencantumkan BeYkeRYkt (Nukkit Project) sebagai penulis. Kredit juga untuk kontributor Nukkit dan PowerNukkitX. Lisensi upstream adalah [GNU Lesser General Public License v3](https://github.com/PowerNukkitX/PowerNukkitX/blob/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/LICENSE). Lihat juga [lisensi repo](../LICENSE).

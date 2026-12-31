@@ -250,38 +250,28 @@ impl Game {
         &self,
         pos: super::Pos,
         original: i32,
-        item: Option<super::inventory::Item>,
+        item: Option<Stack>,
+        xp: i32,
     ) -> bool {
-        let Some(item) = item else {
-            return self.terrain.change(pos, original, AIR);
-        };
-        let mut drops = self.drops.0.lock().unwrap();
-        if drops.len() >= MAX_DROPS || !self.terrain.change(pos, original, AIR) {
-            return false;
-        }
-        let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
-        let offset = getrandom::u32().unwrap_or(0x80008000);
-        let velocity = |x: u16| f32::from(x) / 65535.0 * 0.2 - 0.1;
-        let motion = [
-            velocity(offset as u16),
-            0.2,
-            velocity((offset >> 16) as u16),
-        ];
-        drops.insert(
-            id,
-            Entity::new(
-                Stack::loose(item, 1),
-                pos.map(|n| n as f32 + 0.5),
-                motion,
-                10,
-            ),
-        );
-        true
+        self.spawn_loot(pos.map(|n| n as f32 + 0.5), item.as_slice(), xp, || {
+            self.terrain.change(pos, original, AIR)
+        })
     }
-    // Reserve the entire drop before allowing shearing or a killing blow.
+
     pub(super) fn animal_drops(&self, pos: [f32; 3], items: &[Stack], xp: i32) -> bool {
+        self.spawn_loot(pos, items, xp, || true)
+    }
+
+    // Reserve the entire drop before committing the block edit or animal interaction.
+    fn spawn_loot(
+        &self,
+        pos: [f32; 3],
+        items: &[Stack],
+        xp: i32,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
         let mut drops = self.drops.0.lock().unwrap();
-        if drops.len() + items.len() + usize::from(xp > 0) > MAX_DROPS {
+        if drops.len() + items.len() + usize::from(xp > 0) > MAX_DROPS || !commit() {
             return false;
         }
         for &stack in items {
@@ -442,5 +432,45 @@ impl Visible {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bedrock::inventory::Item;
+
+    #[test]
+    fn ore_and_xp_commit_together() -> anyhow::Result<()> {
+        let game = Game::new(&crate::config::Settings::parse("gamemode=survival").unwrap())?;
+        let pos = [1, 4, 0];
+        let block = Item::by_name("diamond_ore").unwrap().block as i32;
+        assert!(game.terrain.change(pos, AIR, block));
+        let gem = Item::by_name("diamond").unwrap();
+        let harvest = || game.harvest(pos, block, Some(Stack::loose(gem, 3)), 7);
+        {
+            let mut drops = game.drops.0.lock().unwrap();
+            for i in 1..MAX_DROPS {
+                drops.insert(u32::MAX - i as u32, Entity::orb(1, [0.; 3]));
+            }
+        }
+        assert!(!harvest());
+        assert_eq!(game.terrain.get(pos), block);
+        assert_eq!(game.drops.count(), MAX_DROPS - 1);
+        game.drops.0.lock().unwrap().pop_last();
+        assert!(harvest());
+        assert_eq!(game.terrain.get(pos), AIR);
+        game.drops.0.lock().unwrap().pop_last();
+        game.drops.0.lock().unwrap().pop_last();
+        assert!(!harvest());
+        let drops = game.drops.0.lock().unwrap();
+        assert_eq!(drops.len(), MAX_DROPS - 2);
+        assert!(drops
+            .values()
+            .any(|e| matches!(e.payload, Payload::Item(s) if s.item == gem && s.count == 3)));
+        assert!(drops
+            .values()
+            .any(|e| matches!(e.payload, Payload::Orb { value: 7, .. })));
+        Ok(())
     }
 }

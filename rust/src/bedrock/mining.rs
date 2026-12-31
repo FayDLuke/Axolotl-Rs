@@ -1,4 +1,5 @@
 //! Server-side block breaking for the flat world and mapped basic building blocks.
+mod resources;
 use super::{
     inventory::{Hand, Item, Kind},
     wire::Packet,
@@ -24,6 +25,7 @@ pub(super) struct Mining {
     pos: Pos,
     original: i32,
     product: Option<Item>,
+    yield_rule: resources::Yield,
     hand: Hand,
     face: i32,
     base_rate: f64,
@@ -37,6 +39,7 @@ impl Mining {
         // BlockBreakInfo hardness * 20 ticks * 1.5 when harvestable, * 5 otherwise.
         let held = hand.stack.item;
         let silk = held.level("silk_touch") != 0;
+        let mut yield_rule = resources::Yield::Single;
         let (base, product, kind): (u16, _, _) = match original {
             world::GRASS_BLOCK => (
                 18,
@@ -63,14 +66,23 @@ impl Mining {
                     }
                     "chest" | "trapped_chest" => (75, Some(item), Kind::Axe),
                     _ if name.ends_with("copper_chest") => (90, Some(item), Kind::Pickaxe),
-                    "ender_chest" => (675, silk.then_some(item), Kind::Pickaxe),
+                    "grass_path" | "farmland" => (
+                        if name == "grass_path" { 20 } else { 18 },
+                        Some(Item::by_name("dirt")?),
+                        Kind::Shovel,
+                    ),
+                    "mud" | "coarse_dirt" => (15, Some(item), Kind::Shovel),
                     _ if name.ends_with("_shulker_box") => (60, Some(item), Kind::Pickaxe),
                     _ if name.ends_with("_wool") => (24, Some(item), Kind::Shears),
                     "sand" | "red_sand" | "soul_sand" => (15, Some(item), Kind::Shovel),
-                    _ if name.ends_with("_planks") || name.ends_with("_log") => {
+                    _ if name.ends_with("_planks") || super::block_use::is_wood(name) => {
                         (60, Some(item), Kind::Axe)
                     }
-                    _ => return None,
+                    _ => {
+                        let (ticks, product, rule) = resources::harvest(name, item, held)?;
+                        yield_rule = rule;
+                        (ticks, product, Kind::Pickaxe)
+                    }
                 }
             }
         };
@@ -80,6 +92,7 @@ impl Mining {
             original,
             hand,
             product,
+            yield_rule,
             face,
             base_rate,
             rate: base_rate,
@@ -176,9 +189,11 @@ impl Slot {
         }
     }
     fn finish_mining(&mut self, game: &Game, m: Mining) -> bool {
-        if !game.allow_block(self, m.pos, m.original, false)
-            || !game.harvest(m.pos, m.original, m.product)
-        {
+        if !game.allow_block(self, m.pos, m.original, false) {
+            return false;
+        }
+        let (stack, xp) = m.yield_rule.drops(m.product, m.hand.stack.item);
+        if !game.harvest(m.pos, m.original, stack, xp) {
             return false;
         }
         self.swings = self.swings.wrapping_add(1);

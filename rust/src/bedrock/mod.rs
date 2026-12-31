@@ -1,6 +1,7 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod access;
 mod auth;
+mod block_use;
 mod catalog;
 pub mod chat;
 mod combat;
