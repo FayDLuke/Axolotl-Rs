@@ -77,12 +77,13 @@ fn catalog() -> Result<Vec<Item>> {
 static CATALOG: LazyLock<Vec<Item>> =
     LazyLock::new(|| catalog().expect("invalid embedded creative catalog"));
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Stack {
     pub(super) item: Item,
     pub(super) count: u8,
     id: i32,
     request: i32,
+    pub(super) packed: Option<std::sync::Arc<Contents>>,
 }
 impl Stack {
     pub(super) fn loose(item: Item, count: u8) -> Self {
@@ -91,9 +92,18 @@ impl Stack {
             count,
             id: 1,
             request: 0,
+            packed: None,
         } // ItemStackWrapper::legacy
     }
-    pub fn write(self, p: &mut Packet) {
+    fn into_drop(self) -> Self {
+        Self {
+            id: 1,
+            request: 0,
+            ..self
+        }
+    }
+
+    pub fn write(&self, p: &mut Packet) {
         p.raw(&self.item.id.to_le_bytes());
         p.raw(&u16::from(self.count).to_le_bytes());
         p.uint(u32::from(self.item.meta));
@@ -105,47 +115,49 @@ impl Stack {
         if self.count == 0 {
             p.bytes(&[]);
         } else {
-            self.item.write_extra(p);
+            self.item.write_extra(p, self.packed.as_deref());
         }
     }
-    fn remove(&mut self, count: u8) -> Result<Item> {
+    fn remove(&mut self, count: u8) -> Result<Self> {
         ensure!(count > 0 && count <= self.count, "insufficient items");
-        let item = self.item;
-        self.count -= count;
-        if self.count == 0 {
-            *self = Self::default()
+        if self.count == count {
+            return Ok(std::mem::take(self).into_drop());
         }
-        Ok(item)
+        ensure!(self.packed.is_none(), "cannot split a filled shulker");
+        self.count -= count;
+        Ok(Self::loose(self.item, count))
     }
-    fn add(&mut self, item: Item, count: u8) -> Result<()> {
+    fn add(&mut self, stack: Self) -> Result<()> {
         ensure!(
-            count > 0 && count <= item.limit().saturating_sub(self.count),
+            stack.count > 0 && stack.count <= stack.item.limit().saturating_sub(self.count),
             "stack exceeds capacity"
         );
         ensure!(
-            self.count == 0 || self.item == item,
+            self.count == 0
+                || (self.item == stack.item && self.packed.is_none() && stack.packed.is_none()),
             "cannot merge unlike items"
         );
-        self.item = item;
-        self.count += count;
+        self.item = stack.item;
+        self.count += stack.count;
+        self.packed = stack.packed;
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Hand {
     pub(super) slot: u8,
     pub stack: Stack,
 }
 impl Hand {
-    pub fn placement(self, slot: i32, item: i16) -> Option<i32> {
+    pub fn placement(&self, slot: i32, item: i16) -> Option<i32> {
         (self.slot as i32 == slot
             && self.stack.count != 0
             && self.stack.item.block != 0
             && self.stack.item.id == item)
             .then_some(self.stack.item.block as i32)
     }
-    pub fn equipment(self, actor: u32) -> Packet {
+    pub fn equipment(&self, actor: u32) -> Packet {
         let mut p = Packet::new(0x1f);
         p.uint(actor);
         self.stack.write(&mut p);
@@ -299,7 +311,7 @@ pub struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         Self {
-            slots: [Stack::default(); SIZE],
+            slots: std::array::from_fn(|_| Stack::default()),
             ender: Default::default(),
             viewed: None,
             selected: 0,
@@ -334,6 +346,7 @@ impl Inventory {
                     id: self.next_id,
                     count: 1,
                     request: 0,
+                    packed: None,
                 };
                 self.next_id = next;
             } else if !matches!(self.apply_command(Change::Give(item, 1)), Ok((_, 1))) {
@@ -352,7 +365,7 @@ impl Inventory {
         self.slots[..PERSONAL]
             .iter_mut()
             .filter(|s| s.count != 0)
-            .map(std::mem::take)
+            .map(|s| std::mem::take(s).into_drop())
             .filter(|s| s.item.level("vanishing") == 0)
             .collect()
     }
@@ -360,7 +373,7 @@ impl Inventory {
     pub fn hand(&self) -> Hand {
         Hand {
             slot: self.selected,
-            stack: self.slots[self.selected as usize],
+            stack: self.slots[self.selected as usize].clone(),
         }
     }
     fn contents(&self, window: u8, count: usize) -> Packet {
@@ -440,12 +453,12 @@ impl Inventory {
             container.is_none() || self.viewed.is_some(),
             "stale container"
         );
-        let mut staged = self.slots;
+        let mut staged = self.slots.clone();
         let mut updates = Changes::new();
         let mut changed = [false; SIZE];
         let mut check = |slot: Slot| -> Result<usize> {
             let index = slot.index(self.table().is_some(), container)?;
-            let old = self.slots[index];
+            let old = &self.slots[index];
             ensure!(
                 old.id == slot.expected
                     || slot.expected < 0
@@ -477,7 +490,11 @@ impl Inventory {
                 }
                 Action::Consume(n, source) => {
                     let index = check(source)?;
-                    let item = staged[index].remove(n)?;
+                    ensure!(
+                        staged[index].packed.is_none(),
+                        "cannot craft with a filled shulker"
+                    );
+                    let item = staged[index].remove(n)?.item;
                     craft
                         .as_mut()
                         .context("no craft")?
@@ -496,9 +513,9 @@ impl Inventory {
                     });
                 }
                 Action::Transfer(count, source, dest) => {
-                    let item = if (source.container, source.slot) == (60, 50) {
+                    let stack = if (source.container, source.slot) == (60, 50) {
                         if let Some(craft) = craft.as_mut() {
-                            craft.take(count)?
+                            Stack::loose(craft.take(count)?, count)
                         } else {
                             created
                                 .as_mut()
@@ -508,13 +525,12 @@ impl Inventory {
                     } else {
                         staged[check(source)?].remove(count)?
                     };
-                    staged[check(dest)?].add(item, count)?;
+                    staged[check(dest)?].add(stack)?;
                 }
                 Action::Swap(a, b) => staged.swap(check(a)?, check(b)?),
                 Action::Drop(count, source) => {
                     ensure!(dropped.len() < capacity, "too many dropped items");
-                    let item = staged[check(source)?].remove(count)?;
-                    dropped.push(Stack::loose(item, count));
+                    dropped.push(staged[check(source)?].remove(count)?);
                 }
                 Action::Destroy(count, source) if creative => {
                     staged[check(source)?].remove(count)?;
@@ -535,7 +551,8 @@ impl Inventory {
             slot.request = req.id;
             slot.id = if slot.count == 0 {
                 0
-            } else if self.slots[index].item == slot.item {
+            } else if self.slots[index].item == slot.item && self.slots[index].packed == slot.packed
+            {
                 self.slots[index].id
             } else {
                 let id = next_id;
@@ -570,7 +587,7 @@ impl Inventory {
             p.raw(&[container, 0]);
             p.uint(slots.len() as u32);
             for (number, index) in slots {
-                let slot = self.slots[index];
+                let slot = &self.slots[index];
                 p.raw(&[number, number, slot.count, 1]);
                 p.int(slot.id);
                 p.raw(&[0, 1, 0]); // name, filtered name
@@ -626,7 +643,7 @@ mod tests {
         assert!(inv.apply(&create(65), true).is_err());
         assert_eq!(inv.hand(), Hand::default());
         inv.apply(&create(64), true)?;
-        let initial = inv.slots;
+        let initial = inv.slots.clone();
         let request = Request {
             id: -3,
             actions: vec![

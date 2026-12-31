@@ -81,6 +81,22 @@ pub(super) fn item(id: i32) -> Option<(Item, &'static str)> {
 pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
     let upper = face == 0 || (face > 1 && hit_y > 0.5);
     let quarter = ((yaw / 90.).round() as i32).rem_euclid(4) as usize;
+    if get(id, "button_pressed_bit").is_some() {
+        return set(id, "facing_direction", face).unwrap_or(id);
+    }
+    if get(id, "lever_direction").is_some() {
+        // PowerNukkitX LeverDirection.forFacings uses yaw only on horizontal surfaces.
+        let direction = match face {
+            0 => ["down_north_south", "down_east_west"][quarter % 2],
+            1 => ["up_north_south", "up_east_west"][quarter % 2],
+            2 => "north",
+            3 => "south",
+            4 => "west",
+            5 => "east",
+            _ => return id,
+        };
+        return set(id, "lever_direction", direction).unwrap_or(id);
+    }
     let mut result = id;
     for (key, val) in [
         ("pillar_axis", ["y", "z", "x"][usize::from(face / 2)]),

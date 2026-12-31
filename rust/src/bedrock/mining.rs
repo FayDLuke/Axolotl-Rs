@@ -15,13 +15,13 @@ use std::collections::HashMap;
 // lead, but never give the miner credit for ticks the server hasn't run.
 const MAX_LEAD_TICKS: u16 = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum PendingBreak {
     Waiting(Mining, u16),
     Correct(Pos),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Mining {
     pos: Pos,
     original: i32,
@@ -190,7 +190,7 @@ impl Slot {
     }
     pub(super) fn cancel_mining(&mut self) {
         self.mining = None;
-        if let Some(PendingBreak::Waiting(m, _)) = self.pending_break {
+        if let Some(PendingBreak::Waiting(m, _)) = &self.pending_break {
             self.pending_break = Some(PendingBreak::Correct(m.pos));
         }
     }
@@ -235,7 +235,7 @@ impl Slot {
         }
         if let Some(m) = &mut self.mining {
             if m.hand == before {
-                m.hand = after;
+                m.hand = after.clone();
             }
         }
         if let Some(PendingBreak::Waiting(m, _)) = &mut self.pending_break {
@@ -247,11 +247,15 @@ impl Slot {
     pub(super) fn advance_mining(&mut self, game: &Game) {
         // A held button can already be targeting the next block. Keep its
         // start, but spend each server tick on at most one block.
-        if let Some(PendingBreak::Waiting(mut m, remaining)) = self.pending_break {
+        if let Some(PendingBreak::Waiting(mut m, remaining)) = self
+            .pending_break
+            .take_if(|b| matches!(b, PendingBreak::Waiting(..)))
+        {
             self.pending_break = if !m.advance(self, &game.terrain) {
                 Some(PendingBreak::Correct(m.pos))
             } else if m.complete() {
-                (!self.finish_mining(game, m)).then_some(PendingBreak::Correct(m.pos))
+                let pos = m.pos;
+                (!self.finish_mining(game, m)).then_some(PendingBreak::Correct(pos))
             } else if remaining > 1 {
                 Some(PendingBreak::Waiting(m, remaining - 1))
             } else {
@@ -259,9 +263,8 @@ impl Slot {
             };
             return;
         }
-        if let Some(mut m) = self.mining {
+        if let Some(mut m) = self.mining.take() {
             if !m.advance(self, &game.terrain) {
-                self.mining = None;
                 return;
             }
             if m.punch(game) {
@@ -277,7 +280,7 @@ impl Session<'_> {
         if matches!(action, 1 | 2) {
             let mut players = self.game.players.lock().unwrap();
             let player = players.get_mut(&uuid).unwrap();
-            if player.mining.is_some_and(|m| m.pos == pos) {
+            if player.mining.as_ref().is_some_and(|m| m.pos == pos) {
                 player.mining = None
             }
             return;
@@ -304,13 +307,14 @@ impl Session<'_> {
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
         let hand = slot.inventory.hand();
-        if matches!(slot.pending_break, Some(PendingBreak::Waiting(m, _)) if m.pos == pos) {
+        if matches!(&slot.pending_break, Some(PendingBreak::Waiting(m, _)) if m.pos == pos) {
             return;
         }
         if action != 26 {
             if slot.mode == GameMode::Survival
                 && !slot
                     .mining
+                    .as_ref()
                     .is_some_and(|m| m.pos == pos && m.original == block && m.hand == hand)
             {
                 slot.mining = Mining::start(pos, block, face, hand);
@@ -327,14 +331,13 @@ impl Session<'_> {
                     && terrain
                         .dependent(pos, block)
                         .is_none_or(|(p, id)| self.game.allow_block(slot, p, id, false))
-                    && terrain.remove_block(pos, block)
+                    && self.game.harvest(pos, block, &[], 0)
             }
             GameMode::Survival => {
-                let Some(m) = slot.mining.filter(|m| m.pos == pos) else {
+                let Some(m) = slot.mining.take_if(|m| m.pos == pos) else {
                     out.push(terrain.update(pos));
                     return;
                 };
-                slot.mining = None;
                 if m.hand != hand || m.original != block || slot.pending_break.is_some() {
                     false
                 } else if m.complete() {
@@ -369,6 +372,7 @@ impl Cracks {
         for slot in slots {
             if let Some(m) = slot
                 .mining
+                .as_ref()
                 .filter(|m| !m.complete() && view.contains(m.pos))
             {
                 let speed = next.entry(m.pos).or_default();

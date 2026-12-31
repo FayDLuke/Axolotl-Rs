@@ -45,7 +45,7 @@ impl Stack {
                 _ => true,
             }
     }
-    fn write_legacy(self, p: &mut Packet) {
+    fn write_legacy(&self, p: &mut Packet) {
         if self.count == 0 {
             Self::default()
         } else {
@@ -55,7 +55,7 @@ impl Stack {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Worn {
     armor: [Stack; 4],
     offhand: Stack,
@@ -65,7 +65,7 @@ impl Worn {
         if self.armor != old.armor {
             let mut p = Packet::new(0x20);
             p.uint(actor);
-            for stack in self.armor {
+            for stack in &self.armor {
                 stack.write_legacy(&mut p);
             }
             Stack::default().write(&mut p); // body slot
@@ -84,8 +84,8 @@ impl Worn {
 impl Inventory {
     pub(crate) fn worn(&self) -> Worn {
         Worn {
-            armor: self.slots[ARMOR..OFFHAND].try_into().unwrap(),
-            offhand: self.slots[OFFHAND],
+            armor: std::array::from_fn(|i| self.slots[ARMOR + i].clone()),
+            offhand: self.slots[OFFHAND].clone(),
         }
     }
     pub(crate) fn equip_held(&mut self, selected: i32, item: i16) -> bool {
@@ -290,7 +290,7 @@ mod tests {
     fn equipment_validation_sync_and_storage() -> anyhow::Result<()> {
         let mut inv = Inventory::default();
         give(&mut inv, "diamond_helmet");
-        let before = inv.slots;
+        let before = inv.slots.clone();
         assert!(!transfer(&mut inv, 6, 2));
         assert!(!transfer(&mut inv, 34, 0));
         assert_eq!(before, inv.slots);

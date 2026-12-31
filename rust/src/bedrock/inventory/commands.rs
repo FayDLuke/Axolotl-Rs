@@ -58,6 +58,50 @@ impl Change {
     }
 }
 impl Inventory {
+    // Pickups and returning a cursor/grid stack must preserve the original box.
+    pub(in crate::bedrock) fn collect_stack(
+        &mut self,
+        stack: &Stack,
+    ) -> Result<(&'static str, i32), &'static str> {
+        self.insert_items(stack.item, stack.count.into(), stack.packed.as_ref())
+    }
+
+    fn insert_items(
+        &mut self,
+        item: Item,
+        count: u16,
+        packed: Option<&std::sync::Arc<super::Contents>>,
+    ) -> Result<(&'static str, i32), &'static str> {
+        let mut remaining = count;
+        // Prefer matching stacks even if there are earlier empty slots.
+        for empty in [false, true] {
+            for slot in &mut self.slots[..MAIN] {
+                if remaining == 0 {
+                    break;
+                }
+                if (slot.count == 0) != empty
+                    || (!empty && (slot.item != item || slot.packed.is_some() || packed.is_some()))
+                {
+                    continue;
+                }
+                let added = remaining.min(u16::from(item.limit() - slot.count)) as u8;
+                if added == 0 {
+                    continue;
+                }
+                if empty {
+                    slot.id = self.next_id;
+                    self.next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
+                    slot.item = item;
+                    slot.packed = packed.cloned();
+                }
+                slot.count += added;
+                slot.request = 0;
+                remaining -= u16::from(added);
+            }
+        }
+        Ok(("Gave", i32::from(count - remaining)))
+    }
+
     pub fn apply_command(&mut self, change: Change) -> Result<(&'static str, i32), &'static str> {
         match change {
             Change::Enchant(index, level) => {
@@ -82,33 +126,7 @@ impl Inventory {
                 self.next_id = next_id;
                 Ok(("Enchanted", i32::from(stack.count)))
             }
-            Change::Give(item, count) => {
-                let mut remaining = count;
-                // Prefer matching stacks even if there are earlier empty slots.
-                for empty in [false, true] {
-                    for slot in &mut self.slots[..MAIN] {
-                        if remaining == 0 {
-                            break;
-                        }
-                        if (slot.count == 0) != empty || (!empty && slot.item != item) {
-                            continue;
-                        }
-                        let added = remaining.min(u16::from(item.limit() - slot.count)) as u8;
-                        if added == 0 {
-                            continue;
-                        }
-                        if empty {
-                            slot.id = self.next_id;
-                            self.next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
-                            slot.item = item;
-                        }
-                        slot.count += added;
-                        slot.request = 0;
-                        remaining -= u16::from(added);
-                    }
-                }
-                Ok(("Gave", i32::from(count - remaining)))
-            }
+            Change::Give(item, count) => self.insert_items(item, count, None),
             Change::Clear(filter, maximum) => {
                 let mut total = 0;
                 for slot in &mut self.slots[..super::PERSONAL] {

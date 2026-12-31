@@ -1,7 +1,5 @@
 //! CraftingDataPacket and atomic personal and workbench crafting for protocol 2259.
-use super::{
-    Change, Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, PERSONAL, SIZE,
-};
+use super::{Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, PERSONAL, SIZE};
 use anyhow::{ensure, Context, Result};
 use std::sync::LazyLock;
 
@@ -271,13 +269,11 @@ impl Inventory {
     }
     pub(super) fn evacuate(&mut self) -> Result<()> {
         for index in std::iter::once(CURSOR).chain(GRID..PERSONAL) {
-            let stack = self.slots[index];
+            let stack = self.slots[index].clone();
             if stack.count == 0 {
                 continue;
             }
-            let (_, added) = self
-                .apply_command(Change::Give(stack.item, u16::from(stack.count)))
-                .map_err(anyhow::Error::msg)?;
+            let (_, added) = self.collect_stack(&stack).map_err(anyhow::Error::msg)?;
             if added > 0 {
                 self.slots[index].remove(added as u8)?;
             }
@@ -425,6 +421,7 @@ impl crate::bedrock::Slot {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Change;
     use super::*;
     use crate::bedrock::inventory::{Action, Request, Slot};
 
@@ -474,7 +471,7 @@ mod tests {
                 output(n),
             ],
         };
-        let before = inv.slots;
+        let before = inv.slots.clone();
         for bad in [
             request(1, 2, 8),
             request(2, 2, 9),

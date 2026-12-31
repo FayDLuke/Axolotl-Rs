@@ -75,6 +75,8 @@ pub(crate) struct SavedStack<B = Value> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creative_extra: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    items: Option<Vec<SavedStack<B>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     block: Option<B>,
     #[serde(rename = "tag", skip_serializing_if = "Option::is_none")]
     tag: Option<super::enchant::Tag>,
@@ -105,6 +107,10 @@ impl SavedStack<serde_json::Value> {
             name: self.name,
             damage: self.damage,
             creative_extra: self.creative_extra,
+            items: self
+                .items
+                .map(|items| items.into_iter().map(Self::into_nbt).collect::<Result<_>>())
+                .transpose()?,
             block,
             tag: self.tag,
             version: self.version,
@@ -151,6 +157,11 @@ impl Inventory {
                 tag: stack.item.tag(),
                 damage: i16::from(stack.item.meta),
                 creative_extra: stack.item.saved_extra(),
+                items: stack
+                    .packed
+                    .as_deref()
+                    .map(super::Contents::save)
+                    .transpose()?,
                 version: 1,
             };
             if index == OFFHAND {
@@ -211,7 +222,21 @@ impl Inventory {
             if let Some(tag) = stack.tag {
                 item.restore_tag(tag)?;
             }
+            let packed = if let Some(items) = stack.items {
+                ensure!(
+                    item.is_shulker()
+                        && stack.count == 1
+                        && !items.is_empty()
+                        && items.len() <= super::CAPACITY
+                        && items.iter().all(|s| s.items.is_none()),
+                    "invalid packed shulker"
+                );
+                Some(super::Contents::load(items, super::Container::Shulker)?)
+            } else {
+                None
+            };
             inv.slots[index] = Stack {
+                packed,
                 item,
                 count: stack.count as u8,
                 id: inv.next_id,
@@ -275,11 +300,12 @@ mod tests {
             count: 60,
             id: 1,
             request: 0,
+            packed: None,
         };
         inv.slots[CURSOR] = Stack {
             count: 10,
             id: 2,
-            ..inv.slots[1]
+            ..inv.slots[1].clone()
         };
         let (selected, saved, offhand) = inv.save()?;
         assert_eq!(inv.slots[CURSOR].count, 10);
@@ -302,9 +328,10 @@ mod tests {
                 count: item.limit(),
                 id: 90,
                 request: -9,
+                packed: None,
             };
-            inv.slots[8] = stack;
-            inv.slots[35] = stack;
+            inv.slots[8] = stack.clone();
+            inv.slots[35] = stack.clone();
             let (selected, saved, offhand) = inv.save()?;
             assert_eq!(saved[0].slot, 17);
             assert_eq!(saved[1].slot, 44);

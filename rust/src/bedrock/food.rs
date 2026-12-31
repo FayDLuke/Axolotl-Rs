@@ -13,7 +13,7 @@ type Food = (i32, f32, u8); // food points, saturation, max stack
 pub(super) static FOODS: LazyLock<HashMap<i16, Food>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../protocol/2259/food.json")).unwrap());
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Eating {
     hand: Hand,
     ticks: u8,
@@ -22,6 +22,7 @@ impl Slot {
     pub(super) fn animate_eating(&self, game: &Game) {
         if let Some(eat) = self
             .eating
+            .as_ref()
             .filter(|eat| eat.ticks % 4 == 0 && eat.ticks != 0)
         {
             game.emit(

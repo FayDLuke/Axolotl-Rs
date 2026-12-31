@@ -1,7 +1,7 @@
 //! ItemEntity simulation. Advance once per server tick, independent of viewer count.
 mod merge;
 use super::{
-    inventory::{Change, Request, Stack},
+    inventory::{containers::Container, Item, Request, Stack},
     wire::Packet,
     world::{View, AIR, EYE_HEIGHT},
     Game, Pose, Session, Terrain,
@@ -236,10 +236,7 @@ impl Game {
                 let offset = getrandom::u32().unwrap_or(0x80008000);
                 let motion = |v: u16| f32::from(v) / 65535.0 * 0.2 - 0.1;
                 let velocity = [motion(offset as u16), 0.2, motion((offset >> 16) as u16)];
-                drops.insert(
-                    actor,
-                    Entity::new(Stack::loose(stack.item, stack.count), pos, velocity, 10),
-                );
+                drops.insert(actor, Entity::new(stack, pos, velocity, 10));
             }
         }
         slot.inventory = Arc::new(inventory);
@@ -247,7 +244,23 @@ impl Game {
     }
 
     pub(super) fn harvest(&self, pos: super::Pos, original: i32, items: &[Stack], xp: i32) -> bool {
-        self.spawn_loot(pos.map(|n| n as f32 + 0.5), items, xp, || {
+        let center = pos.map(|n| n as f32 + 0.5);
+        if Container::at(original) == Some(Container::Shulker) {
+            let contents = self.terrain.container(pos);
+            if !contents.empty() {
+                // A filled box always drops once, even in Creative. Do not
+                // remove it until there is room for the entire drop.
+                let Some((item, _)) = Item::by_block(original) else {
+                    return false;
+                };
+                let mut packed = Stack::loose(item, 1);
+                packed.packed = Some(contents.clone());
+                return self.spawn_loot(center, &[packed], 0, || {
+                    self.terrain.move_shulker(pos, original, &contents, false)
+                });
+            }
+        }
+        self.spawn_loot(center, items, xp, || {
             self.terrain.remove_block(pos, original)
         })
     }
@@ -268,7 +281,7 @@ impl Game {
         if drops.len() + items.len() + usize::from(xp > 0) > MAX_DROPS || !commit() {
             return false;
         }
-        for &stack in items {
+        for stack in items.iter().cloned() {
             let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
             let bits = getrandom::u32().unwrap_or(0x80008000);
             let offset = |v: u16| f32::from(v) / 65535.0 * 0.2 - 0.1;
@@ -344,9 +357,7 @@ impl Game {
                     unreachable!()
                 };
                 let mut inventory = (*s.inventory).clone();
-                let Ok((_, given)) =
-                    inventory.apply_command(Change::Give(stack.item, u16::from(stack.count)))
-                else {
+                let Ok((_, given)) = inventory.collect_stack(stack) else {
                     continue;
                 };
                 if given == 0 {
@@ -436,6 +447,45 @@ mod tests {
     use crate::bedrock::inventory::Item;
 
     #[test]
+    fn filled_shulker_requires_drop_capacity_and_preserves_its_snapshot() -> anyhow::Result<()> {
+        use crate::bedrock::inventory::{containers::Contents, Change, Inventory};
+        let game = Game::new(&crate::config::Settings::parse("gamemode=survival").unwrap())?;
+        let pos = [1, 4, 0];
+        let item = Item::by_name("red_shulker_box").unwrap();
+        let block = item.block as i32;
+        let mut inv = Inventory::default();
+        inv.apply_command(Change::Give(Item::by_name("diamond").unwrap(), 42))
+            .unwrap();
+        let contents = Contents::load(inv.save()?.1, Container::Shulker)?;
+        assert!(game.terrain.move_shulker(pos, block, &contents, true));
+        let stale = Contents::load(inv.save()?.1, Container::Shulker)?;
+        assert!(!game.terrain.move_shulker(pos, block, &stale, false));
+        let harvest = || game.harvest(pos, block, &[Stack::loose(item, 1)], 0);
+        {
+            let mut drops = game.drops.0.lock().unwrap();
+            for i in 0..MAX_DROPS {
+                drops.insert(u32::MAX - i as u32, Entity::orb(1, [0.; 3]));
+            }
+        }
+        assert!(!harvest());
+        assert_eq!(game.terrain.get(pos), block);
+        assert!(Arc::ptr_eq(&game.terrain.container(pos), &contents));
+        game.drops.0.lock().unwrap().clear();
+        assert!(harvest());
+        assert!(!harvest());
+        assert_eq!(game.terrain.get(pos), AIR);
+        assert!(game.terrain.container(pos).empty());
+        assert_eq!(game.drops.count(), 1);
+        let entity = game.drops.0.lock().unwrap().pop_first().unwrap().1;
+        let Payload::Item(stack) = entity.payload else {
+            panic!("missing box")
+        };
+        assert_eq!((stack.item, stack.count), (item, 1));
+        assert_eq!(stack.packed, Some(contents));
+        Ok(())
+    }
+
+    #[test]
     fn ore_and_xp_commit_together() -> anyhow::Result<()> {
         let game = Game::new(&crate::config::Settings::parse("gamemode=survival").unwrap())?;
         let pos = [1, 4, 0];
@@ -462,7 +512,7 @@ mod tests {
         assert_eq!(drops.len(), MAX_DROPS - 2);
         assert!(drops
             .values()
-            .any(|e| matches!(e.payload, Payload::Item(s) if s.item == gem && s.count == 3)));
+            .any(|e| matches!(&e.payload, Payload::Item(s) if s.item == gem && s.count == 3)));
         assert!(drops
             .values()
             .any(|e| matches!(e.payload, Payload::Orb { value: 7, .. })));
