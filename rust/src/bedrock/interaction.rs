@@ -225,17 +225,29 @@ impl Session<'_> {
             player.eating = None;
             player.swings = player.swings.wrapping_add(1);
         }
-        if valid_hand
-            && (!player.movement.sneak_pressed || hand.stack.count == 0)
-            && super::Inventory::is_workbench(terrain.get(pos))
-        {
-            if std::sync::Arc::make_mut(&mut player.inventory)
-                .open_workbench(pos, self.actor, out)
-                .is_err()
-            {
-                player.inventory_dirty = true;
+        if valid_hand && (!player.movement.sneak_pressed || hand.stack.count == 0) {
+            let block = terrain.get(pos);
+            if let Some(kind) = super::inventory::containers::Container::at(block) {
+                if kind.accessible(terrain, pos) {
+                    let inv = std::sync::Arc::make_mut(&mut player.inventory);
+                    if inv
+                        .open_container(pos, kind, terrain, self.actor, out)
+                        .is_err()
+                    {
+                        player.inventory_dirty = true;
+                    }
+                }
+                return;
             }
-            return;
+            if super::Inventory::is_workbench(block) {
+                if std::sync::Arc::make_mut(&mut player.inventory)
+                    .open_workbench(pos, self.actor, out)
+                    .is_err()
+                {
+                    player.inventory_dirty = true;
+                }
+                return;
+            }
         }
         let block = hand.placement(slot, item);
         if !player.dead

@@ -111,7 +111,7 @@ impl Inventory {
             }
             Change::Clear(filter, maximum) => {
                 let mut total = 0;
-                for slot in &mut self.slots {
+                for slot in &mut self.slots[..super::PERSONAL] {
                     if slot.count == 0
                         || filter.is_some_and(|item| {
                             item.id != slot.item.id
