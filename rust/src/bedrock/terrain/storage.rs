@@ -1,7 +1,13 @@
 //! Flat-world subset of Axolotl-PM's LevelDB provider. Only open worlds this
 //! implementation created. Reject unsupported data before accepting players.
 use super::{blocks, generated, write_words, Coords, Edits, Packet, Terrain};
+use super::{Containers, Pos};
+use crate::bedrock::inventory::{
+    containers::{Container, Contents},
+    SavedStack,
+};
 use crate::bedrock::wire::Reader;
+
 use anyhow::{ensure, Context, Result};
 use flate2::{
     read::{DeflateDecoder, ZlibDecoder},
@@ -16,6 +22,14 @@ use std::{
     path::{Component, Path},
     rc::Rc,
 };
+
+// Private record stored in the same WriteBatch as its chunk.
+const CONTAINERS: &[u8] = b"AxolotlContainers1";
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredBox {
+    pos: Pos,
+    items: Vec<SavedStack>,
+}
 
 const VERSION: u8 = 42;
 const RAW_DEFLATE: u8 = 4;
@@ -129,7 +143,11 @@ impl Storage {
         Ok(storage)
     }
 
-    fn restore(&mut self) -> Result<HashMap<Coords, Edits>> {
+    fn restore(
+        &mut self,
+        containers: &mut HashMap<Coords, Containers>,
+    ) -> Result<HashMap<Coords, Edits>> {
+        let mut pending = Vec::new();
         let mut chunks = HashMap::<Coords, Edits>::new();
         let mut iter = self.db.new_iter()?;
         while let Some((key, data)) = iter.next() {
@@ -139,6 +157,10 @@ impl Storage {
                 i32::from_le_bytes(key[4..8].try_into()?),
             );
             match &key[8..] {
+                CONTAINERS => {
+                    let records: Vec<StoredBox> = serde_json::from_slice(&data)?;
+                    pending.push((coords, records));
+                }
                 [0x2c] => ensure!(data == [VERSION], "unsupported chunk version"),
                 [0x2b] => ensure!(data == biome_data(), "unsupported biome palette"),
                 [0x36] => ensure!(data == [2], "unpopulated chunk"),
@@ -159,9 +181,32 @@ impl Storage {
                 _ => anyhow::bail!("unsupported world record"),
             }
         }
+        for (coord, records) in pending {
+            for StoredBox { pos, items } in records {
+                ensure!(
+                    super::coords(pos) == coord && (-64..320).contains(&pos[1]),
+                    "invalid stored container position"
+                );
+                let block = super::lookup(chunks.get(&coord), pos);
+                let kind = Container::at(block).context("missing container block")?;
+                ensure!(
+                    kind != Container::Ender,
+                    "ender items belong in player profiles"
+                );
+                let content = Contents::load(items, kind)?;
+                ensure!(
+                    containers
+                        .entry(coord)
+                        .or_default()
+                        .insert(pos, content)
+                        .is_none(),
+                    "duplicate container"
+                );
+            }
+        }
         Ok(chunks)
     }
-    fn write(&mut self, coords: Coords, edits: &Edits) -> Result<()> {
+    fn write(&mut self, coords: Coords, edits: &Edits, boxes: Containers) -> Result<()> {
         let mut batch = WriteBatch::default();
         batch.put(&key(coords, &[0x2c]), &[VERSION]);
         batch.put(&key(coords, b"PMMPDataVersion"), &1i64.to_le_bytes());
@@ -183,6 +228,20 @@ impl Storage {
                 );
             }
             batch.put(&k, &p.0);
+        }
+        let k = key(coords, CONTAINERS);
+        if boxes.is_empty() {
+            batch.delete(&k);
+        } else {
+            let mut records = Vec::new();
+            for (pos, contents) in boxes {
+                records.push(StoredBox {
+                    pos,
+                    items: contents.save()?,
+                });
+            }
+            records.sort_by_key(|r| r.pos);
+            batch.put(&k, &serde_json::to_vec(&records)?);
         }
         self.db.write(batch, false)?;
         Ok(())
@@ -244,7 +303,7 @@ fn decode(data: &[u8], sy: i32, states: &States) -> Result<super::Section> {
 impl Terrain {
     pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
         let mut storage = Storage::open(root, name, self.environment.get_mut().unwrap())?;
-        *self.chunks.get_mut().unwrap() = storage.restore()?;
+        *self.chunks.get_mut().unwrap() = storage.restore(self.containers.get_mut().unwrap())?;
         *self.storage.get_mut().unwrap() = Some(storage);
         Ok(())
     }
@@ -256,14 +315,15 @@ impl Terrain {
         let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
         let result = (|| -> Result<()> {
             for coords in &dirty {
-                let snapshot = self
-                    .chunks
-                    .lock()
-                    .unwrap()
-                    .get(coords)
-                    .cloned()
-                    .unwrap_or_default();
-                storage.write(*coords, &snapshot)?;
+                let (snapshot, boxes) = {
+                    let chunks = self.chunks.lock().unwrap();
+                    let boxes = self.containers.lock().unwrap();
+                    (
+                        chunks.get(coords).cloned().unwrap_or_default(),
+                        boxes.get(coords).cloned().unwrap_or_default(),
+                    )
+                };
+                storage.write(*coords, &snapshot, boxes)?;
             }
             if !dirty.is_empty() {
                 storage.db.flush()?

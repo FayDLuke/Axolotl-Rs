@@ -145,6 +145,7 @@ pub struct Game {
     pub metrics: metrics::Metrics,
     settings: Settings,
     terrain: Terrain,
+    open_lids: Mutex<HashMap<Pos, inventory::containers::Container>>,
     drops: drops::Drops,
     animals: mobs::Animals,
     profiles: Option<profiles::Store>,
@@ -206,6 +207,7 @@ impl Game {
             drops: Default::default(),
             animals: Default::default(),
             profiles: None,
+            open_lids: Default::default(),
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
             next_actor: AtomicU32::new(1),
@@ -616,6 +618,9 @@ impl<'a> Session<'a> {
             }
             let slots: Vec<_> = {
                 let mut players = self.game.players.lock().unwrap();
+                if let Some(me) = players.get_mut(&self.player.as_ref().unwrap().uuid) {
+                    me.sync_container(terrain, &mut output);
+                }
                 let slots = players.values().filter(|s| s.active).cloned().collect();
                 let me = players
                     .get_mut(&self.player.as_ref().unwrap().uuid)

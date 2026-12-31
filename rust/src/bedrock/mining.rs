@@ -61,6 +61,10 @@ impl Mining {
                             (if hard { 200 } else { 150 }, None, Kind::Pickaxe)
                         }
                     }
+                    "chest" | "trapped_chest" => (75, Some(item), Kind::Axe),
+                    _ if name.ends_with("copper_chest") => (90, Some(item), Kind::Pickaxe),
+                    "ender_chest" => (675, silk.then_some(item), Kind::Pickaxe),
+                    _ if name.ends_with("_shulker_box") => (60, Some(item), Kind::Pickaxe),
                     _ if name.ends_with("_wool") => (24, Some(item), Kind::Shears),
                     "sand" | "red_sand" | "soul_sand" => (15, Some(item), Kind::Shovel),
                     _ if name.ends_with("_planks") || name.ends_with("_log") => {

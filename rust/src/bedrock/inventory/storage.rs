@@ -86,7 +86,7 @@ impl Inventory {
         snapshot.evacuate()?;
         let slots = snapshot.slots;
         let mut offhand = None;
-        for (index, stack) in slots.iter().enumerate() {
+        for (index, stack) in slots[..super::PERSONAL].iter().enumerate() {
             if stack.count == 0 {
                 continue;
             }
