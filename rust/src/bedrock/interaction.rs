@@ -339,7 +339,12 @@ impl Session<'_> {
             self.awaiting_move = false;
             if self.view.contains(pos) {
                 slot.apply_input(input.flags, self.game);
-                slot.move_to(input.pose, &self.game.terrain);
+                if slot.movement.vehicle.is_some() {
+                    slot.pose.rotation = input.pose.rotation;
+                } else {
+                    slot.move_to(input.pose, &self.game.terrain);
+                }
+                let pos = slot.pose.block();
                 if slot.vitals.health <= 0. {
                     if self.game.die(slot).is_err() {
                         slot.vitals.health = 1.;

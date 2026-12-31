@@ -36,6 +36,7 @@ impl InputFlags {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Movement {
     last: InputFlags,
+    pub vehicle: Option<u32>,
     pub sprinting: bool,
     pub sneaking: bool,
     pub swimming: bool,
@@ -133,6 +134,7 @@ impl Movement {
     }
 
     pub(super) fn teleported(&mut self) {
+        self.vehicle = None;
         self.origin = None;
     }
 }

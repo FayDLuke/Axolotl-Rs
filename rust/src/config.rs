@@ -47,6 +47,8 @@ pub struct Settings {
     pub online: bool,
     pub hardcore: bool,
     pub pvp: bool,
+    pub spawn_animals: bool,
+    pub mob_griefing: bool,
     pub difficulty: u8,
     pub query: bool,
     pub whitelist: bool,
@@ -133,6 +135,8 @@ impl Settings {
             online: flag("xbox-auth", true),
             hardcore,
             pvp: flag("pvp", true),
+            spawn_animals: flag("spawn-animals", true),
+            mob_griefing: flag("mob-griefing", true),
             difficulty: if hardcore {
                 3
             } else {

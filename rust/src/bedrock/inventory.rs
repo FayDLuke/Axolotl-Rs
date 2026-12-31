@@ -26,7 +26,7 @@ pub struct Item {
     pub(super) id: i16,
     pub(super) block: u32,
     damage: u16,
-    levels: [u8; 23],
+    levels: [u8; 24],
 }
 
 fn catalog() -> Result<Vec<Item>> {
@@ -582,7 +582,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 791);
+        assert_eq!(catalog()?.len(), 811);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

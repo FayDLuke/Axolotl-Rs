@@ -86,6 +86,25 @@ class NetherNet(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
+    def test_herd_survives_world_restart(self):
+        def summon(commands):
+            def run(child):
+                child.stdin.write(commands + "save-all\n")
+                child.stdin.flush()
+            return run
+
+        with running(self.tmp, console=summon("summon cow\nsummon sheep 2 4 3\nsummon pig\n")):
+            pass
+        files = list((self.tmp / "worlds").glob("*/axolotl-animals.json"))
+        self.assertEqual(len(files), 1)
+        saved = json.loads(files[0].read_text())["animals"]
+        self.assertEqual([a["species"] for a in saved], ["Cow", "Sheep", "Pig"])
+        with running(self.tmp, console=summon("summon pig 8 4 2\n")):
+            pass
+        restored = json.loads(files[0].read_text())["animals"]
+        self.assertEqual(restored[:-1], saved)
+        self.assertEqual(restored[-1]["position"], [8, 4, 2])
+
     def test_diagnostics(self):
         with running(self.tmp):
             pass

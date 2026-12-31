@@ -167,6 +167,10 @@ impl Game {
         };
         self.terrain
             .attach(std::path::Path::new("worlds"), &self.settings.world)?;
+        self.animals.attach(
+            &std::path::Path::new("worlds").join(&self.settings.world),
+            &self.next_actor,
+        )?;
         if self.settings.hardcore {
             self.terrain.environment.get_mut().unwrap().difficulty = 3;
         }
@@ -175,6 +179,7 @@ impl Game {
     pub fn save(&self) -> Result<usize> {
         let _span = self.timings.measure("save");
         let chunks = self.terrain.save();
+        self.animals.save()?;
         if let Some(store) = &self.profiles {
             store.save(self)?;
         }
@@ -312,6 +317,7 @@ pub struct Session<'a> {
     peers: Peers,
     items: drops::Visible,
     animals: mobs::Visible,
+    animal_prompt: mobs::Prompt,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
     world_events: Option<broadcast::Receiver<world_event::WorldEvent>>,
@@ -345,6 +351,7 @@ impl Drop for Session<'_> {
     fn drop(&mut self) {
         if let Some(player) = &self.player {
             if self.playing() {
+                self.game.detach_animals(player.uuid);
                 self.forms.dispatch(
                     self.game,
                     player,
@@ -385,6 +392,7 @@ impl<'a> Session<'a> {
             peers: Default::default(),
             items: Default::default(),
             animals: Default::default(),
+            animal_prompt: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
             world_events: None,
@@ -622,6 +630,10 @@ impl<'a> Session<'a> {
                 slots
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
+                if slot.movement.vehicle.is_some() {
+                    self.view.movement(slot.pose.block(), &mut output);
+                }
+                self.animal_prompt.sync(self.game, slot, &mut output);
                 let flags = slot.flags();
                 let life_changed = self.death_screen != slot.dead;
                 if self.sent_flags != flags || life_changed {
@@ -657,7 +669,7 @@ impl<'a> Session<'a> {
                     self.sent_teleport = slot.teleport_id;
                     self.awaiting_move = true;
                     self.view.movement(slot.pose.block(), &mut output);
-                    output.push(slot.pose.movement(self.actor, true));
+                    output.push(slot.pose.movement(self.actor, true, None));
                 }
                 if slot.inventory_dirty {
                     slot.inventory.sync(self.actor, &mut output);
@@ -691,8 +703,6 @@ impl<'a> Session<'a> {
             }
             output.extend(self.view.tick(terrain));
             self.cracks.update(&slots, &self.view, &mut output);
-            self.animals
-                .update(&self.game.animals, &self.view, &mut output);
             self.items.update(&self.game.drops, &self.view, &mut output);
             self.peers.update(
                 &slots,
@@ -701,6 +711,8 @@ impl<'a> Session<'a> {
                 &self.game.access.read().unwrap().operators,
                 &mut output,
             );
+            self.animals
+                .update(&self.game.animals, &self.view, &mut output);
         } else {
             output.extend(self.view.tick(terrain));
         }
@@ -888,6 +900,15 @@ impl<'a> Session<'a> {
                         }
                     }
                     r.end()?;
+                    if action == 4 {
+                        self.animal_prompt.target = u32::try_from(target)
+                            .ok()
+                            .filter(|&id| self.animals.contains(id))
+                            .unwrap_or(0);
+                    }
+                    if action == 3 {
+                        self.leave_pig(target);
+                    }
                     // InteractPacket::ACTION_OPEN_INVENTORY targets the local actor.
                     if action == 6 && target == u64::from(self.actor) {
                         self.edit_inventory(|inv, _| inv.open_main(self.actor, &mut output))?;

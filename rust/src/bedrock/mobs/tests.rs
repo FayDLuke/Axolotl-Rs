@@ -43,7 +43,7 @@ fn summon_validates_permissions_arguments_and_capacity() -> anyhow::Result<()> {
     ] {
         assert!(game.summon(None, args).is_err(), "{args}");
     }
-    assert!(game.animals.0.lock().unwrap().is_empty());
+    assert!(game.animals.actors.lock().unwrap().is_empty());
     game.access
         .write()
         .unwrap()
@@ -81,13 +81,21 @@ fn animals_follow_only_matching_food_and_stop_at_walls() -> anyhow::Result<()> {
         }
         assert!(animal.position[2] < 5.);
         assert!(animal.motion.grounded);
-        assert!(game.terrain.change([0, 4, 2], AIR, DIRT));
+        for x in -8..=8 {
+            for y in 4..=5 {
+                assert!(game.terrain.change([x, y, 2], AIR, DIRT));
+            }
+        }
         for _ in 0..60 {
             animal.step(&game, &players);
         }
         assert!(animal.position[2] >= 3.45 - 0.001);
         assert!(!animal.reachable(&game, &players[&Uuid::nil()]));
-        assert!(game.terrain.change([0, 4, 2], DIRT, AIR));
+        for x in -8..=8 {
+            for y in 4..=5 {
+                assert!(game.terrain.change([x, y, 2], DIRT, AIR));
+            }
+        }
         assert!(animal.reachable(&game, &players[&Uuid::nil()]));
     }
     assert!(!Species::Pig.likes(Some("minecraft:wheat")));
@@ -106,14 +114,14 @@ fn shearing_and_regrowth_keep_the_color_and_do_not_duplicate_wool() -> anyhow::R
     sheep.color = 7;
     let player = players.get_mut(&Uuid::nil()).unwrap();
     let original = player.inventory.hand();
-    sheep.interact(&game, player);
+    sheep.interact(&game, player, 1);
     let worn = player.inventory.hand();
     assert_ne!(original, worn);
-    sheep.interact(&game, player);
+    sheep.interact(&game, player, 1);
     assert_eq!(player.inventory.hand(), worn);
     assert_eq!(game.drops.count(), 1);
     assert!(sheep.sheared);
-    assert_eq!(sheep.loot(false).len(), 1);
+    assert_eq!(sheep.loot(false, 0).len(), 1);
     sheep.motion.grazing = 40;
     for _ in 0..39 {
         sheep.step(&game, &players);
@@ -122,7 +130,7 @@ fn shearing_and_regrowth_keep_the_color_and_do_not_duplicate_wool() -> anyhow::R
     sheep.step(&game, &players);
     assert!(!sheep.sheared);
     assert_eq!(
-        sheep.loot(false)[1].item,
+        sheep.loot(false, 0)[1].item,
         Item::by_name("gray_wool").unwrap()
     );
     Ok(())
@@ -137,14 +145,14 @@ fn cow_bucket_exchange_is_atomic_in_a_full_inventory() -> anyhow::Result<()> {
     {
         let mut players = game.players.lock().unwrap();
         let player = players.get_mut(&Uuid::nil()).unwrap();
-        cow.interact(&game, player);
+        cow.interact(&game, player, 1);
         assert_eq!(player.inventory.hand().stack.count, 2);
     }
     game.targeted(None, "clear", "Alice dirt");
     {
         let mut players = game.players.lock().unwrap();
         let player = players.get_mut(&Uuid::nil()).unwrap();
-        cow.interact(&game, player);
+        cow.interact(&game, player, 1);
         assert_eq!(player.inventory.hand().stack.count, 1);
     }
     assert!(game
@@ -167,7 +175,7 @@ fn meat_and_wool_follow_species_and_fire_aspect() {
             } else {
                 name.to_owned()
             };
-            let drops = mob.loot(cooked);
+            let drops = mob.loot(cooked, 0);
             assert_eq!(drops[0].item, Item::by_name(&expected).unwrap());
             assert!((1..=max).contains(&drops[0].count));
             if kind == Species::Pig {
@@ -179,4 +187,369 @@ fn meat_and_wool_follow_species_and_fire_aspect() {
             }
         }
     }
+}
+
+#[test]
+fn parents_have_one_child_with_adult_cooldown_growth_and_xp() -> anyhow::Result<()> {
+    for (kind, food) in [
+        (Species::Cow, "wheat"),
+        (Species::Sheep, "wheat"),
+        (Species::Pig, "beetroot"),
+    ] {
+        let game = setup()?;
+        game.targeted(None, "give", &format!("Alice {food} 4"));
+        let mut players = game.players.lock().unwrap();
+        let player = players.get_mut(&Uuid::nil()).unwrap();
+        let mut pool = game.animals.actors.lock().unwrap();
+        for x in [0.5, 6.5] {
+            let mut a = Animal::new(kind, [x, 4., 2.5]);
+            if kind == Species::Sheep {
+                a.color = 14;
+            }
+            a.interact(&game, player, 1);
+            a.interact(&game, player, 1);
+            assert_eq!(a.life.love, life::LOVE);
+            pool.insert(game.next_actor.fetch_add(1, Ordering::Relaxed), a);
+        }
+        assert_eq!(player.inventory.hand().stack.count, 2);
+        drop(pool);
+        for _ in 0..200 {
+            game.tick_animals(&mut players);
+        }
+        let mut pool = game.animals.actors.lock().unwrap();
+        assert_eq!(pool.len(), 3);
+        assert_eq!(game.drops.count(), 1);
+        let player = players.get_mut(&Uuid::nil()).unwrap();
+        for a in pool.values_mut().take(2) {
+            assert_eq!(a.life.rest, life::REST);
+            a.interact(&game, player, 1);
+            assert_eq!(player.inventory.hand().stack.count, 2);
+        }
+        let child = pool.values_mut().last().unwrap();
+        assert_eq!(child.species, kind);
+        if kind == Species::Sheep {
+            assert_eq!(child.color, 14);
+        }
+        assert_eq!(child.life.growth, life::GROW);
+        assert_eq!(child.scale(), 0.5);
+        assert!(child.loot(true, 3).is_empty());
+        child.interact(&game, player, 1);
+        assert_eq!(child.life.growth, 21600);
+        assert_eq!(player.inventory.hand().stack.count, 1);
+        child.grow(&game.terrain, 21599);
+        assert!(child.baby());
+        child.age(&game.terrain);
+        assert!(!child.baby());
+        assert_eq!(child.scale(), 1.);
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_or_unavailable_partners_never_produce_a_child() -> anyhow::Result<()> {
+    let mut game = setup()?;
+    game.settings.spawn_animals = false;
+    let mut players = game.players.lock().unwrap();
+    let mut pool = game.animals.actors.lock().unwrap();
+    for (id, kind) in [(10, Species::Sheep), (11, Species::Cow), (12, Species::Pig)] {
+        let mut a = Animal::new(kind, [0.5, 4., 2.5]);
+        a.life.love = life::LOVE;
+        pool.insert(id, a);
+    }
+    drop(pool);
+    for _ in 0..life::LOVE {
+        game.tick_animals(&mut players);
+    }
+    let pool = game.animals.actors.lock().unwrap();
+    assert_eq!(pool.len(), 3);
+    assert!(pool.values().all(|a| a.life.love == 0 && a.life.rest == 0));
+    assert_eq!(game.drops.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn babies_cannot_be_milked_sheared_or_saddled_and_drop_no_xp() -> anyhow::Result<()> {
+    for (kind, item) in [
+        (Species::Cow, "bucket"),
+        (Species::Sheep, "shears"),
+        (Species::Pig, "saddle"),
+    ] {
+        let game = setup()?;
+        game.targeted(None, "give", &format!("Alice {item}"));
+        let mut players = game.players.lock().unwrap();
+        let p = players.get_mut(&Uuid::nil()).unwrap();
+        let mut a = Animal::new(kind, [0.5, 4., 2.5]);
+        a.life.growth = life::GROW;
+        let original = p.inventory.hand();
+        a.interact(&game, p, 1);
+        assert_eq!(p.inventory.hand(), original);
+        assert!(!a.sheared && !a.saddled);
+        a.hit(&game, p, 10.);
+        assert!(a.dying > 0);
+        assert_eq!(game.drops.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn dyes_match_wool_and_grazing_obeys_griefing() -> anyhow::Result<()> {
+    let mut game = setup()?;
+    game.settings.mob_griefing = false;
+    let mut sheep = Animal::new(Species::Sheep, [0.5, 4., 2.5]);
+    sheep.color = 15;
+    for (index, color) in COLORS.iter().enumerate() {
+        game.targeted(None, "give", &format!("Alice {color}_dye 1"));
+        let mut players = game.players.lock().unwrap();
+        let player = players.get_mut(&Uuid::nil()).unwrap();
+        sheep.interact(&game, player, 1);
+        assert_eq!(player.inventory.hand().stack.count, 0);
+        assert_eq!(sheep.color, index as u8);
+        assert_eq!(
+            sheep.wool(1).item,
+            Item::by_name(&format!("{color}_wool")).unwrap()
+        );
+    }
+    for grief in [false, true] {
+        game.settings.mob_griefing = grief;
+        sheep.sheared = true;
+        sheep.motion.grazing = 1;
+        sheep.step(&game, &game.players.lock().unwrap());
+        assert!(!sheep.sheared);
+        assert_eq!(game.terrain.get([0, 3, 2]) == DIRT, grief);
+    }
+    Ok(())
+}
+
+#[test]
+fn animal_file_round_trip_rejects_corruption_and_skips_dying() -> anyhow::Result<()> {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "axolotl-animals-{}",
+        uuid::Uuid::from_u128(u128::from(getrandom::u64().unwrap()))
+    ));
+    fs::create_dir(&dir)?;
+    let mut game = setup()?;
+    game.animals.attach(&dir, &game.next_actor)?;
+    game.summon(None, "pig 0.5 4 2.5").unwrap();
+    game.summon(None, "sheep").unwrap();
+    game.summon(None, "cow").unwrap();
+    {
+        let mut pool = game.animals.actors.lock().unwrap();
+        let mut iter = pool.values_mut();
+        let pig = iter.next().unwrap();
+        pig.saddled = true;
+        pig.life.rest = 300;
+        pig.health = 7.;
+        pig.fire = 45;
+        let sheep = iter.next().unwrap();
+        sheep.life.growth = 13000;
+        sheep.color = 4;
+        iter.next().unwrap().dying = 5;
+    }
+    game.save()?;
+    let mut restored = Animals::default();
+    restored.attach(&dir, &game.next_actor)?;
+    {
+        let mut pool = restored.actors.lock().unwrap();
+        assert_eq!(pool.len(), 2);
+        let pig = pool.values().next().unwrap();
+        assert_eq!(pig.position, [0.5, 4., 2.5]);
+        assert!(pig.saddled && pig.seat.rider.is_none());
+        assert_eq!((pig.life.rest, pig.health, pig.fire), (300, 7., 45));
+        let sheep = pool.values().last().unwrap();
+        assert_eq!((sheep.life.growth, sheep.color), (13000, 4));
+        pool.clear();
+    }
+    restored.save()?;
+    let mut empty = Animals::default();
+    empty.attach(&dir, &game.next_actor)?;
+    assert!(empty.actors.lock().unwrap().is_empty());
+    let file = dir.join("axolotl-animals.json");
+    fs::write(&file, b"bad")?;
+    assert!(Animals::default().attach(&dir, &game.next_actor).is_err());
+    assert_eq!(fs::read(file)?, b"bad");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn natural_herds_respect_daylight_player_distance_and_toggle() -> anyhow::Result<()> {
+    let mut game = setup()?;
+    let players = game.players.lock().unwrap();
+    let mut animals = BTreeMap::new();
+    for (enabled, time, spawn) in [
+        (false, 1000, false),
+        (true, 15000, false),
+        (true, 6000, true),
+    ] {
+        game.settings.spawn_animals = enabled;
+        game.terrain.environment.lock().unwrap().time = time;
+        game.animals.spawn_ticks.store(399, Ordering::Relaxed);
+        game.spawn_herd(&mut animals, &players);
+        assert_eq!(!animals.is_empty(), spawn);
+    }
+    assert!((2..=4).contains(&animals.len()));
+    for a in animals.values() {
+        let [x, y, z] = a.position;
+        assert_eq!(y, 4.);
+        assert!((24.0..=45.).contains(&(x - 0.5).hypot(z - 0.5)));
+    }
+    Ok(())
+}
+
+#[test]
+fn saddled_pig_steers_boosts_only_once_and_dismounts_on_teleport() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.targeted(None, "give", "Alice saddle");
+    game.summon(None, "pig 0.5 4 2.5").unwrap();
+    {
+        let mut players = game.players.lock().unwrap();
+        let mut pool = game.animals.actors.lock().unwrap();
+        let (&id, pig) = pool.iter_mut().next().unwrap();
+        let p = players.get_mut(&Uuid::nil()).unwrap();
+        pig.interact(&game, p, id);
+        assert!(pig.saddled);
+        assert_eq!(p.inventory.hand().stack.count, 0);
+        pig.interact(&game, p, id);
+        assert_eq!(p.movement.vehicle, Some(id));
+        assert_eq!(pig.seat.rider, Some((Uuid::nil(), p.actor)));
+    }
+    game.targeted(None, "give", "Alice carrot_on_a_stick");
+    let mut players = game.players.lock().unwrap();
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    let initial = p.inventory.hand();
+    p.boost_pig(&game);
+    let worn = p.inventory.hand();
+    assert_ne!(worn, initial);
+    p.boost_pig(&game);
+    assert_eq!(worn, p.inventory.hand());
+    for _ in 0..20 {
+        game.tick_animals(&mut players);
+    }
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    assert!(p.pose.feet()[2] > 4.6);
+    p.teleport(Default::default());
+    game.tick_animals(&mut players);
+    assert!(game
+        .animals
+        .actors
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .seat
+        .rider
+        .is_none());
+    assert_eq!(players[&Uuid::nil()].pose.feet(), [0.5, 4., 0.5]);
+    Ok(())
+}
+
+#[test]
+fn leads_follow_break_and_return_on_logout() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.targeted(None, "give", "Alice lead 1");
+    game.summon(None, "cow 0.5 4 5.5").unwrap();
+    {
+        let mut players = game.players.lock().unwrap();
+        let mut pool = game.animals.actors.lock().unwrap();
+        let (&id, cow) = pool.iter_mut().next().unwrap();
+        let p = players.get_mut(&Uuid::nil()).unwrap();
+        cow.interact(&game, p, id);
+        assert_eq!(cow.holder, Some(p.actor));
+        assert_eq!(p.inventory.hand().stack.count, 0);
+        drop(pool);
+        for _ in 0..10 {
+            game.tick_animals(&mut players);
+        }
+        assert!(game.animals.actors.lock().unwrap()[&id].position[2] < 4.5);
+    }
+    game.detach_animals(Uuid::nil());
+    let mut players = game.players.lock().unwrap();
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    assert_eq!(p.inventory.hand().stack.count, 1);
+    let mut pool = game.animals.actors.lock().unwrap();
+    let (&id, cow) = pool.iter_mut().next().unwrap();
+    cow.interact(&game, p, id);
+    p.pose.position[2] = 30.;
+    cow.follow_lead(&game, &players);
+    assert!(cow.holder.is_none());
+    assert_eq!(game.drops.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn mixed_wool_and_fire_ticks_follow_the_parents_and_weapon() -> anyhow::Result<()> {
+    assert_eq!(life::inherited(0, 14), 6);
+    assert_eq!(life::inherited(14, 0), 6);
+    assert_eq!(life::inherited(11, 14), 10);
+    assert!([2, 5].contains(&life::inherited(2, 5)));
+    let game = setup()?;
+    game.targeted(None, "give", "Alice diamond_sword");
+    game.targeted(None, "enchant", "Alice fire_aspect 1");
+    game.targeted(None, "enchant", "Alice looting 3");
+    game.summon(None, "cow").unwrap();
+    let mut players = game.players.lock().unwrap();
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    assert_eq!(p.inventory.hand().stack.item.level("looting"), 3);
+    let mut pool = game.animals.actors.lock().unwrap();
+    let (&id, cow) = pool.iter_mut().next().unwrap();
+    cow.hit(&game, p, 1.);
+    assert_eq!(cow.fire, 80);
+    drop(pool);
+    for _ in 0..80 {
+        game.tick_animals(&mut players);
+    }
+    let pool = game.animals.actors.lock().unwrap();
+    assert_eq!((pool[&id].health, pool[&id].fire), (5., 0));
+    Ok(())
+}
+
+#[test]
+fn follows_food_over_a_step_and_around_a_column() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.targeted(None, "give", "Alice wheat");
+    let players = game.players.lock().unwrap();
+    for height in [1, 2] {
+        for y in 4..4 + height {
+            assert!(game.terrain.change([0, y, 2], AIR, DIRT));
+        }
+        let mut cow = Animal::new(Species::Cow, [0.5, 4., 5.5]);
+        let mut peak = 4f32;
+        for _ in 0..100 {
+            cow.step(&game, &players);
+            peak = peak.max(cow.position[1]);
+            assert!(cow.clear(&game.terrain, cow.position));
+        }
+        assert!(
+            cow.position[2] < 2.2,
+            "height={height} pos={:?}",
+            cow.position
+        );
+        assert_eq!(peak > 4.9, height == 1);
+        for y in 4..4 + height {
+            assert!(game.terrain.change([0, y, 2], DIRT, AIR));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn blocked_growth_waits_for_headroom_and_falls_do_damage() -> anyhow::Result<()> {
+    let game = setup()?;
+    let mut calf = Animal::new(Species::Cow, [0.5, 4., 2.5]);
+    calf.life.growth = 1;
+    assert!(game.terrain.change([0, 5, 2], AIR, DIRT));
+    calf.age(&game.terrain);
+    assert!(calf.baby());
+    assert!(game.terrain.change([0, 5, 2], DIRT, AIR));
+    calf.age(&game.terrain);
+    assert!(!calf.baby());
+    calf.position[1] = 10.;
+    let players = game.players.lock().unwrap();
+    for _ in 0..20 {
+        calf.step(&game, &players);
+    }
+    assert_eq!(calf.health, 7.);
+    Ok(())
 }

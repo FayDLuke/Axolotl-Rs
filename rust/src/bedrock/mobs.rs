@@ -1,7 +1,14 @@
-//! Adult passive mobs. Species data and interactions adapted from PowerNukkitX
+//! Passive mobs. Species data and interactions adapted from PowerNukkitX
 //! EntityCow, EntitySheep and EntityPig (LGPL-3.0, see rust/POWERNUKKITX.md).
 mod ai;
+mod interaction;
+pub(super) use interaction::Prompt;
+mod life;
 mod network;
+mod riding;
+pub(super) use riding::SEAT;
+mod spawning;
+mod storage;
 #[cfg(test)]
 mod tests;
 pub(super) use network::Visible;
@@ -21,7 +28,7 @@ const LIMIT: usize = 64;
 const USAGE: &str = "Usage: /summon <cow|sheep|pig> [x y z]";
 type Point = [f32; 3];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Species {
     Cow,
     Sheep,
@@ -65,7 +72,36 @@ fn roll(bound: u32) -> u32 {
     getrandom::u32().unwrap_or_default() % bound
 }
 
+const COLORS: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
+fn dye(item: Option<&str>) -> Option<u8> {
+    let color = item?.strip_prefix("minecraft:")?.strip_suffix("_dye")?;
+    COLORS.iter().position(|&c| c == color).map(|i| i as u8)
+}
+
 struct Animal {
+    life: life::Life,
+    saddled: bool,
+    holder: Option<u32>,
+    return_lead: bool,
+    seat: riding::Seat,
     species: Species,
     position: Point,
     yaw: f32,
@@ -74,6 +110,8 @@ struct Animal {
     sheared: bool,
     cooldown: u8,
     dying: u8,
+    fire: u16,
+    hit_by_player: u8,
     motion: ai::Motion,
 }
 
@@ -89,6 +127,11 @@ impl Animal {
             0
         };
         Self {
+            life: Default::default(),
+            saddled: false,
+            holder: None,
+            return_lead: false,
+            seat: Default::default(),
             species,
             position,
             yaw: 0.,
@@ -97,6 +140,8 @@ impl Animal {
             sheared: false,
             cooldown: 0,
             dying: 0,
+            fire: 0,
+            hit_by_player: 0,
             motion: ai::Motion::new(),
         }
     }
@@ -108,23 +153,20 @@ impl Animal {
     fn sound(&self, game: &Game, name: &'static str) {
         game.emit(
             self.position,
-            Kind::AnimalSound(name, self.species.name()),
+            Kind::AnimalSound(name, self.species.name(), self.baby()),
             -1,
         );
     }
 
     fn wool(&self, count: u8) -> Stack {
-        let name = match self.color {
-            6 => "pink_wool",
-            7 => "gray_wool",
-            8 => "light_gray_wool",
-            15 => "black_wool",
-            _ => "white_wool",
-        };
-        Stack::loose(Item::by_name(name).expect("registered wool"), count)
+        let name = format!("{}_wool", COLORS[self.color as usize]);
+        Stack::loose(Item::by_name(&name).expect("registered wool"), count)
     }
 
-    fn loot(&self, cooked: bool) -> Vec<Stack> {
+    fn loot(&self, cooked: bool, looting: u8) -> Vec<Stack> {
+        if self.baby() {
+            return vec![];
+        }
         let (name, max) = match (self.species, cooked) {
             (Species::Cow, false) => ("beef", 3),
             (Species::Cow, true) => ("cooked_beef", 3),
@@ -135,22 +177,25 @@ impl Animal {
         };
         let mut loot = vec![Stack::loose(
             Item::by_name(name).expect("registered meat"),
-            1 + roll(max) as u8,
+            1 + roll(max) as u8 + roll(1 + u32::from(looting)) as u8,
         )];
         if self.species == Species::Cow {
-            let leather = roll(3) as u8;
+            let leather = roll(3) as u8 + roll(1 + u32::from(looting)) as u8;
             if leather != 0 {
                 loot.push(Stack::loose(Item::by_name("leather").unwrap(), leather));
             }
         } else if self.species == Species::Sheep && !self.sheared {
             loot.push(self.wool(1));
         }
+        if self.saddled {
+            loot.push(Stack::loose(Item::by_name("saddle").unwrap(), 1));
+        }
         loot
     }
 
     fn reachable(&self, game: &Game, player: &Slot) -> bool {
         let mut target = self.position;
-        target[1] += self.species.height() * 0.5;
+        target[1] += self.height() * 0.5;
         let eye = player.eye_pose();
         let from = eye.position;
         let delta: Point = std::array::from_fn(|i| target[i] - from[i]);
@@ -170,38 +215,35 @@ impl Animal {
         })
     }
 
-    fn interact(&mut self, game: &Game, player: &mut Slot) {
-        let held = player.inventory.hand().stack.item.equipment_name();
-        match (self.species, held) {
-            (Species::Cow, Some("minecraft:bucket")) => {
-                let milk = Item::by_name("milk_bucket").unwrap();
-                let mut inv = (*player.inventory).clone();
-                let ok = if player.finite() {
-                    inv.eat(Some(milk))
-                } else {
-                    matches!(inv.apply_command(Change::Give(milk, 1)), Ok((_, 1)))
-                };
-                if !ok {
-                    return;
-                }
-                player.inventory = Arc::new(inv);
-                player.inventory_dirty = true;
-                self.sound(game, "milk");
-            }
-            (Species::Sheep, Some("minecraft:shears")) if !self.sheared => {
-                if !game.animal_drops(self.position, &[self.wool(1 + roll(3) as u8)], 0) {
-                    return;
-                }
-                self.sheared = true;
-                self.sound(game, "shear");
-                if player.finite() {
-                    player.wear_tool(game, false);
-                }
-            }
-            _ => return,
+    fn damage(&mut self, game: &Game, damage: f32, looting: u8) -> bool {
+        if damage <= 0. || self.dying > 0 {
+            return false;
         }
-        player.swings = player.swings.wrapping_add(1);
-        player.eating = None;
+        if damage >= self.health {
+            let mut drops = self.loot(self.fire > 0, looting);
+            if self.return_lead {
+                drops.push(Stack::loose(Item::by_name("lead").unwrap(), 1));
+            }
+            let xp = if !self.baby() && self.hit_by_player > 0 {
+                1 + roll(3) as i32
+            } else {
+                0
+            };
+            if !game.animal_drops(self.position, &drops, xp) {
+                return false;
+            }
+            self.holder = None;
+            self.return_lead = false;
+            self.health = 0.;
+            self.dying = 20;
+            self.sound(game, "death");
+        } else {
+            self.life.love = 0;
+            self.health -= damage;
+            self.cooldown = 10;
+            self.sound(game, "hurt");
+        }
+        true
     }
 
     fn hit(&mut self, game: &Game, player: &mut Slot, damage: f32) {
@@ -210,19 +252,15 @@ impl Animal {
             return;
         }
         let weapon = player.inventory.hand().stack.item;
-        if damage >= self.health {
-            let drops = self.loot(weapon.level("fire_aspect") > 0);
-            if !game.animal_drops(self.position, &drops, 1 + roll(3) as i32) {
-                return;
-            }
-            self.health = 0.;
-            self.dying = 20;
-            self.sound(game, "death");
-        } else {
-            self.health -= damage;
-            self.cooldown = 10;
+        let previous = (self.fire, self.hit_by_player);
+        self.hit_by_player = 100;
+        self.fire = self.fire.max(80 * u16::from(weapon.level("fire_aspect")));
+        if !self.damage(game, damage, weapon.level("looting")) {
+            (self.fire, self.hit_by_player) = previous;
+            return;
+        }
+        if self.dying == 0 {
             self.flee(player.pose.feet(), weapon.level("knockback"));
-            self.sound(game, "hurt");
         }
         if player.finite() {
             player.vitals.exhaust(0.1);
@@ -234,17 +272,21 @@ impl Animal {
 // Keep the same lock order as combat and block placement: players, animals,
 // then drops or terrain. Network snapshots never acquire the player lock.
 #[derive(Default)]
-pub(super) struct Animals(Mutex<BTreeMap<u32, Animal>>);
+pub(super) struct Animals {
+    actors: Mutex<BTreeMap<u32, Animal>>,
+    path: Mutex<Option<std::path::PathBuf>>,
+    spawn_ticks: std::sync::atomic::AtomicU32,
+}
 
 impl Animals {
     pub(super) fn occupies(&self, [x, y, z]: Pos) -> bool {
-        self.0.lock().unwrap().values().any(|a| {
+        self.actors.lock().unwrap().values().any(|a| {
             let [px, py, pz] = a.position;
             a.dying == 0
-                && (px - x as f32 - 0.5).abs() < 0.95
-                && (pz - z as f32 - 0.5).abs() < 0.95
+                && (px - x as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
+                && (pz - z as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
                 && py < y as f32 + 1.
-                && py + a.species.height() > y as f32
+                && py + a.height() > y as f32
         })
     }
 }
@@ -285,7 +327,7 @@ impl Game {
             return Err(USAGE);
         }
         let animal = Animal::new(species, position);
-        let mut animals = self.animals.0.lock().unwrap();
+        let mut animals = self.animals.actors.lock().unwrap();
         if !animal.clear(&self.terrain, position) {
             return Err("Blocked or invalid spawn position");
         }
@@ -304,16 +346,39 @@ impl Game {
         ))
     }
 
-    pub(super) fn tick_animals(&self, players: &HashMap<uuid::Uuid, Slot>) {
-        self.animals.0.lock().unwrap().retain(|_, animal| {
+    pub(super) fn tick_animals(&self, players: &mut HashMap<uuid::Uuid, Slot>) {
+        let mut animals = self.animals.actors.lock().unwrap();
+        self.spawn_herd(&mut animals, players);
+        if animals.is_empty() {
+            return;
+        }
+        for a in animals.values_mut() {
+            a.motion.active = a.nearby(players);
+            if a.dying == 0 && a.motion.active {
+                a.age(&self.terrain);
+                a.hit_by_player = a.hit_by_player.saturating_sub(1);
+                if a.fire > 0 {
+                    if a.fire % 20 == 1 && a.cooldown == 0 {
+                        a.damage(self, 1., 0);
+                    }
+                    a.fire -= 1;
+                }
+            }
+        }
+        life::pair(self, &mut animals);
+        animals.retain(|&id, animal| {
+            animal.drive(id, players);
             if animal.dying > 0 {
                 animal.dying -= 1;
                 return animal.dying > 0;
             }
             animal.cooldown = animal.cooldown.saturating_sub(1);
+            animal.follow_lead(self, players);
             animal.step(self, players);
+            animal.carry(players);
             animal.position[1] >= -64.
         });
+        ai::separate(&mut animals, &self.terrain);
     }
 }
 
@@ -333,7 +398,6 @@ impl Session<'_> {
             || player.teleport_id != self.sent_teleport
             || slot != i32::from(hand.slot)
             || item != hand.stack.item.id
-            || hand.stack.count == 0
         {
             return;
         }
@@ -341,7 +405,7 @@ impl Session<'_> {
     }
 
     pub(super) fn animal_action(&self, actor: u32, player: &mut Slot, attack: Option<f32>) {
-        let mut animals = self.game.animals.0.lock().unwrap();
+        let mut animals = self.game.animals.actors.lock().unwrap();
         let Some(animal) = animals.get_mut(&actor) else {
             return;
         };
@@ -353,7 +417,7 @@ impl Session<'_> {
         }
         match attack {
             Some(amount) => animal.hit(self.game, player, amount),
-            None => animal.interact(self.game, player),
+            None => animal.interact(self.game, player, actor),
         }
     }
 }

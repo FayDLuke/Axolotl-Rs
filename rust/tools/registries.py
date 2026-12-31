@@ -210,6 +210,11 @@ def creative(save_ids):
         "gold_nugget", "iron_nugget", "emerald", "netherite_ingot", "leather", "rabbit_hide",
         "string", "paper", "sugar", "wheat", "clay_ball", "brick", "flint", "feather",
         "quartz", "glowstone_dust", "bone", "bone_meal", "blaze_rod", "blaze_powder", "gunpowder")}
+    dyes = {name for name in items if name.endswith("_dye")}
+    assert len(dyes) == 16
+    materials.update(dyes)
+    materials.add("minecraft:lead")
+    equipment.update(("minecraft:saddle", "minecraft:carrot_on_a_stick", "minecraft:fishing_rod"))
     equipment.update(materials)
     (OUTPUT / "materials.json").write_text(json.dumps(sorted(items[name]["runtime_id"] for name in materials)) + "\n", encoding="utf8")
     equipment.update(("minecraft:bowl", "minecraft:glass_bottle", "minecraft:bucket", "minecraft:milk_bucket"))

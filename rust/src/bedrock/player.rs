@@ -4,6 +4,7 @@ use crate::config::GameMode;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Flags {
+    riding: bool,
     invisible: bool,
     eating: bool,
     burning: bool,
@@ -16,6 +17,7 @@ pub(super) struct Flags {
 impl super::Slot {
     pub(super) fn flags(&self) -> Flags {
         Flags {
+            riding: self.movement.vehicle.is_some(),
             invisible: self.effects.invisible(),
             eating: self.eating.is_some(),
             burning: self.vitals.fire_ticks > 0,
@@ -42,6 +44,9 @@ pub(super) fn metadata(
     const HAS_COLLISION: u64 = 1 << 48;
     const AFFECTED_BY_GRAVITY: u64 = 1 << 49;
     let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
+    if state.riding {
+        flags |= 1 << 2;
+    }
     if state.burning {
         flags |= 1;
     }
@@ -71,9 +76,15 @@ pub(super) fn metadata(
     // Reset all three fields on initial sync even for profiles without
     // a death. Ordinary movement updates only need the FLAGS entry.
     let include_death = waiting || death.is_some();
-    p.uint(if include_death { 4 } else { 1 });
+    p.uint(1 + 3 * u32::from(include_death) + u32::from(state.riding));
     p.raw(&[0, 7, 7]); // FLAGS, LongMetadataProperty with matching inner type
     p.ulong(flags << 1); // signed VarLong, all flags here have positive values
+    if state.riding {
+        p.raw(&[56, 8, 8]);
+        p.float(0.);
+        p.float(super::mobs::SEAT);
+        p.float(0.);
+    }
     if include_death {
         p.uint(127); // PLAYER_DEATH_POSITION
         p.raw(&[6, 6]);

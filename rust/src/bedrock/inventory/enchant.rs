@@ -3,7 +3,7 @@ use super::{Inventory, Item, Packet, ARMOR, OFFHAND};
 use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
-const TYPES: [(&str, i16, u8); 23] = [
+const TYPES: [(&str, i16, u8); 24] = [
     ("protection", 0, 4),
     ("fire_protection", 1, 4),
     ("feather_falling", 2, 4),
@@ -15,6 +15,7 @@ const TYPES: [(&str, i16, u8); 23] = [
     ("sharpness", 9, 5),
     ("knockback", 12, 2),
     ("fire_aspect", 13, 2),
+    ("looting", 14, 3),
     ("efficiency", 15, 5),
     ("silk_touch", 16, 1),
     ("unbreaking", 17, 3),

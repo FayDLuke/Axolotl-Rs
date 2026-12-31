@@ -320,7 +320,7 @@ impl Game {
             slot.advance_mining(self);
             slot.animate_eating(self);
         }
-        self.tick_animals(&players);
+        self.tick_animals(&mut players);
         let mut drops = self.drops.0.lock().unwrap();
         let mut moving = Vec::new();
         drops.retain(|&actor, e| {

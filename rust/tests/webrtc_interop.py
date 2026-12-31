@@ -240,6 +240,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_death_message_and_respawn(self):
         await self.run_server(False, delays=(0.035, 0.035), scenario="death")
 
+    async def test_breeding(self):
+        await self.run_server(False, scenario="breeding")
+
+    async def test_riding(self):
+        await self.run_server(False, scenario="riding")
+
     async def test_passive_animals(self):
         await self.run_server(False, scenario="animals")
 
@@ -291,7 +297,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "death", "animals") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "death", "animals", "breeding", "riding") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -501,6 +507,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "breeding":
+            async with asyncio.timeout(18):
+                await self.breed_cows(proc, reliable, rx, actor)
+        if scenario == "riding":
+            async with asyncio.timeout(8):
+                await self.ride_pig(proc, reliable, rx, actor)
         if scenario == "animals":
             async with asyncio.timeout(10):
                 await self.passive_animals(proc, reliable, rx, actor)
@@ -569,6 +581,96 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             await self.craft_oak(proc, reliable, rx, recipe)
 
 
+    async def breed_cows(self, proc, reliable, rx, actor):
+        proc.stdin.write(b"give Interop wheat 3\nsummon cow -0.5 4 2.5\nsummon cow 1.5 4 2.5\n")
+        await proc.stdin.drain()
+        cows, hearts = [], set()
+        wheat = None
+        fed = 0
+        while True:
+            for pid, body in packets(await batch(rx)):
+                stream = BytesIO(body)
+                if pid == 0x1f and read_uint(stream) == actor:
+                    item, count = struct.unpack("<hH", stream.read(4))
+                    if (item, count) == (337, 3 - fed):
+                        wheat = body[len(uint(actor)):-3]
+                elif pid == 0x0d:
+                    unique, runtime = read_uint(stream), read_uint(stream)
+                    if stream.read(read_uint(stream)) != b"minecraft:cow":
+                        continue
+                    self.assertNotIn(runtime, cows)
+                    self.assertEqual(unique, 2 * runtime)
+                    cows.append(runtime)
+                    if len(cows) == 3:
+                        self.assertEqual(hearts, set(cows[:2]))
+                        stream.read(40)
+                        self.assertEqual(read_uint(stream), 1)
+                        self.assertEqual(stream.read(read_uint(stream)), b"minecraft:health")
+                        stream.read(12)
+                        self.assertEqual(stream.read(4), bytes([4, 0, 7, 7]))
+                        flags = 0
+                        for n in range(10):
+                            byte = stream.read(1)[0]
+                            flags |= (byte & 127) << (7 * n)
+                            if byte < 128:
+                                break
+                        self.assertTrue((flags >> 1) & (1 << 11))
+                        for tag, value in [(38, 0.5), (53, 0.45), (54, 0.65)]:
+                            self.assertEqual(stream.read(3), bytes([tag, 3, 3]))
+                            self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], value)
+                        self.assertEqual(stream.read(), bytes(4))
+                elif pid == 0x1b:
+                    target = read_uint(stream)
+                    event = stream.read(1)[0]
+                    if event == 21:
+                        hearts.add(target)
+                    if event == 60:
+                        self.assertEqual(fed, 3)
+                        self.assertEqual(target, cows[2])
+                        return
+            if len(cows) >= max(2, fed + 1) and wheat:
+                send(reliable, bytes([0x1e, 0, 0, 3, 0]) + uint(cows[fed]) + bytes(3) + wheat + bytes(24))
+                fed += 1
+                wheat = None
+
+    async def ride_pig(self, proc, reliable, rx, actor):
+        proc.stdin.write(b"give Interop saddle 1\nsummon pig 0.5 4 2.5\n")
+        await proc.stdin.drain()
+        pig = saddle = None
+        while not (pig and saddle):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(uint(actor) + struct.pack("<hH", 374, 1)):
+                    saddle = body[len(uint(actor)):-3]
+                if pid == 0x0d and b"minecraft:pig" in body:
+                    s = BytesIO(body)
+                    read_uint(s)
+                    pig = read_uint(s)
+        use = bytes([0x1e, 0, 0, 3, 0]) + uint(pig) + bytes(3)
+        # Mobile Interact::MOUSEOVER should produce a local player's prompt.
+        send(reliable, bytes([0x21, 4]) + uint(pig) + bytes(1))
+        tag = uint(actor) + bytes([1, 100, 4, 4])
+        while (0x27, tag + blob(b"action.interact.saddle") + bytes(3)) not in packets(await batch(rx)):
+            pass
+        send(reliable, use + saddle + bytes(24))
+        empty = uint(actor) + bytes(11)
+        while (0x1f, empty) not in packets(await batch(rx)):
+            pass
+        send(reliable, use + bytes(32))
+        link = uint(pig * 2) + uint(actor * 2)
+        while (0x29, link + bytes([1, 1, 1]) + bytes(4)) not in packets(await batch(rx)):
+            pass
+        proc.stdin.write(b"give Interop carrot_on_a_stick 1\n")
+        await proc.stdin.drain()
+        positions = []
+        while len(positions) < 4:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x12 and body.startswith(uint(pig)):
+                    positions.append(struct.unpack_from("<3f", body, len(uint(pig)) + 1))
+        self.assertGreater(positions[-1][2], positions[0][2])
+        send(reliable, bytes([0x21, 3]) + uint(pig) + bytes(1))
+        while (0x29, link + bytes([0, 1, 1]) + bytes(4)) not in packets(await batch(rx)):
+            pass
+
     async def passive_animals(self, proc, reliable, rx, actor):
         # Verify AddActor data independently of the Rust world and serializer.
         proc.stdin.write(b"give Interop bucket 1\nsummon cow 0.5 4 2.5\n"
@@ -597,13 +699,15 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stream.read(read_uint(stream)), b"minecraft:health")
                 hp = 8 if name == b"minecraft:sheep" else 10
                 self.assertEqual(struct.unpack("<3f", stream.read(12)), (0, hp, hp))
-                self.assertEqual(read_uint(stream), 4 if hp == 8 else 3)
+                self.assertEqual(read_uint(stream), 5 if hp == 8 else 4)
                 self.assertEqual(stream.read(3), bytes([0, 7, 7]))
                 while stream.read(1)[0] & 128:
                     pass
                 if hp == 8:
                     self.assertEqual(stream.read(3), bytes([3, 0, 0]))
                     self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 15))
+                self.assertEqual(stream.read(3), bytes([38, 3, 3]))
+                self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], 1)
                 self.assertEqual(stream.read(3), bytes([53, 3, 3]))
                 self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], 0.9)
                 self.assertEqual(stream.read(3), bytes([54, 3, 3]))
@@ -621,8 +725,23 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             for pid, body in packets(await batch(rx)):
                 if pid == 0x1f and body.startswith(uint(actor) + struct.pack("<hH", 364, 1)):
                     milk = body[len(uint(actor)):-3]
+        # Dye the sheep and check its colour via SetActorData before attacking the pig.
+        proc.stdin.write(b"clear Interop\ngive Interop red_dye 1\n")
+        await proc.stdin.drain()
+        dye = None
+        while not dye:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(uint(actor) + struct.pack("<hH", 399, 1)):
+                    dye = body[len(uint(actor)):-3]
+        sheep = actors[b"minecraft:sheep"]
+        use(sheep, 0, dye)
+        dyed = False
+        while not dyed:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x27 and body.startswith(uint(sheep)) and bytes([3, 0, 0, 14]) in body:
+                    dyed = True
         pig = actors[b"minecraft:pig"]
-        use(pig, 1, milk)
+        use(pig, 1, bytes(8))
         hurt = moved = False
         while not (hurt and moved):
             for pid, body in packets(await batch(rx)):

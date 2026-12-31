@@ -10,6 +10,7 @@ pub(crate) enum Kind {
     Shovel,
     Hoe,
     Shears,
+    CarrotStick,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Tool {
@@ -31,7 +32,15 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
                     attack: 1,
                     speed: 5,
                 }),
-                "minecraft:bucket"
+                "minecraft:carrot_on_a_stick" => Some(Tool {
+                    kind: Kind::CarrotStick,
+                    durability: 25,
+                    attack: 1,
+                    speed: 1,
+                }),
+                "minecraft:fishing_rod"
+                | "minecraft:saddle"
+                | "minecraft:bucket"
                 | "minecraft:milk_bucket"
                 | "minecraft:bowl"
                 | "minecraft:glass_bottle"
@@ -131,12 +140,27 @@ impl Item {
 }
 
 impl Inventory {
+    pub(crate) fn spend_boost(&mut self) -> bool {
+        let stack = &mut self.slots[self.selected as usize];
+        if stack.item.equipment_name() != Some("minecraft:carrot_on_a_stick")
+            || stack.item.damage > 18
+        {
+            return false;
+        }
+        stack.item.damage += 7;
+        stack.request = 0;
+        if stack.item.damage == 25 {
+            stack.item = Item::by_name("fishing_rod").unwrap();
+        }
+        true
+    }
     pub(crate) fn wear(&mut self, attack: bool) -> bool {
         let stack = &mut self.slots[self.selected as usize];
         let Some(tool) = stack.item.tool() else {
             return false;
         };
         let cost = match (tool.kind, attack) {
+            (Kind::CarrotStick, _) => return false,
             (Kind::Sword, false) | (Kind::Axe | Kind::Pickaxe | Kind::Shovel, true) => 2,
             _ => 1,
         };

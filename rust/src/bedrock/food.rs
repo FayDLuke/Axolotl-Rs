@@ -64,6 +64,10 @@ impl Slot {
             return;
         }
         let name = hand.stack.item.equipment_name();
+        if name == Some("minecraft:carrot_on_a_stick") {
+            self.boost_pig(game);
+            return;
+        }
         let milk = name == Some("minecraft:milk_bucket");
         let chorus = name == Some("minecraft:chorus_fruit");
         if chorus && self.chorus_cooldown != 0 {

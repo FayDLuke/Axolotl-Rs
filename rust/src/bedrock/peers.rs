@@ -81,16 +81,13 @@ impl Pose {
             p.float(value)
         }
     }
-    pub(super) fn movement(&self, actor: u32, teleport: bool) -> Packet {
+    pub(super) fn movement(&self, actor: u32, teleport: bool, vehicle: Option<u32>) -> Packet {
         let mut p = Packet::new(0x13);
         p.uint(actor);
         self.write(&mut p, false);
-        p.raw(&[
-            if teleport { 2 } else { 0 },
-            (self.block()[1] == 4) as u8,
-            0,
-            teleport as u8,
-        ]);
+        p.raw(&[if teleport { 2 } else { 0 }, (self.block()[1] == 4) as u8]);
+        p.uint(vehicle.unwrap_or(0));
+        p.raw(&[teleport as u8]);
         if teleport {
             p.raw(&[0; 8]); // unknown cause, no source actor
         }
@@ -318,7 +315,11 @@ impl Peers {
                         output.push(update);
                     }
                     if pose != slot.pose || slot.teleport_id != teleport_id {
-                        output.push(slot.pose.movement(actor, slot.teleport_id != teleport_id));
+                        output.push(slot.pose.movement(
+                            actor,
+                            slot.teleport_id != teleport_id,
+                            slot.movement.vehicle,
+                        ));
                     }
                 }
             }

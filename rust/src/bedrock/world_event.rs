@@ -6,7 +6,7 @@ use tokio::sync::broadcast;
 pub(super) enum Kind {
     Level(i32),
     Sound(&'static str),
-    AnimalSound(&'static str, &'static str),
+    AnimalSound(&'static str, &'static str, bool),
     PlayerSound(&'static str),
     Animation(u32, u8),
     Eating(u32),
@@ -41,7 +41,7 @@ pub(super) fn level_event(id: i32, position: [f32; 3], data: i32) -> Packet {
 
 // LevelSoundEventPacket::nonActorSound. Protocol 2259 uses a string sound
 // name and a fixed-width little-endian actor ID, even for non-actor sounds.
-fn sound(name: &str, entity: &str, position: [f32; 3], data: i32) -> Packet {
+fn sound(name: &str, entity: &str, position: [f32; 3], data: i32, baby: bool) -> Packet {
     let mut p = Packet::new(0x7b);
     p.string(name);
     for n in position {
@@ -49,7 +49,7 @@ fn sound(name: &str, entity: &str, position: [f32; 3], data: i32) -> Packet {
     }
     p.int(data);
     p.string(entity);
-    p.raw(&[0, 0]);
+    p.raw(&[u8::from(baby), 0]);
     p.raw(&(-1i64).to_le_bytes());
     p.raw(&[0]); // no fire position
     p
@@ -81,9 +81,11 @@ pub(super) fn receive(
                     packet
                 }
                 Kind::Level(id) => level_event(id, position, data),
-                Kind::Sound(name) => sound(name, ":", position, data),
-                Kind::AnimalSound(name, species) => sound(name, species, position, data),
-                Kind::PlayerSound(name) => sound(name, "minecraft:player", position, data),
+                Kind::Sound(name) => sound(name, ":", position, data, false),
+                Kind::AnimalSound(name, species, baby) => {
+                    sound(name, species, position, data, baby)
+                }
+                Kind::PlayerSound(name) => sound(name, "minecraft:player", position, data, false),
                 Kind::Animation(actor, action) => {
                     super::combat::animation(actor, action, data as f32)
                 }
