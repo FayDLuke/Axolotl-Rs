@@ -49,6 +49,14 @@ struct Data {
     spawn_y: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spawn_z: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    death_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    death_position_x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    death_position_y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    death_position_z: Option<i32>,
     pos: [f64; 3],
     motion: [f64; 3],
     rotation: [f32; 2],
@@ -122,6 +130,28 @@ impl Data {
             _ => anyhow::bail!("invalid saved spawn"),
         }
     }
+    fn last_death(&self) -> Result<Option<(String, super::Pos)>> {
+        match (
+            &self.death_level,
+            self.death_position_x,
+            self.death_position_y,
+            self.death_position_z,
+        ) {
+            (None, None, None, None) => Ok(None),
+            // A void death may be below the build limit. Use the bounds
+            // of Pose::read, converting eye height to the feet block.
+            (Some(level), Some(x), Some(y), Some(z))
+                if !level.is_empty()
+                    && x.unsigned_abs() <= 30_000_000
+                    && z.unsigned_abs() <= 30_000_000
+                    && (-4098..=4094).contains(&y) =>
+            {
+                Ok(Some((level.clone(), [x, y, z])))
+            }
+            _ => anyhow::bail!("invalid saved death position"),
+        }
+    }
+
     fn pose(&self, world: &str) -> Result<Option<Pose>> {
         if self.level != world {
             return Ok(None);
@@ -156,6 +186,7 @@ pub(super) struct Profile {
     pub mode: Option<GameMode>,
     pub spawn: Option<super::Pos>,
     pub dead: bool,
+    last_death: Option<(String, super::Pos)>,
     pub xp: super::Experience,
     pub vitals: super::Vitals,
     pub effects: super::Effects,
@@ -183,6 +214,7 @@ impl Store {
             mode: None,
             spawn: None,
             dead: false,
+            last_death: None,
             xp: Default::default(),
             vitals: Default::default(),
             effects: Default::default(),
@@ -194,6 +226,7 @@ impl Store {
         let data = decode(&raw, &player.xuid, self.verify)?;
         let pose = data.pose(world)?;
         profile.spawn = data.spawn(world)?;
+        profile.last_death = data.last_death()?;
         profile.vitals = super::Vitals {
             health: data.health,
             fire_ticks: data.fire,
@@ -264,6 +297,12 @@ impl Slot {
         let [x, y, z] = self.pose.position;
         let [pitch, yaw, _] = self.pose.rotation;
         let (selected_inventory_slot, inventory, off_hand_item) = self.inventory.save()?;
+        // Keep the original world tag if another world is active. A new
+        // death in this world replaces the previous location.
+        let death = self
+            .last_death
+            .map(|pos| (settings.world.clone(), pos))
+            .or_else(|| profile.last_death.clone());
         let data = Data {
             version: 1,
             xuid: self.player.xuid.clone(),
@@ -278,6 +317,10 @@ impl Slot {
             spawn_x: self.spawn.map(|p| p[0]),
             spawn_y: self.spawn.map(|p| p[1]),
             spawn_z: self.spawn.map(|p| p[2]),
+            death_position_x: death.as_ref().map(|(_, pos)| pos[0]),
+            death_position_y: death.as_ref().map(|(_, pos)| pos[1]),
+            death_position_z: death.as_ref().map(|(_, pos)| pos[2]),
+            death_level: death.map(|(level, _)| level),
             pos: [x, y - world::EYE_HEIGHT, z].map(f64::from),
             motion: [0.0; 3],
             rotation: [yaw, pitch],
@@ -300,6 +343,12 @@ impl Slot {
     }
 }
 impl Profile {
+    pub(super) fn death_in(&self, world: &str) -> Option<super::Pos> {
+        self.last_death
+            .as_ref()
+            .and_then(|(level, pos)| (level == world).then_some(*pos))
+    }
+
     fn write(&self, data: &Data) -> Result<()> {
         let mut revision = self.revision.lock().unwrap();
         let current = read(&self.path)?.map(|raw| Sha256::digest(raw).into());
@@ -355,6 +404,10 @@ mod tests {
             spawn_x: None,
             spawn_y: None,
             spawn_z: None,
+            death_level: None,
+            death_position_x: None,
+            death_position_y: None,
+            death_position_z: None,
             pos: [-35.0, 10.0, 2.25],
             rotation: [10.0, 15.0],
             motion: [0.0; 3],
@@ -380,6 +433,27 @@ mod tests {
             [-35, 10, 2]
         );
         assert_eq!(store.load(&player, "other")?.1, None);
+        assert!(!fields.contains_key("DeathLevel"));
+        let mut data = data;
+        data.death_level = Some("flat".into());
+        data.death_position_x = Some(-10);
+        data.death_position_z = Some(0);
+        assert!(data.last_death().is_err());
+        data.death_position_y = Some(-81);
+        profile.write(&data)?;
+        let mut raw = Vec::new();
+        GzDecoder::new(File::open(&path)?).read_to_end(&mut raw)?;
+        let fields: std::collections::HashMap<String, fastnbt::Value> = fastnbt::from_bytes(&raw)?;
+        assert_eq!(fields["DeathLevel"], fastnbt::Value::String("flat".into()));
+        assert_eq!(fields["DeathPositionX"], fastnbt::Value::Int(-10));
+        assert_eq!(fields["DeathPositionY"], fastnbt::Value::Int(-81));
+        assert_eq!(fields["DeathPositionZ"], fastnbt::Value::Int(0));
+        assert_eq!(
+            store.load(&player, "flat")?.0.death_in("flat"),
+            Some([-10, -81, 0])
+        );
+        data.death_position_x = Some(i32::MIN);
+        assert!(data.last_death().is_err());
         player.xuid.clear();
         assert!(store.load(&player, "flat").is_err());
         store.verify = false;

@@ -392,10 +392,10 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
         );
         let mut metadata = wire::split(&state)?.remove(4).1;
         assert_eq!(metadata.uint()?, actor);
-        assert_eq!(metadata.take(4)?, [1, 0, 7, 7]);
+        assert_eq!(metadata.take(4)?, [4, 0, 7, 7]);
         let flags = metadata.ulong()? >> 1;
         assert_ne!(flags & (1 << 16), 0);
-        assert_eq!(metadata.0, [0; 3]);
+        assert_death_fields(metadata, None)?;
         let (packet_id, mut entry) = wire::split(&state)?.pop().unwrap();
         assert_eq!(packet_id, 0x3f);
         assert_eq!(entry.take(3)?, [1, 1, 0]);
@@ -1623,6 +1623,84 @@ async fn spawn_points_sync_and_persist_without_moving_existing_players() -> Resu
     Ok(())
 }
 
+fn assert_death_fields(mut r: wire::Reader<'_>, expected: Option<[i32; 3]>) -> Result<()> {
+    assert_eq!(r.uint()?, 127);
+    assert_eq!(r.take(2)?, [6, 6]);
+    assert_eq!([r.int()?, r.int()?, r.int()?], expected.unwrap_or_default());
+    assert_eq!(r.uint()?, 128);
+    assert_eq!(r.take(2)?, [2, 2]);
+    assert_eq!(r.int()?, 0);
+    assert_eq!(r.uint()?, 129);
+    assert_eq!(r.take(2)?, [0, 0]);
+    assert_eq!(r.flag()?, expected.is_some());
+    assert_eq!(r.take(3)?, [0; 3]);
+    r.end()
+}
+
+fn assert_death_marker(packets: &[Packet], actor: u32, expected: Option<[i32; 3]>) -> Result<()> {
+    let mut count = 0;
+    for p in packets.iter().filter(|p| p.0[0] == 0x27) {
+        let mut r = wire::Reader(&p.0[1..]);
+        if r.uint()? != actor {
+            continue;
+        }
+        assert_eq!(r.take(4)?, [4, 0, 7, 7]);
+        r.ulong()?;
+        assert_death_fields(r, expected)?;
+        count += 1;
+    }
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn last_death_follows_the_world_and_survives_logout_on_death_screen() -> Result<()> {
+    let profiles = TempKey::new();
+    let open = |world: &str| -> Result<_> {
+        let mut game = crate::bedrock::Game::new(
+            &Settings::parse(&format!("xbox-auth=off\nlevel-name={world}")).unwrap(),
+        )?;
+        game.open_profiles(&profiles.0, Default::default())?;
+        Ok(game)
+    };
+    let first = Some([-3, 7, 2]);
+    {
+        let game = open("flat")?;
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+        alice.tick();
+        bob.tick();
+        game.targeted(None, "tp", "Alice -2.25 7.5 2.5");
+        assert_eq!(game.targeted(None, "kill", "Alice"), "Killed Alice");
+        assert_death_marker(&alice.tick(), 1, first)?;
+        assert_death_marker(&bob.tick(), 1, first)?;
+        assert!(!bob.tick().iter().any(|p| p.0[0] == 0x27));
+        alice.receive(&respawn_action(1)?).await?;
+        assert_death_marker(&alice.tick(), 1, first)?;
+        assert_death_marker(&bob.tick(), 1, first)?;
+        let mut late = spawn_player(&game, "Late", "c3", 3).await?;
+        assert_death_marker(&late.tick(), 1, first)?;
+        game.targeted(None, "tp", "Alice 5.75 8.5 -3.25");
+        assert_eq!(game.targeted(None, "kill", "Alice"), "Killed Alice");
+        assert_death_marker(&alice.tick(), 1, Some([5, 8, -4]))?;
+        // Disconnect while dead, before the respawn action.
+    }
+    {
+        let game = open("other")?;
+        let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+        assert_death_marker(&alice.initial(), 1, None)?;
+    }
+    {
+        let game = open("flat")?;
+        let mut alice = join(&game, "Alice", "a1").await?;
+        assert_death_marker(&alice.initial(), 1, Some([5, 8, -4]))?;
+        let mut bob = join(&game, "Bob", "b2").await?;
+        assert_death_marker(&bob.initial(), 2, None)?;
+    }
+    fs::remove_dir_all(&profiles.0)?;
+    Ok(())
+}
+
 fn respawn_action(actor: u32) -> Result<Vec<u8>> {
     let mut p = Packet::new(0x24);
     p.uint(actor);
@@ -1995,7 +2073,8 @@ fn entity_flags(packets: &[Packet], actor: u32) -> Result<Option<u64>> {
     for packet in packets.iter().filter(|p| p.0[0] == 0x27) {
         let mut r = wire::Reader(&packet.0[1..]);
         if r.uint()? == actor {
-            assert_eq!(r.take(4)?, [1, 0, 7, 7]);
+            assert!(matches!(r.uint()?, 1 | 4));
+            assert_eq!(r.take(3)?, [0, 7, 7]);
             return Ok(Some(r.ulong()? >> 1));
         }
     }

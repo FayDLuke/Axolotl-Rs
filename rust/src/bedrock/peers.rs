@@ -259,11 +259,15 @@ impl Peers {
             }
             if slot.dead {
                 if self.visible.contains_key(&actor) && self.dead.insert(actor) {
+                    let flags = slot.flags();
+                    self.flags.insert(actor, flags);
+                    output.push(player::metadata(actor, false, flags, slot.last_death));
                     output.push(super::death::animation(actor, true));
                 }
                 continue;
             }
-            if self.dead.remove(&actor) {
+            let respawn = self.dead.remove(&actor);
+            if respawn {
                 output.push(super::death::animation(actor, false));
             }
             match self.visible.insert(
@@ -319,8 +323,14 @@ impl Peers {
                 }
             }
             let flags = slot.flags();
-            if self.flags.insert(actor, flags).unwrap_or_default() != flags {
-                output.push(player::metadata(actor, false, flags));
+            let previous = self.flags.insert(actor, flags);
+            let death = if respawn || previous.is_none() {
+                slot.last_death
+            } else {
+                None
+            };
+            if previous.unwrap_or_default() != flags || death.is_some() {
+                output.push(player::metadata(actor, false, flags, death));
             }
         }
     }

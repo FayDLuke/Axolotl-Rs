@@ -109,6 +109,7 @@ struct Slot {
     player: Arc<Player>,
     pose: Pose,
     spawn: Option<Pos>,
+    last_death: Option<Pos>,
     teleport_id: u64,
     mining: Option<mining::Mining>,
     pending_break: Option<mining::PendingBreak>,
@@ -260,6 +261,7 @@ impl Game {
                     .terrain
                     .safe_spawn(self.terrain.environment.lock().unwrap().spawn),
                 spawn: None,
+                last_death: None,
                 teleport_id: 0,
                 mining: None,
                 pending_break: None,
@@ -464,6 +466,7 @@ impl<'a> Session<'a> {
                 slot.recalculate_effects();
             }
             slot.spawn = profile.spawn;
+            slot.last_death = profile.death_in(&self.game.settings.world);
             // Player::doFirstSpawn forces respawn after logout on the death screen.
             let pose = if profile.dead {
                 Some(self.game.respawn_pose(slot))
@@ -525,7 +528,7 @@ impl<'a> Session<'a> {
     pub fn initial(&mut self) -> Vec<Packet> {
         self.sent_operator = self.operator();
         let player = self.player.as_ref().unwrap();
-        let (inventory, effects) = {
+        let (inventory, effects, last_death) = {
             let players = self.game.players.lock().unwrap();
             let slot = &players[&player.uuid];
             self.sent_mode = slot.mode;
@@ -533,7 +536,11 @@ impl<'a> Session<'a> {
             self.sent_vitals = slot.vitals;
             self.sent_flags = slot.flags();
             self.sent_flight = slot.movement.creative_flight;
-            (slot.inventory.clone(), slot.effects.clone())
+            (
+                slot.inventory.clone(),
+                slot.effects.clone(),
+                slot.last_death,
+            )
         };
         let mut packets = Vec::from(player::initial(
             self.actor,
@@ -545,7 +552,12 @@ impl<'a> Session<'a> {
         ));
         packets.insert(1, catalog::available(self.sent_operator));
         self.sent_effects.sync(&effects, self.actor, &mut packets);
-        packets.push(player::metadata(self.actor, true, self.sent_flags));
+        packets.push(player::metadata(
+            self.actor,
+            true,
+            self.sent_flags,
+            last_death,
+        ));
         inventory.initial(self.actor, &mut packets);
         self.peers.list_self(self.actor, player, &mut packets);
         packets
@@ -606,9 +618,11 @@ impl<'a> Session<'a> {
             };
             if let Some(slot) = slots.iter().find(|s| s.actor == self.actor) {
                 let flags = slot.flags();
-                if self.sent_flags != flags {
+                let life_changed = self.death_screen != slot.dead;
+                if self.sent_flags != flags || life_changed {
                     self.sent_flags = flags;
-                    output.push(player::metadata(self.actor, false, flags));
+                    let death = if life_changed { slot.last_death } else { None };
+                    output.push(player::metadata(self.actor, false, flags, death));
                 }
                 self.sent_effects
                     .sync(&slot.effects, self.actor, &mut output);
@@ -792,7 +806,7 @@ impl<'a> Session<'a> {
                     self.world_events = Some(self.game.world_events.subscribe());
                     self.messages = Some(self.game.messages.subscribe());
                     self.phase = Phase::Playing;
-                    output.push(player::metadata(self.actor, false, self.sent_flags));
+                    output.push(player::metadata(self.actor, false, self.sent_flags, None));
                     self.forms.dispatch(
                         self.game,
                         player,

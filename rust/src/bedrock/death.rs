@@ -122,6 +122,7 @@ impl Game {
     }
     pub(super) fn die(&self, slot: &mut Slot) -> Result<(), &'static str> {
         self.drop_inventory(slot)?;
+        slot.last_death = Some(slot.pose.block());
         slot.vitals.health = 0.0;
         slot.vitals.fire_ticks = 0;
         slot.clear_effects(None);

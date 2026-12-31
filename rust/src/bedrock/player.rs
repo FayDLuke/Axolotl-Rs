@@ -29,7 +29,12 @@ impl super::Slot {
 
 // NetworkSession disables client prediction until the terrain is ready and
 // the local player acknowledges spawn. FLAGS is replaced as a whole.
-pub(super) fn metadata(actor: u32, waiting: bool, state: Flags) -> Packet {
+pub(super) fn metadata(
+    actor: u32,
+    waiting: bool,
+    state: Flags,
+    death: Option<super::Pos>,
+) -> Packet {
     const CAN_SHOW_NAMETAG: u64 = 1 << 14;
     const NO_AI: u64 = 1 << 16;
     const CAN_CLIMB: u64 = 1 << 19;
@@ -63,8 +68,24 @@ pub(super) fn metadata(actor: u32, waiting: bool, state: Flags) -> Packet {
     }
     let mut p = Packet::new(0x27);
     p.uint(actor);
-    p.raw(&[1, 0, 7, 7]); // FLAGS, LongMetadataProperty with matching inner type
+    // Reset all three fields on initial sync even for profiles without
+    // a death. Ordinary movement updates only need the FLAGS entry.
+    let include_death = waiting || death.is_some();
+    p.uint(if include_death { 4 } else { 1 });
+    p.raw(&[0, 7, 7]); // FLAGS, LongMetadataProperty with matching inner type
     p.ulong(flags << 1); // signed VarLong, all flags here have positive values
+    if include_death {
+        p.uint(127); // PLAYER_DEATH_POSITION
+        p.raw(&[6, 6]);
+        for value in death.unwrap_or_default() {
+            p.int(value);
+        }
+        p.uint(128); // PLAYER_DEATH_DIMENSION, Overworld
+        p.raw(&[2, 2]);
+        p.int(0);
+        p.uint(129); // PLAYER_HAS_DIED
+        p.raw(&[0, 0, u8::from(death.is_some())]);
+    }
     p.raw(&[0; 3]); // empty property lists and zero tick
     p
 }

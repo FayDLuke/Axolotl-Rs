@@ -238,7 +238,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         await self.run_server(False, scenario="flight")
 
     async def test_death_message_and_respawn(self):
-        await self.run_server(False, scenario="death")
+        await self.run_server(False, delays=(0.035, 0.035), scenario="death")
 
     async def test_block_protection(self):
         await self.run_server(False, scenario="protect")
@@ -456,6 +456,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 actor = read_uint(start_game)
                 self.assertEqual(actor, attempt or 1)
         initial_received = now()
+        if scenario == "death":
+            self.check_last_death(dict(initial)[0x27], actor, attempt == 2)
         recipe = oak_recipe(dict(initial)[0x34])
         send(reliable, b"\x45\x0c\x10")
         # Time sync packets can arrive before the radius reply on slower paths.
@@ -496,7 +498,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
-        if scenario == "death":
+        if scenario == "death" and attempt == 1:
             async with asyncio.timeout(6):
                 await self.death_and_respawn(proc, reliable, rx, actor)
         if scenario == "protect":
@@ -561,14 +563,30 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             await self.craft_oak(proc, reliable, rx, recipe)
 
 
+    def check_last_death(self, body, actor, died):
+        data = BytesIO(body)
+        self.assertEqual(read_uint(data), actor)
+        self.assertEqual(data.read(4), bytes([4, 0, 7, 7]))
+        for _ in range(10):  # FLAGS is a signed VarLong
+            if data.read(1)[0] < 128:
+                break
+        # Signed block position (-3, 6, 5), Overworld, has died.
+        expected = bytes([5, 12, 10]) if died else bytes(3)
+        self.assertEqual(data.read(), uint(127) + bytes([6, 6]) + expected +
+                         uint(128) + bytes([2, 2, 0]) + uint(129) +
+                         bytes([0, 0, died]) + bytes(3))
+
     async def death_and_respawn(self, proc, reliable, rx, actor):
-        proc.stdin.write(b"effect Interop instant_damage 1 2\n")
+        proc.stdin.write(b"tp Interop -2.25 6.25 5.5\neffect Interop instant_damage 1 2\n")
         await proc.stdin.drain()
         text = blob(b"death.attack.magic") + uint(1) + blob(b"Interop")
-        chat = screen = searching = False
-        while not (chat and screen and searching):
+        chat = screen = searching = marker = False
+        while not (chat and screen and searching and marker):
             for pid, body in packets(await batch(rx)):
-                if pid == 9:
+                if pid == 0x27:
+                    self.check_last_death(body, actor, True)
+                    marker = True
+                elif pid == 9:
                     self.assertEqual(body, bytes([1, 2, 2]) + text + bytes(4))
                     self.assertFalse(chat)
                     chat = True
@@ -585,10 +603,14 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                    for pid, body in packets(await batch(rx))):
                 break
         send(reliable, bytes([0x24]) + uint(actor) + uint(7 * 2) + bytes(7))
-        while True:
+        respawned = marker = False
+        while not (respawned and marker):
             for pid, body in packets(await batch(rx)):
-                if pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
-                    return
+                if pid == 0x27:
+                    self.check_last_death(body, actor, True)
+                    marker = True
+                elif pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
+                    respawned = True
 
     async def drink_milk(self, proc, reliable, rx):
         proc.stdin.write(b"effect Interop speed infinite\ngive Interop milk_bucket 1\n")
