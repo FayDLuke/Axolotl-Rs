@@ -74,6 +74,11 @@ impl Slot {
         if !milk && food.is_none() {
             if std::sync::Arc::make_mut(&mut self.inventory).equip_held(slot, id) {
                 self.inventory_dirty = true;
+                game.emit(
+                    self.pose.feet(),
+                    Kind::Sound(hand.stack.item.equip_sound()),
+                    -1,
+                );
             }
             return;
         };
@@ -125,7 +130,7 @@ impl Slot {
         }
         if let Some(&(points, saturation, _)) = food {
             self.vitals.feed(points, saturation);
-            game.emit(feet(self.pose), Kind::Sound("burp"), -1);
+            game.emit(self.pose.feet(), Kind::Sound("burp"), -1);
         }
         let chance = |n, d| getrandom::u32().unwrap_or(0) % d < n;
         match name {
@@ -144,9 +149,9 @@ impl Slot {
                         .iter()
                         .map(|v| v.map(|n| i32::from(n % 17) - 8));
                     if let Some(target) = chorus_target(&game.terrain, self.pose, offsets) {
-                        game.emit(feet(self.pose), Kind::Level(1018), 0);
+                        game.emit(self.pose.feet(), Kind::Level(1018), 0);
                         self.teleport(target);
-                        game.emit(feet(target), Kind::Level(1018), 0);
+                        game.emit(target.feet(), Kind::Level(1018), 0);
                     }
                 }
             }
@@ -173,11 +178,6 @@ impl Slot {
             _ => {}
         }
     }
-}
-
-fn feet(pose: Pose) -> [f32; 3] {
-    let [x, y, z] = pose.position;
-    [x, y - EYE_HEIGHT, z]
 }
 
 // ChorusFruit::onConsume. Search downward from each sample for a solid

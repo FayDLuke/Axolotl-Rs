@@ -9,7 +9,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | Bagian | File PHP | Modul Rust dan perilaku yang tersedia | Pekerjaan tersisa |
 |---|---:|---|---|
 | root | 11 | `main.rs`, `config.rs` menjalankan loop 20 TPS, startup, shutdown dan sebagian konfigurasi | reload, pengelolaan memori, opsi server lainnya |
-| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog, efek pukulan dan pecah blok, Haste dan Mining Fatigue | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
+| block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog, ayunan tangan, suara pemasangan, efek pukulan dan pecah blok, Haste dan Mining Fatigue | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
 | crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 457 resep manual atau otomatis | sisa resep, furnace dan brewing |
@@ -19,7 +19,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas dan listener Rust untuk join, quit serta perubahan dan pembatalan chat. `bedrock/events.rs` menangani BlockBreak dan BlockPlace. Prioritas dan penanganan pembatalan berlaku per listener Rust | registrasi per event, event pemain lain dan world |
 | form | 2 | `bedrock/forms.rs` mengirim form, meminta penutupan dan memeriksa ID, ukuran serta kedalaman JSON sebelum callback plugin Rust | validasi isi spesifik oleh plugin, API PHAR |
 | inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, Pick Block (`bedrock/inventory/pick.rs`), kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor dan totem di offhand | item offhand lain dan container lainnya |
-| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment. `bedrock/food.rs` menangani 39 makanan dan susu | makanan lainnya, efek enchantment lengkap, NBT khusus |
+| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability, suara alat patah dan pemakaian armor serta tag enchantment. `bedrock/food.rs` menangani 39 makanan dan susu | makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |

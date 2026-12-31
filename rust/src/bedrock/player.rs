@@ -76,7 +76,7 @@ pub(super) fn totem(actor: u32, pose: super::Pose, out: &mut Vec<Packet>) {
     out.push(animation);
     let mut sound = Packet::new(0x19);
     sound.int(1052);
-    for v in pose.position {
+    for v in pose.feet() {
         sound.float(v);
     }
     sound.int(0);

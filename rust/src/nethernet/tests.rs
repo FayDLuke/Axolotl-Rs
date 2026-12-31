@@ -825,6 +825,7 @@ async fn survival_placement_consumes_only_after_success() -> Result<()> {
     assert_eq!(response[1].0[0], 0x15);
     assert!(!player.tick().iter().any(|p| p.0[0] == 0x15));
     let rejected = player.receive(&place).await?;
+    assert!(!player.tick().iter().any(|p| p.0[0] == 0x7b));
     assert_eq!(rejected[0].0[0], 0x15);
     assert_eq!(&rejected[1].0[7..9], &[1, 0]);
     assert!(game
@@ -902,14 +903,18 @@ async fn two_player_visibility_and_disconnect() -> Result<()> {
     let place = place_block(wrapper, 3);
     let immediate = bob.receive(&wire::encode(&[place])?).await?;
     let added = alice.tick();
-    assert_eq!(added.len(), 1);
+    assert_eq!(added.len(), 3);
     assert_eq!(immediate.len(), 1);
     assert_eq!(immediate[0].0, added[0].0);
-    assert!(bob.tick().is_empty());
+    assert_eq!(&added[1].0[..3], &[0x2c, 1, 2]);
+    let local = bob.tick();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].0, added[2].0);
     let mut r = wire::Reader(&added[0].0);
     assert_eq!(r.uint()?, 0x15);
     assert_eq!([r.int()?, r.int()?, r.int()?], [3, 4, 0]);
     let placed = r.uint()?;
+    assert_sound(&added[2], "place", [3., 4., 0.], placed as i32)?;
     assert_ne!(placed, crate::bedrock::world::AIR as u32);
     // PREDICT_DESTROY_BLOCK embedded in a PlayerAuthInput.
     let mut destroy = Packet::new(0x90);
@@ -2167,8 +2172,18 @@ async fn use_helmet_equips_and_broadcasts_to_nearby_player() -> Result<()> {
         .find(|p| p.0.starts_with(&[0x31, 120, 4]))
         .unwrap();
     assert_eq!(&armor.0[3..5], &350i16.to_le_bytes());
-    let updates = viewer.tick();
-    let visible = updates.iter().find(|p| p.0[0] == 0x20).unwrap();
+    let observed = viewer.tick();
+    for packets in [&updates, &observed] {
+        let mut sounds = packets.iter().filter(|p| p.0[0] == 0x7b);
+        assert_sound(
+            sounds.next().unwrap(),
+            "armor.equip_diamond",
+            [0.5, 4., 0.5],
+            -1,
+        )?;
+        assert!(sounds.next().is_none());
+    }
+    let visible = observed.iter().find(|p| p.0[0] == 0x20).unwrap();
     assert_eq!(&visible.0[2..4], &350i16.to_le_bytes());
     assert!(viewer.tick().iter().all(|p| p.0[0] != 0x20));
     Ok(())

@@ -695,11 +695,18 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 6, 6, 0, 1, 0, 0])
         click = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
         send(reliable, header + wrapper + click + uint(17307) + bytes([1, 0]))
-        while True:
+        updated = sounded = False
+        while not (updated and sounded):
             for pid, body in packets(await batch(rx)):
                 if pid == 0x15:
+                    self.assertFalse(updated)
                     self.assertEqual(body, bytes([6, 8, 0]) + uint(17307) + bytes([3, 0]))
-                    return
+                    updated = True
+                elif pid == 0x7b:
+                    self.assertFalse(sounded)
+                    self.assertEqual(body, blob(b"place") + struct.pack("<3f", 3, 4, 0) +
+                                     uint(17307 * 2) + blob(b":") + bytes(2) + struct.pack("<qB", -1, 0))
+                    sounded = True
 
     async def creative_flight(self, reliable, rx, actor):
         pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)

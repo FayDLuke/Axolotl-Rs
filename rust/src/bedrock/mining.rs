@@ -153,12 +153,15 @@ pub(super) fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
     ]) != world::AIR
 }
 impl Slot {
-    pub(super) fn wear_tool(&mut self, attack: bool) {
+    pub(super) fn wear_tool(&mut self, game: &Game, attack: bool) {
         if self.inventory.hand().stack.item.block == 0
             && self.inventory.hand().stack.count > 0
             && std::sync::Arc::make_mut(&mut self.inventory).wear(attack)
         {
             self.inventory_dirty = true;
+            if self.inventory.hand().stack.count == 0 {
+                game.emit(self.pose.feet(), Event::Sound("break"), -1);
+            }
         }
     }
     pub(super) fn cancel_mining(&mut self) {
@@ -175,7 +178,7 @@ impl Slot {
         }
         self.swings = self.swings.wrapping_add(1);
         self.vitals.exhaust(0.005);
-        self.wear_tool(false);
+        self.wear_tool(game, false);
         self.refresh_mining_hand(m.hand);
         true
     }
@@ -370,6 +373,46 @@ mod tests {
         let grass = Mining::start([0, 3, 0], world::GRASS_BLOCK, 1, inv.hand()).unwrap();
         assert_eq!(grass.product.unwrap().block as i32, world::GRASS_BLOCK);
     }
+    #[test]
+    fn tool_break_sound_only_on_last_use() -> anyhow::Result<()> {
+        let game = Game::new(&Settings::parse("gamemode=survival").unwrap())?;
+        let player = Arc::new(Player {
+            name: "Tester".into(),
+            uuid: uuid::Uuid::nil(),
+            skin: vec![],
+            xuid: String::new(),
+        });
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
+        let mut events = game.world_events.subscribe();
+        let mut players = game.players.lock().unwrap();
+        let slot = players.get_mut(&player.uuid).unwrap();
+        Arc::make_mut(&mut slot.inventory)
+            .apply_command(Change::parse("give", "wooden_pickaxe").unwrap())
+            .unwrap();
+        for _ in 0..29 {
+            slot.wear_tool(&game, true);
+        }
+        slot.wear_tool(&game, false);
+        assert_eq!(slot.inventory.hand().stack.count, 1);
+        assert!(events.is_empty());
+        slot.wear_tool(&game, false);
+        assert_eq!(slot.inventory.hand().stack.count, 0);
+        slot.wear_tool(&game, true);
+        let mut view = world::View::default();
+        view.request(
+            &mut crate::bedrock::wire::Reader(&[4, 2]),
+            &Settings::parse("").unwrap(),
+            slot.pose.block(),
+            &mut vec![],
+        )?;
+        view.tick(&game.terrain);
+        let mut packets = vec![];
+        crate::bedrock::world_event::receive(&mut events, &view, &mut packets);
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].0.starts_with(b"\x7b\x05break"));
+        Ok(())
+    }
+
     #[test]
     fn replacing_a_tool_cancels_mining() -> anyhow::Result<()> {
         let game = Game::new(&Settings::parse("gamemode=survival").unwrap())?;

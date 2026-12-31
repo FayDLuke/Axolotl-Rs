@@ -214,14 +214,18 @@ impl Session<'_> {
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         let hand = player.inventory.hand();
-        if !player.dead
+        let valid_hand = !player.dead
             && player.mode != GameMode::Spectator
             && hand.stack.item.id == item
-            && i32::from(hand.slot) == slot
+            && i32::from(hand.slot) == slot;
+        if valid_hand {
+            player.eating = None;
+            player.swings = player.swings.wrapping_add(1);
+        }
+        if valid_hand
             && (!player.movement.sneak_pressed || hand.stack.count == 0)
             && super::Inventory::is_workbench(terrain.get(pos))
         {
-            player.eating = None;
             if std::sync::Arc::make_mut(&mut player.inventory)
                 .open_workbench(pos, self.actor, out)
                 .is_err()
@@ -241,6 +245,11 @@ impl Session<'_> {
                     && terrain.change(target, AIR, block)
             })
         {
+            self.game.emit(
+                target.map(|v| v as f32),
+                super::world_event::Kind::Sound("place"),
+                hand.stack.item.block as i32,
+            );
             if player.mode == GameMode::Survival {
                 let inventory = std::sync::Arc::make_mut(&mut player.inventory);
                 inventory.consume_held();

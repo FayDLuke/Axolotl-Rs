@@ -132,7 +132,7 @@ impl Session<'_> {
         }
         if hit && !attacker.dead && attacker.finite() {
             attacker.vitals.exhaust(0.1);
-            attacker.wear_tool(true);
+            attacker.wear_tool(self.game, true);
         }
     }
 }

@@ -58,6 +58,10 @@ impl Pose {
             && feet + height > y as f32
             && feet < (y + 1) as f32 - 0.001
     }
+    pub(super) fn feet(self) -> [f32; 3] {
+        let [x, y, z] = self.position;
+        [x, y - world::EYE_HEIGHT, z]
+    }
     pub fn block(&self) -> [i32; 3] {
         let [x, y, z] = self.position;
         [

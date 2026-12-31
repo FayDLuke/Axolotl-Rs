@@ -13,6 +13,24 @@ impl Item {
     pub(super) fn armor(self) -> Option<Armor> {
         ARMOR_TYPES.get(&self.id).copied()
     }
+    // VanillaArmorMaterialsInputs. Turtle shells use the generic sound.
+    pub(crate) fn equip_sound(self) -> &'static str {
+        let material = self
+            .equipment_name()
+            .and_then(|name| name.strip_prefix("minecraft:"))
+            .and_then(|name| name.split_once('_'))
+            .map(|(prefix, _)| prefix);
+        match material {
+            Some("chainmail") => "armor.equip_chain",
+            Some("leather") => "armor.equip_leather",
+            Some("copper") => "armor.equip_copper",
+            Some("iron") => "armor.equip_iron",
+            Some("golden") => "armor.equip_gold",
+            Some("diamond") => "armor.equip_diamond",
+            Some("netherite") => "armor.equip_netherite",
+            _ => "armor.equip_generic",
+        }
+    }
     fn totem(self) -> bool {
         self.equipment_name() == Some("minecraft:totem_of_undying")
     }
@@ -199,6 +217,23 @@ mod tests {
     };
     use crate::config::Settings;
     use std::sync::Arc;
+
+    #[test]
+    fn equip_sounds_follow_material() {
+        for (material, suffix) in [
+            ("leather", "leather"),
+            ("golden", "gold"),
+            ("chainmail", "chain"),
+            ("copper", "copper"),
+            ("iron", "iron"),
+            ("diamond", "diamond"),
+            ("netherite", "netherite"),
+            ("turtle", "generic"),
+        ] {
+            let item = Item::by_name(&format!("{material}_helmet")).unwrap();
+            assert_eq!(item.equip_sound(), format!("armor.equip_{suffix}"));
+        }
+    }
 
     fn give(inv: &mut Inventory, name: &str) {
         assert_eq!(
