@@ -246,6 +246,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_riding(self):
         await self.run_server(False, scenario="riding")
 
+    async def test_fence_navigation(self):
+        await self.run_server(False, scenario="fence")
+
     async def test_passive_animals(self):
         await self.run_server(False, scenario="animals")
 
@@ -519,6 +522,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "riding":
             async with asyncio.timeout(8):
                 await self.ride_pig(proc, reliable, rx, actor)
+        if scenario == "fence":
+            async with asyncio.timeout(12):
+                await self.fence_navigation(proc, reliable, rx, actor)
         if scenario == "animals":
             async with asyncio.timeout(10):
                 await self.passive_animals(proc, reliable, rx, actor)
@@ -682,6 +688,45 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         send(reliable, bytes([0x21, 3]) + uint(pig) + bytes(1))
         while (0x29, link + bytes([0, 1, 1]) + bytes(4)) not in packets(await batch(rx)):
             pass
+
+    async def fence_navigation(self, proc, reliable, rx, actor):
+        # Place a three-block barrier in creative through normal transactions.
+        proc.stdin.write(b"give Interop oak_fence 3\n")
+        await proc.stdin.drain()
+        fence = None
+        while not fence:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(uint(actor)):
+                    stack = body[len(uint(actor)):-3]
+                    if struct.unpack_from("<hH", stack)[1] == 3:
+                        fence = stack
+        for x in (1, 0, 2):  # signed VarInt for -1, 0, 1
+            header = bytes([0x1e, 0, 0, 2, 0, 0, 1, x, 6, 6, 1, 0, 0])
+            click = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+            send(reliable, header + fence + click + uint(17307) + bytes([1, 0]))
+            update = bytes([x, 8, 6]) + uint(15638) + bytes([3, 0])
+            while (0x15, update) not in packets(await batch(rx)):
+                pass
+
+        proc.stdin.write(b"clear Interop\ngive Interop wheat 1\nsummon cow 0.5 4 6.5\n")
+        await proc.stdin.drain()
+        cow = None
+        went_around = False
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x0d and b"minecraft:cow" in body:
+                    stream = BytesIO(body)
+                    read_uint(stream)
+                    cow = read_uint(stream)
+                elif pid == 0x12 and cow and body.startswith(uint(cow)):
+                    x, y, z = struct.unpack_from("<3f", body, len(uint(cow)) + 1)
+                    self.assertAlmostEqual(y, 4.0)
+                    if 2.55 < z < 4.45:
+                        self.assertGreaterEqual(abs(x - 0.5), 1.949)
+                        went_around = True
+                    if z < 2.2:
+                        self.assertTrue(went_around)
+                        return
 
     async def passive_animals(self, proc, reliable, rx, actor):
         # Verify AddActor data independently of the Rust world and serializer.

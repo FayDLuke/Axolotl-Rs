@@ -154,6 +154,12 @@ impl Terrain {
     pub(super) fn subscribe(&self) -> broadcast::Receiver<BlockChange> {
         self.updates.subscribe()
     }
+    // Keep a single read view for a bounded route search. The callback
+    // must use its lookup argument exclusively while the chunk lock is held.
+    pub(super) fn read_blocks<T>(&self, read: impl FnOnce(&dyn Fn(Pos) -> i32) -> T) -> T {
+        let chunks = self.chunks.lock().unwrap();
+        read(&|pos| lookup(chunks.get(&coords(pos)), pos))
+    }
     pub fn get(&self, pos: Pos) -> i32 {
         lookup(self.chunks.lock().unwrap().get(&coords(pos)), pos)
     }

@@ -4,6 +4,7 @@ mod ai;
 mod interaction;
 pub(super) use interaction::Prompt;
 mod life;
+mod navigation;
 mod network;
 mod riding;
 pub(super) use riding::SEAT;
@@ -279,13 +280,14 @@ pub(super) struct Animals {
 }
 
 impl Animals {
-    pub(super) fn occupies(&self, [x, y, z]: Pos) -> bool {
+    pub(super) fn occupies(&self, [x, y, z]: Pos, block: i32) -> bool {
+        let top = y as f32 + if navigation::tall(block) { 1.5 } else { 1. };
         self.actors.lock().unwrap().values().any(|a| {
             let [px, py, pz] = a.position;
             a.dying == 0
                 && (px - x as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
                 && (pz - z as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
-                && py < y as f32 + 1.
+                && py < top
                 && py + a.height() > y as f32
         })
     }

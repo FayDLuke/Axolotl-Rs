@@ -261,11 +261,11 @@ impl Session<'_> {
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied
-            && !self.game.animals.occupies(target)
             && terrain.get(pos) != AIR
             && terrain.get(target) == AIR
             && block.is_some_and(|block| {
-                self.game.allow_block(player, target, block, true)
+                !self.game.animals.occupies(target, block)
+                    && self.game.allow_block(player, target, block, true)
                     && terrain.change(target, AIR, block)
             })
         {

@@ -52,8 +52,8 @@ fn summon_validates_permissions_arguments_and_capacity() -> anyhow::Result<()> {
     assert!(game
         .targeted(Some("Alice"), "summon", "minecraft:pig ~ ~ ~2")
         .starts_with("Summoned"));
-    assert!(game.animals.occupies([0, 4, 2]));
-    assert!(!game.animals.occupies([0, 5, 2]));
+    assert!(game.animals.occupies([0, 4, 2], DIRT));
+    assert!(!game.animals.occupies([0, 5, 2], DIRT));
     for _ in 1..LIMIT {
         game.summon(None, "cow").unwrap();
     }
@@ -551,5 +551,147 @@ fn blocked_growth_waits_for_headroom_and_falls_do_damage() -> anyhow::Result<()>
         calf.step(&game, &players);
     }
     assert_eq!(calf.health, 7.);
+    Ok(())
+}
+
+fn fence() -> i32 {
+    Item::by_name("oak_fence").unwrap().block as i32
+}
+
+#[test]
+fn herds_cannot_jump_fences_but_can_exit_through_a_gap() -> anyhow::Result<()> {
+    for (kind, bait) in [
+        (Species::Cow, "wheat"),
+        (Species::Sheep, "wheat"),
+        (Species::Pig, "carrot"),
+    ] {
+        let game = setup()?;
+        game.targeted(None, "give", &format!("Alice {bait}"));
+        let players = game.players.lock().unwrap();
+        for x in -2i32..=2 {
+            for z in 2..=6 {
+                if x.abs() == 2 || z == 2 || z == 6 {
+                    assert!(game.terrain.change([x, 4, z], AIR, fence()));
+                }
+            }
+        }
+        for baby in [true, false] {
+            let mut a = Animal::new(kind, [0.5, 4., 4.5]);
+            if baby {
+                a.life.growth = life::GROW;
+            }
+            for _ in 0..80 {
+                a.step(&game, &players);
+                assert_eq!(a.position[1], 4.);
+                assert!(a.position[2] >= 3. + 0.45 * a.scale() - 0.001);
+            }
+            // The only exit faces away from the player. A greedy first
+            // step toward the target gets stuck inside this enclosure.
+            assert!(game.terrain.change([0, 4, 6], fence(), AIR));
+            let mut exited = false;
+            for _ in 0..200 {
+                a.step(&game, &players);
+                exited |= a.position[2] >= 7.;
+                assert_eq!(a.position[1], 4.);
+                assert!(a.clear(&game.terrain, a.position));
+            }
+            assert!(
+                exited && a.position[2] < 2.2,
+                "{kind:?} baby={baby} at {:?}",
+                a.position
+            );
+            assert!(game.terrain.change([0, 4, 6], AIR, fence()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reroute_if_players_close_the_way_ahead() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.targeted(None, "give", "Alice wheat");
+    let players = game.players.lock().unwrap();
+    for x in -2..=2 {
+        assert!(game.terrain.change([x, 4, 3], AIR, fence()));
+    }
+    let mut cow = Animal::new(Species::Cow, [0.5, 4., 6.5]);
+    let mut turned = false;
+    for _ in 0..200 {
+        cow.step(&game, &players);
+        let [x, y, z] = cow.position;
+        assert_eq!(y, 4.);
+        assert!(cow.clear(&game.terrain, cow.position));
+        if !turned && (x - 0.5).abs() > 0.8 && z > 4. {
+            turned = true;
+            let side = if x > 0.5 { 3 } else { -3 };
+            for z in 2..=5 {
+                assert!(game.terrain.change([side, 4, z], AIR, fence()));
+            }
+        }
+    }
+    assert!(turned && cow.position[2] < 2.2, "{:?}", cow.position);
+    Ok(())
+}
+
+#[test]
+fn routing_uses_steps_and_an_uneven_bridge_instead_of_a_four_block_drop() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.targeted(None, "give", "Alice carrot");
+    let players = game.players.lock().unwrap();
+    for x in -5..=5 {
+        for z in 2..=3 {
+            if x == 2 {
+                assert!(game.terrain.change([x, 4, z], AIR, DIRT));
+                continue;
+            }
+            for y in 0..=3 {
+                let pos = [x, y, z];
+                assert!(game.terrain.change(pos, game.terrain.get(pos), AIR));
+            }
+        }
+    }
+    let mut pig = Animal::new(Species::Pig, [0.5, 4., 6.5]);
+    let mut bridge = false;
+    for _ in 0..170 {
+        pig.step(&game, &players);
+        assert!(pig.position[1] >= 4.);
+        if pig.block()[2] == 3 {
+            assert_eq!(pig.block()[0], 2);
+            bridge = true;
+        }
+    }
+    assert!(bridge && pig.position[2] < 2.2, "{:?}", pig.position);
+    Ok(())
+}
+
+#[test]
+fn falling_onto_fence_stops_at_its_collision_height() -> anyhow::Result<()> {
+    let game = setup()?;
+    let players = game.players.lock().unwrap();
+    for block in [
+        fence(),
+        Item::by_name("cobblestone_wall").unwrap().block as i32,
+    ] {
+        assert!(game.terrain.change([0, 4, 2], AIR, block));
+        for y in [5.5, 5.85, 6., 7.2, 7.7, 8.1] {
+            let mut sheep = Animal::new(Species::Sheep, [0.5, y, 2.5]);
+            assert!(!sheep.clear(&game.terrain, [0.5, 5.49, 2.5]));
+            for _ in 0..10 {
+                sheep.step(&game, &players);
+            }
+            assert_eq!(sheep.position[1], 5.5);
+            assert!(sheep.motion.grounded);
+        }
+        assert!(game.terrain.change([0, 4, 2], block, AIR));
+    }
+    Ok(())
+}
+
+#[test]
+fn fences_cannot_be_placed_through_an_animal_above_the_block() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.summon(None, "pig 0.5 5 2.5").unwrap();
+    assert!(!game.animals.occupies([0, 4, 2], DIRT));
+    assert!(game.animals.occupies([0, 4, 2], fence()));
     Ok(())
 }

@@ -37,6 +37,10 @@ static STATES: LazyLock<Vec<(Item, Definition)>> = LazyLock::new(|| {
 });
 
 impl Item {
+    pub(in crate::bedrock) fn block_names() -> impl Iterator<Item = (i32, &'static str)> {
+        STATES.iter().map(|(_, def)| (def.id, def.name.as_str()))
+    }
+
     pub(crate) fn by_block(block: i32) -> Option<(Self, &'static str)> {
         let (item, def) = STATES.iter().find(|(_, def)| def.id == block)?;
         Some((*item, def.name.strip_prefix("minecraft:")?))

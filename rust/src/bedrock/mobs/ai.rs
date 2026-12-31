@@ -1,5 +1,4 @@
-//! Small flat-world steering model using the PNX species' food preferences,
-//! player sensor radius and panic/roam priorities. Short detours on loaded terrain.
+//! Steering and physics for the three passive species. See navigation.rs for routes.
 use super::{roll, Animal, Game, GameMode, HashMap, Point, Slot, Species};
 use crate::bedrock::{
     world::{AIR, GRASS_BLOCK},
@@ -13,7 +12,8 @@ pub(super) struct Motion {
     pub(super) grazing: u8,
     falling: f32,
     descent: f32,
-    goal: Option<[f32; 2]>,
+    pub(super) goal: Option<Point>,
+    pub(super) route: super::navigation::Route,
     impulse: f32,
     panic: u8,
     decision: u8,
@@ -22,6 +22,12 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    pub(super) fn stop(&mut self) {
+        self.impulse = 0.;
+        self.speed = 0.;
+        self.decision = 0;
+    }
+
     pub(super) fn new() -> Self {
         // Give viewers a short stationary spawn before the first decision.
         Self {
@@ -32,12 +38,16 @@ impl Motion {
 }
 
 impl Animal {
-    pub(super) fn clear(&self, terrain: &Terrain, [x, y, z]: Point) -> bool {
-        let top = y + if self.seat.rider.is_some() {
+    pub(super) fn clearance(&self) -> f32 {
+        if self.seat.rider.is_some() {
             super::SEAT + 1.8
         } else {
             self.height()
-        };
+        }
+    }
+
+    pub(super) fn clear(&self, terrain: &Terrain, [x, y, z]: Point) -> bool {
+        let top = y + self.clearance();
         if x.abs() > 30_000_000. || z.abs() > 30_000_000. || y < -64. || top > 320. {
             return false;
         }
@@ -45,6 +55,12 @@ impl Animal {
         let blocks = |v: f32| (v - half).floor() as i32..=(v + half - 0.0001).floor() as i32;
         for bx in blocks(x) {
             for bz in blocks(z) {
+                // Fences and walls extend half a block above their own cell.
+                if y - y.floor() < 0.5
+                    && super::navigation::tall(terrain.get([bx, y.floor() as i32 - 1, bz]))
+                {
+                    return false;
+                }
                 for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
                     if terrain.get([bx, by, bz]) != AIR {
                         return false;
@@ -60,6 +76,7 @@ impl Animal {
         self.yaw = (from[0] - x).atan2(z - from[2]).to_degrees();
         self.motion.grazing = 0;
         self.motion.panic = 40;
+        self.motion.route.reset();
         self.motion.goal = None;
         self.motion.decision = 0;
         self.motion.falling = 0.25;
@@ -92,10 +109,10 @@ impl Animal {
                 let bait = self.life.love == 0
                     && (self.species.likes(held)
                         || (self.species == Species::Pig && held == Some(super::riding::STICK)));
-                Some((!bait, d.to_bits(), p.actor, a, c))
+                Some((!bait, d.to_bits(), p.actor, a, b, c))
             })
             .min_by_key(|t| (t.0, t.1, t.2));
-        if let Some((watch, _, _, a, c)) = target {
+        if let Some((watch, _, _, a, b, c)) = target {
             if !watch || (self.life.target.is_none() && roll(4) == 0) {
                 self.yaw = (x - a).atan2(c - z).to_degrees();
                 self.motion.speed = if !watch && (a - x).hypot(c - z) > 1.6 {
@@ -103,15 +120,15 @@ impl Animal {
                 } else {
                     0.
                 };
-                self.motion.goal = Some([a, c]);
+                self.motion.goal = (!watch).then_some([a, b, c]);
                 self.motion.decision = 4;
                 return;
             }
         }
-        if let Some([a, _, c]) = self.life.target {
+        if let Some([a, b, c]) = self.life.target {
             self.yaw = (x - a).atan2(c - z).to_degrees();
             self.motion.speed = if (a - x).hypot(c - z) > 1.2 { 0.1 } else { 0. };
-            self.motion.goal = Some([a, c]);
+            self.motion.goal = Some([a, b, c]);
             self.motion.decision = 3;
             return;
         }
@@ -176,8 +193,14 @@ impl Animal {
         } else {
             self.motion.grounded = self.motion.falling < 0.;
             if self.motion.grounded {
-                self.position[1] = y.floor();
-                let damage = (self.motion.descent + y.fract() - 3.0001).ceil();
+                // A fall can cross both an integer and a half-block boundary
+                // in the same tick. Land on the actual support in that interval.
+                let mut landing = (y * 2.).floor() * 0.5;
+                if landing - 0.5 >= next[1] && self.clear(terrain, [x, landing - 0.5, z]) {
+                    landing -= 0.5;
+                }
+                self.position[1] = landing;
+                let damage = (self.motion.descent + y - landing - 3.0001).ceil();
                 self.motion.descent = 0.;
                 if damage > 0. {
                     self.damage(game, damage, 0);
@@ -190,20 +213,22 @@ impl Animal {
         }
 
         if let Some((yaw, speed)) = self.seat.drive {
+            self.motion.goal = None;
             self.yaw = yaw;
             self.motion.speed = speed;
             self.motion.decision = 0;
-        } else if let Some([a, _, c]) = self.life.target.filter(|_| self.holder.is_some()) {
+        } else if let Some([a, b, c]) = self.life.target.filter(|_| self.holder.is_some()) {
             self.yaw = (x - a).atan2(c - z).to_degrees();
             self.motion.speed = if (a - x).hypot(c - z) > 6. {
                 0.28
             } else {
                 0.15
             };
-            self.motion.goal = Some([a, c]);
+            self.motion.goal = Some([a, b, c]);
             self.motion.grazing = 0;
             self.motion.decision = 0;
         } else if self.motion.panic > 0 || self.fire > 0 {
+            self.motion.goal = None;
             self.motion.panic = self.motion.panic.saturating_sub(1);
             self.motion.speed = match self.species {
                 Species::Sheep => 0.16,
@@ -229,7 +254,18 @@ impl Animal {
             self.motion.decision -= 1;
         }
 
-        let speed = self.motion.speed + self.motion.impulse;
+        let mut speed = self.motion.speed + self.motion.impulse;
+        if let Some(goal) = self.motion.goal {
+            let [a, c] = self
+                .motion
+                .route
+                .waypoint(self.position, goal)
+                .unwrap_or([goal[0], goal[2]]);
+            self.yaw = (x - a).atan2(c - z).to_degrees();
+            speed = speed.min((a - x).hypot(c - z));
+        } else {
+            self.motion.route.reset();
+        }
         self.motion.impulse *= 0.55;
         if self.motion.impulse < 0.003 {
             self.motion.impulse = 0.;
@@ -252,8 +288,7 @@ impl Animal {
                     ]) == AIR
                 })
             {
-                self.motion.speed = 0.;
-                self.motion.decision = 0;
+                self.reroute(terrain);
                 return;
             }
             self.position = target;
@@ -264,49 +299,11 @@ impl Animal {
             self.motion.falling = 0.5;
             self.motion.grounded = false;
         } else if self.motion.grounded {
-            if self.seat.drive.is_none() {
-                if let Some([a, c]) = self.motion.goal.and_then(|goal| self.detour(terrain, goal)) {
-                    self.yaw = (x - a).atan2(c - z).to_degrees();
-                    self.motion.decision =
-                        ((a - x).hypot(c - z) / speed).round().clamp(1., 14.) as u8;
-                    self.motion.goal = None;
-                    return;
-                }
-            }
-            self.motion.impulse = 0.;
-            self.motion.speed = 0.;
-            self.motion.decision = 0;
-            self.yaw += 100. + roll(160) as f32;
-        }
-    }
-}
-
-// A short, bounded search for a detour only when a goal-directed walk
-// actually hits a wall. Never cache terrain or follow a stale path blindly.
-impl Animal {
-    fn detour(&self, terrain: &Terrain, goal: [f32; 2]) -> Option<[f32; 2]> {
-        use std::collections::{HashSet, VecDeque};
-        let [sx, y, sz] = self.block();
-        let distance = |x: i32, z: i32| (x as f32 + 0.5 - goal[0]).hypot(z as f32 + 0.5 - goal[1]);
-        let mut queue = VecDeque::from([(sx, sz, None)]);
-        let mut seen = HashSet::from([(sx, sz)]);
-        let initial = distance(sx, sz);
-        for _ in 0..48 {
-            let (x, z, first) = queue.pop_front()?;
-            if distance(x, z) + 0.25 < initial {
-                return first;
-            }
-            for (a, c) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
-                if !seen.insert((a, c)) || terrain.get([a, y - 1, c]) == AIR {
-                    continue;
-                }
-                let next = [a as f32 + 0.5, y as f32, c as f32 + 0.5];
-                if self.clear(terrain, next) {
-                    queue.push_back((a, c, first.or(Some([next[0], next[2]]))));
-                }
+            self.reroute(terrain);
+            if self.motion.goal.is_none() {
+                self.yaw += 100. + roll(160) as f32;
             }
         }
-        None
     }
 }
 
