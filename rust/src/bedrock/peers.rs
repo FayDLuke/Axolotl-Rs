@@ -157,7 +157,8 @@ struct Visible {
 }
 #[derive(Default)]
 pub struct Peers {
-    listed: HashMap<u32, Uuid>,
+    listed: HashMap<u32, (Uuid, u64)>,
+    next_skin: usize,
     dead: HashSet<u32>,
     flags: HashMap<u32, player::Flags>,
     hits: HashMap<u32, u64>,
@@ -168,7 +169,7 @@ impl Peers {
     pub(super) fn list_self(&mut self, actor: u32, player: &Player, output: &mut Vec<Packet>) {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.listed.entry(actor) {
             output.push(addition(actor, player));
-            entry.insert(player.uuid);
+            entry.insert((player.uuid, 0));
         }
     }
 
@@ -181,7 +182,7 @@ impl Peers {
         output: &mut Vec<Packet>,
     ) {
         let active: HashSet<_> = slots.iter().map(|s| s.actor).collect();
-        self.listed.retain(|actor, id| {
+        self.listed.retain(|actor, (id, _)| {
             if active.contains(actor) {
                 return true;
             }
@@ -195,16 +196,34 @@ impl Peers {
         self.flags.retain(|actor, _| active.contains(actor));
         self.swings.retain(|actor, _| active.contains(actor));
         self.hits.retain(|actor, _| active.contains(actor));
+        // Rotate the first player considered, so frequent changes by two
+        // senders cannot indefinitely postpone the rest of the player list.
+        let start = self.next_skin.min(slots.len().saturating_sub(1));
         let mut additions = 0;
-        for slot in slots {
+        for index in (start..slots.len()).chain(0..start) {
+            let slot = &slots[index];
             let actor = slot.actor;
-            if let std::collections::hash_map::Entry::Vacant(e) = self.listed.entry(actor) {
-                if additions >= 2 {
-                    continue;
+            // Additions and skin changes both include large image data. Bound
+            // the combined work and keep the latest revision for slower peers.
+            match self.listed.entry(actor) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    if additions >= 2 {
+                        continue;
+                    }
+                    output.push(addition(actor, &slot.player));
+                    e.insert((slot.player.uuid, slot.skin_revision));
+                    additions += 1;
+                    self.next_skin = (index + 1) % slots.len();
                 }
-                output.push(addition(actor, &slot.player));
-                e.insert(slot.player.uuid);
-                additions += 1;
+                std::collections::hash_map::Entry::Occupied(mut e)
+                    if additions < 2 && e.get().1 != slot.skin_revision =>
+                {
+                    output.push(super::skin::update(&slot.player));
+                    e.get_mut().1 = slot.skin_revision;
+                    additions += 1;
+                    self.next_skin = (index + 1) % slots.len();
+                }
+                _ => {}
             }
             if viewer == actor {
                 continue;

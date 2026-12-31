@@ -2623,3 +2623,113 @@ async fn pick_block_uses_world_and_server_inventory() -> Result<()> {
         .contains("Found 8"));
     Ok(())
 }
+
+fn skin_change(full_id: &str, width: u32, persona: bool) -> Packet {
+    let mut p = Packet::new(0x5d);
+    p.raw(&[255; 16]);
+    p.string("test-change");
+    p.string(r#"{"geometry":{"default":"geometry.humanoid.custom"}}"#);
+    p.raw(&width.to_le_bytes());
+    p.raw(&32u32.to_le_bytes());
+    p.bytes(&[70; 8192]);
+    p.uint(0);
+    p.raw(&[0; 8]);
+    p.bytes(&[]);
+    p.string("{}");
+    p.string("");
+    p.string("");
+    p.string("");
+    p.string(full_id);
+    p.raw(&[1, 0, 0, 0, 0]);
+    p.raw(&[0, 0, 1, persona as u8, 0, 1, 1]);
+    for _ in 0..4 {
+        p.string("do-not-forward");
+    }
+    p
+}
+
+#[tokio::test]
+async fn skin_change_updates_listed_players_and_late_joiners() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let change = wire::encode(&[skin_change("skin-change-1", 64, false)])?;
+    a.receive(&change).await?;
+    let update = |s: &mut crate::bedrock::Session<'_>| {
+        s.tick().into_iter().find(|p| p.0[0] == 0x5d).map(|p| p.0)
+    };
+    let own = update(&mut a).unwrap();
+    assert_eq!(update(&mut b), Some(own.clone()));
+    assert_eq!(
+        &own[1..17],
+        &[
+            0x60, 0x43, 0x52, 0x7f, 0x25, 0x46, 0x12, 0x38, 0xa1, 0xa2, 0x07, 0x63, 0x98, 0x2b,
+            0x1a, 0xa4
+        ]
+    );
+    assert!(!own.windows(14).any(|s| s == b"do-not-forward"));
+    let mut r = wire::Reader(&own[17..]);
+    assert_eq!(r.string()?, "test-change");
+    r.string()?;
+    r.take(8)?;
+    assert_eq!(r.bytes()?, &[70; 8192]);
+    a.receive(&change).await?;
+    assert!(update(&mut a).is_none() && update(&mut b).is_none());
+    let mut c = spawn_player(&game, "Carol", "c3", 3).await?;
+    let list = c.tick();
+    assert!(list
+        .iter()
+        .any(|p| p.0[0] == 0x3f && p.0.windows(11).any(|s| s == b"test-change")));
+    assert!(a
+        .receive(&wire::encode(&[skin_change("bad", 63, false)])?)
+        .await
+        .is_err());
+    assert!(update(&mut b).is_none());
+    a.receive(&wire::encode(&[skin_change("persona", 64, true)])?)
+        .await?;
+    let persona = update(&mut b).unwrap();
+    let mut r = wire::Reader(&persona[17..]);
+    assert_eq!(r.string()?, "Standard_Custom");
+    r.string()?;
+    r.take(8)?;
+    let image = r.bytes()?;
+    assert_eq!(image.len(), 16384);
+    assert!(image
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|c| c[3] == 255 && c == &image[..4]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn skin_changes_share_a_bounded_fair_queue_with_list_additions() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut players = Vec::new();
+    for (i, name) in ["Alice", "Bob", "Carol", "David"].iter().enumerate() {
+        players.push(spawn_player(&game, name, &format!("b{i}"), i as u32 + 1).await?);
+    }
+    for _ in 0..3 {
+        players[0].tick();
+    }
+    let mut seen = std::collections::HashSet::new();
+    for full_id in ["first", "second"] {
+        let frame = wire::encode(&[skin_change(full_id, 64, false)])?;
+        for session in &mut players {
+            session.receive(&frame).await?;
+        }
+        let updates: Vec<_> = players[0]
+            .tick()
+            .into_iter()
+            .filter(|p| p.0[0] == 0x5d)
+            .collect();
+        assert_eq!(updates.len(), 2);
+        for p in updates {
+            seen.insert(p.0[1..17].to_vec());
+        }
+    }
+    assert_eq!(seen.len(), 4);
+    Ok(())
+}

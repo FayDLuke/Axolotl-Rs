@@ -29,6 +29,7 @@ mod inventory;
 pub mod metrics;
 mod mining;
 mod movement;
+mod skin;
 mod teleport;
 mod terrain;
 use terrain::{Pos, Terrain};
@@ -120,6 +121,7 @@ struct Slot {
     movement: movement::Movement,
     swings: u64,
     emote: emote::Emote,
+    skin_revision: u64,
     eating: Option<food::Eating>,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
@@ -268,6 +270,7 @@ impl Game {
                 movement: Default::default(),
                 swings: 0,
                 emote: Default::default(),
+                skin_revision: 0,
                 eating: None,
                 inventory: Arc::default(),
                 inventory_dirty: false,
@@ -317,6 +320,7 @@ pub struct Session<'a> {
     sent_flags: player::Flags,
     sent_operator: bool,
     sent_flight: bool,
+    last_skin_id: Option<String>,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
     awaiting_move: bool,
@@ -378,6 +382,7 @@ impl<'a> Session<'a> {
             sent_flags: Default::default(),
             sent_operator: false,
             sent_flight: false,
+            last_skin_id: None,
             sent_spawn: None,
             sent_teleport: 0,
             awaiting_move: false,
@@ -793,6 +798,7 @@ impl<'a> Session<'a> {
                         ));
                     }
                 }
+                0x5d if self.playing() => self.change_skin(&mut r)?,
                 0x8a if self.playing() => self.emote(&mut r)?,
                 0x90 if self.playing() => self.input(&mut r, &mut output)?,
                 0x21 if self.playing() => {

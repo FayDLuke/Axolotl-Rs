@@ -236,6 +236,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_creative_flight(self):
         await self.run_server(False, scenario="flight")
 
+    async def test_live_skin(self):
+        await self.run_server(False, scenario="skin")
+
     async def test_pick_and_place(self):
         await self.run_server(False, scenario="pick")
 
@@ -474,6 +477,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "skin":
+            async with asyncio.timeout(10):
+                await self.live_skin(reliable, rx, dict(initial)[0x3f])
         if scenario == "pick":
             async with asyncio.timeout(6):
                 await self.pick_and_place(reliable, rx)
@@ -556,6 +562,28 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def live_skin(self, reliable, rx, listing):
+        # An incompressible 128x128 skin spans multiple messages in both directions.
+        pixels = os.urandom(128 * 128 * 4)
+        patch = compact({"geometry": {"default": "geometry.humanoid.custom"}})
+        skin = blob(b"Changed") + blob(patch) + struct.pack("<II", 128, 128) + blob(pixels)
+        skin += bytes(10) + blob(b"{}") + bytes(3) + blob(b"client-full-id")
+        skin += bytes([1]) + bytes(11) + blob(b"client-trust") + blob(b"client-hash")
+        send(reliable, bytes([0x5d]) + bytes(16) + skin + blob(b"new") + blob(b"old"))
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x5d:
+                    stream = BytesIO(body)
+                    self.assertEqual(stream.read(16), listing[3:19])
+                    self.assertEqual(stream.read(read_uint(stream)), b"Changed")
+                    self.assertEqual(stream.read(read_uint(stream)), patch)
+                    self.assertEqual(struct.unpack("<II", stream.read(8)), (128, 128))
+                    self.assertEqual(stream.read(read_uint(stream)), pixels)
+                    tail = stream.read()
+                    self.assertNotIn(b"client-", tail)
+                    self.assertTrue(tail.endswith(blob(b"true") + bytes(3)))
+                    return
 
     async def pick_and_place(self, reliable, rx):
         # Pick grass at (3,3,0). The server selects its first empty slot.

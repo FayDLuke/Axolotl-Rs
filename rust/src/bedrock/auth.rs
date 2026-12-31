@@ -330,19 +330,38 @@ fn legacy_skin(claims: &Value) -> Result<Vec<u8>> {
     // LegacySkinAdapter replaces persona models with an opaque 64x64
     // solid-colour skin. Persona metadata must not be sent as a classic model.
     if claims["PersonaSkin"] == true {
-        let mut pixel = [255u8; 4];
-        getrandom::fill(&mut pixel[..3]).map_err(|_| anyhow::anyhow!("skin colour unavailable"))?;
-        return encode_skin("Standard_Custom", &pixel.repeat(4096), &Value::Null);
+        return persona_skin();
     }
     let id = field(claims, "SkinId").context("missing skin ID")?;
-    ensure!((1..=32767).contains(&id.len()), "invalid skin ID");
     let data = B64
         .decode(field(claims, "SkinData").context("missing skin data")?)
         .context("invalid skin encoding")?;
-    encode_skin(id, &data, claims)
+    let patch = B64
+        .decode(claims["SkinResourcePatch"].as_str().unwrap_or_default())
+        .context("invalid skin patch encoding")?;
+    let cape = if claims["CapeOnClassicSkin"] == true {
+        Vec::new()
+    } else {
+        B64.decode(claims["CapeData"].as_str().unwrap_or_default())?
+    };
+    let geometry = B64.decode(claims["SkinGeometryData"].as_str().unwrap_or_default())?;
+    encode_skin(id, &data, &patch, &cape, &geometry)
 }
 
-fn encode_skin(id: &str, data: &[u8], claims: &Value) -> Result<Vec<u8>> {
+pub(super) fn persona_skin() -> Result<Vec<u8>> {
+    let mut pixel = [255u8; 4];
+    getrandom::fill(&mut pixel[..3]).map_err(|_| anyhow::anyhow!("skin colour unavailable"))?;
+    encode_skin("Standard_Custom", &pixel.repeat(4096), &[], &[], &[])
+}
+
+pub(super) fn encode_skin(
+    id: &str,
+    data: &[u8],
+    patch: &[u8],
+    cape: &[u8],
+    geometry: &[u8],
+) -> Result<Vec<u8>> {
+    ensure!((1..=32767).contains(&id.len()), "invalid skin ID");
     let mut p = super::wire::Packet::default();
     let (width, height): (u32, u32) = match data.len() {
         8192 => (64, 32),
@@ -351,13 +370,8 @@ fn encode_skin(id: &str, data: &[u8], claims: &Value) -> Result<Vec<u8>> {
         _ => bail!("invalid skin size"),
     };
     let mut geometry_name = "geometry.humanoid.custom".to_owned();
-    if let Some(encoded) = claims["SkinResourcePatch"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-    {
-        let patch: Value =
-            serde_json::from_slice(&B64.decode(encoded).context("invalid skin patch encoding")?)
-                .context("invalid skin patch JSON")?;
+    if !patch.is_empty() {
+        let patch: Value = serde_json::from_slice(patch).context("invalid skin patch JSON")?;
         geometry_name = field(&patch["geometry"], "default")
             .context("missing skin geometry name")?
             .to_owned();
@@ -369,11 +383,6 @@ fn encode_skin(id: &str, data: &[u8], claims: &Value) -> Result<Vec<u8>> {
     p.raw(&height.to_le_bytes());
     p.bytes(data);
     p.uint(0); // animations
-    let cape = if claims["CapeOnClassicSkin"] == true {
-        Vec::new()
-    } else {
-        B64.decode(claims["CapeData"].as_str().unwrap_or_default())?
-    };
     match cape.len() {
         0 => p.raw(&[0; 8]),
         8192 => {
@@ -382,14 +391,13 @@ fn encode_skin(id: &str, data: &[u8], claims: &Value) -> Result<Vec<u8>> {
         }
         _ => bail!("invalid cape"),
     }
-    p.bytes(&cape);
-    let geometry = B64.decode(claims["SkinGeometryData"].as_str().unwrap_or_default())?;
+    p.bytes(cape);
     if geometry.is_empty() {
         p.string("{}")
     } else {
         ensure!(geometry.len() <= 256 * 1024, "oversized geometry");
-        let _: Value = serde_json::from_slice(&geometry).context("invalid skin geometry JSON")?;
-        p.bytes(&geometry);
+        let _: Value = serde_json::from_slice(geometry).context("invalid skin geometry JSON")?;
+        p.bytes(geometry);
     }
     p.string(NETWORK_VERSION);
     p.string("");
