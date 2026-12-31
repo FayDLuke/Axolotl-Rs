@@ -184,12 +184,15 @@ def creative(save_ids):
     mapped = {names[key] for key in re.findall(r'\bIds::(\w+)', php.read_text()) if key in names}
     for log in re.findall(r'\[Blocks::\w+\(\), "(\w+_(?:log|stem|wood|hyphae))"\]', php.read_text()):
         mapped.update(("minecraft:" + log, "minecraft:stripped_" + log))
+    # registerColoredMappings uses a suffix instead of individual Ids for wool.
+    if 'mapColored(Blocks::WOOL(), "minecraft:", "_wool")' in php.read_text():
+        mapped.update(name for name in names.values() if name.endswith("_wool"))
     block_ids = {item: block for block, item in json.loads(read("block_id_to_item_id_map.json")).items()}
     items = json.loads(read("required_item_list.json"))
     equipment = {f"minecraft:{tier}_{tool}" for tier in
                  ("wooden", "golden", "stone", "copper", "iron", "diamond", "netherite")
                  for tool in ("sword", "pickaxe", "axe", "shovel", "hoe")}
-    equipment.update(("minecraft:book", "minecraft:enchanted_book", "minecraft:totem_of_undying"))
+    equipment.update(("minecraft:shears", "minecraft:book", "minecraft:enchanted_book", "minecraft:totem_of_undying"))
     armor = {}
     leather = {"leather_cap": "leather_helmet", "leather_tunic": "leather_chestplate",
                "leather_pants": "leather_leggings"}

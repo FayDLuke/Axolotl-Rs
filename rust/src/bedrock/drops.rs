@@ -278,6 +278,26 @@ impl Game {
         );
         true
     }
+    // Reserve the entire drop before allowing shearing or a killing blow.
+    pub(super) fn animal_drops(&self, pos: [f32; 3], items: &[Stack], xp: i32) -> bool {
+        let mut drops = self.drops.0.lock().unwrap();
+        if drops.len() + items.len() + usize::from(xp > 0) > MAX_DROPS {
+            return false;
+        }
+        for &stack in items {
+            let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
+            let bits = getrandom::u32().unwrap_or(0x80008000);
+            let offset = |v: u16| f32::from(v) / 65535.0 * 0.2 - 0.1;
+            let motion = [offset(bits as u16), 0.2, offset((bits >> 16) as u16)];
+            drops.insert(id, Entity::new(stack, pos, motion, 10));
+        }
+        if xp > 0 {
+            let id = self.next_actor.fetch_add(1, Ordering::Relaxed);
+            drops.insert(id, Entity::orb(xp, pos));
+        }
+        true
+    }
+
     pub fn tick_entities(&self) {
         let _span = self.timings.measure("entity_tick");
         let difficulty = {
@@ -300,6 +320,7 @@ impl Game {
             slot.advance_mining(self);
             slot.animate_eating(self);
         }
+        self.tick_animals(&players);
         let mut drops = self.drops.0.lock().unwrap();
         let mut moving = Vec::new();
         drops.retain(|&actor, e| {

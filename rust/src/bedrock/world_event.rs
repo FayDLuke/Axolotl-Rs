@@ -6,6 +6,7 @@ use tokio::sync::broadcast;
 pub(super) enum Kind {
     Level(i32),
     Sound(&'static str),
+    AnimalSound(&'static str, &'static str),
     PlayerSound(&'static str),
     Animation(u32, u8),
     Eating(u32),
@@ -81,6 +82,7 @@ pub(super) fn receive(
                 }
                 Kind::Level(id) => level_event(id, position, data),
                 Kind::Sound(name) => sound(name, ":", position, data),
+                Kind::AnimalSound(name, species) => sound(name, species, position, data),
                 Kind::PlayerSound(name) => sound(name, "minecraft:player", position, data),
                 Kind::Animation(actor, action) => {
                     super::combat::animation(actor, action, data as f32)

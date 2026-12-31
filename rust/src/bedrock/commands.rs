@@ -149,6 +149,7 @@ impl Game {
                 ))
             }
             "effect" => return self.effect(sender, args),
+            "summon" => return self.summon(sender, args),
             "particle" => return self.particle(sender, args),
             "plugins" => {
                 let names = self.plugin_names.read().unwrap();

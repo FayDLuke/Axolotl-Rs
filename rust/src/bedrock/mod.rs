@@ -30,6 +30,7 @@ mod interaction;
 mod inventory;
 pub mod metrics;
 mod mining;
+mod mobs;
 mod movement;
 mod skin;
 mod teleport;
@@ -145,6 +146,7 @@ pub struct Game {
     settings: Settings,
     terrain: Terrain,
     drops: drops::Drops,
+    animals: mobs::Animals,
     profiles: Option<profiles::Store>,
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
@@ -197,6 +199,7 @@ impl Game {
             settings: settings.clone(),
             terrain,
             drops: Default::default(),
+            animals: Default::default(),
             profiles: None,
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
             players: Mutex::default(),
@@ -308,6 +311,7 @@ pub struct Session<'a> {
     player: Option<Arc<Player>>,
     peers: Peers,
     items: drops::Visible,
+    animals: mobs::Visible,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
     world_events: Option<broadcast::Receiver<world_event::WorldEvent>>,
@@ -380,6 +384,7 @@ impl<'a> Session<'a> {
             player: None,
             peers: Default::default(),
             items: Default::default(),
+            animals: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
             world_events: None,
@@ -686,6 +691,8 @@ impl<'a> Session<'a> {
             }
             output.extend(self.view.tick(terrain));
             self.cracks.update(&slots, &self.view, &mut output);
+            self.animals
+                .update(&self.game.animals, &self.view, &mut output);
             self.items.update(&self.game.drops, &self.view, &mut output);
             self.peers.update(
                 &slots,

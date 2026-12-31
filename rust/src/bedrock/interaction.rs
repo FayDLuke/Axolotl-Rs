@@ -238,6 +238,7 @@ impl Session<'_> {
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied
+            && !self.game.animals.occupies(target)
             && terrain.get(pos) != AIR
             && terrain.get(target) == AIR
             && block.is_some_and(|block| {
@@ -285,8 +286,12 @@ impl Session<'_> {
             let item = wrapper(r)?;
             floats(r, 6)?;
             r.end()?;
-            if action == 1 && hand == 0 {
-                self.attack(actor, selected, item);
+            if hand == 0 {
+                match action {
+                    1 => self.attack(actor, selected, item),
+                    0 | 2 => self.use_animal(actor, selected, item),
+                    _ => {}
+                }
             }
             return Ok(());
         }

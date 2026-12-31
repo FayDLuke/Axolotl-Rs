@@ -111,6 +111,12 @@ const COMMANDS: &[Command] = &[
     command!("save-off", "", "Disable automatic saving", false),
     command!("save-on", "", "Enable automatic saving", false),
     command!("say", " <message>", "Broadcast a server message", false),
+    command!(
+        "summon",
+        " <cow|sheep|pig> [x y z]",
+        "Summon a passive animal",
+        false
+    ),
     command!("seed", "", "Show the world seed", false),
     command!("setworldspawn", " [x y z]", "Set the world spawn", false),
     command!(

@@ -240,6 +240,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_death_message_and_respawn(self):
         await self.run_server(False, delays=(0.035, 0.035), scenario="death")
 
+    async def test_passive_animals(self):
+        await self.run_server(False, scenario="animals")
+
     async def test_block_protection(self):
         await self.run_server(False, scenario="protect")
 
@@ -288,7 +291,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "death") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "death", "animals") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -498,6 +501,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "animals":
+            async with asyncio.timeout(10):
+                await self.passive_animals(proc, reliable, rx, actor)
         if scenario == "death" and attempt == 1:
             async with asyncio.timeout(6):
                 await self.death_and_respawn(proc, reliable, rx, actor)
@@ -562,6 +568,69 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
 
+
+    async def passive_animals(self, proc, reliable, rx, actor):
+        # Verify AddActor data independently of the Rust world and serializer.
+        proc.stdin.write(b"give Interop bucket 1\nsummon cow 0.5 4 2.5\n"
+                         b"summon sheep -1.5 4 2.5\nsummon pig 2.5 4 2.5\n")
+        await proc.stdin.drain()
+        actors = {}
+        bucket = None
+        while len(actors) < 3 or not bucket:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(uint(actor) + struct.pack("<hH", 363, 1)):
+                    bucket = body[len(uint(actor)):-3]
+                if pid != 0x0d:
+                    continue
+                stream = BytesIO(body)
+                unique, runtime = read_uint(stream), read_uint(stream)
+                self.assertEqual(unique, runtime * 2)
+                self.assertNotEqual(runtime, actor)
+                name = stream.read(read_uint(stream))
+                self.assertIn(name, (b"minecraft:cow", b"minecraft:sheep", b"minecraft:pig"))
+                self.assertNotIn(runtime, actors.values())
+                self.assertNotIn(name, actors)
+                actors[name] = runtime
+                self.assertEqual(struct.unpack("<3f", stream.read(12))[1], 4.)
+                stream.read(28)  # velocity and rotations
+                self.assertEqual(read_uint(stream), 1)
+                self.assertEqual(stream.read(read_uint(stream)), b"minecraft:health")
+                hp = 8 if name == b"minecraft:sheep" else 10
+                self.assertEqual(struct.unpack("<3f", stream.read(12)), (0, hp, hp))
+                self.assertEqual(read_uint(stream), 4 if hp == 8 else 3)
+                self.assertEqual(stream.read(3), bytes([0, 7, 7]))
+                while stream.read(1)[0] & 128:
+                    pass
+                if hp == 8:
+                    self.assertEqual(stream.read(3), bytes([3, 0, 0]))
+                    self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 15))
+                self.assertEqual(stream.read(3), bytes([53, 3, 3]))
+                self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], 0.9)
+                self.assertEqual(stream.read(3), bytes([54, 3, 3]))
+                height = 0.9 if name == b"minecraft:pig" else 1.3
+                self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], height)
+                self.assertEqual(stream.read(), bytes(4))
+
+        def use(target, action, stack):
+            header = bytes([0x1e, 0, 0, 3, 0]) + uint(target) + bytes([action * 2, 0, 0])
+            send(reliable, header + stack + bytes(24))
+
+        use(actors[b"minecraft:cow"], 0, bucket)
+        milk = None
+        while not milk:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(uint(actor) + struct.pack("<hH", 364, 1)):
+                    milk = body[len(uint(actor)):-3]
+        pig = actors[b"minecraft:pig"]
+        use(pig, 1, milk)
+        hurt = moved = False
+        while not (hurt and moved):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1b and body == uint(pig) + bytes([2, 0, 0]):
+                    hurt = True
+                if pid == 0x12 and body.startswith(uint(pig)):
+                    self.assertEqual(len(body), len(uint(pig)) + 16)
+                    moved = True
 
     def check_last_death(self, body, actor, died):
         data = BytesIO(body)

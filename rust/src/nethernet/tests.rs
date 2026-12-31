@@ -3179,3 +3179,79 @@ async fn plugin_veto_preserves_survival_inventory_and_delayed_break() -> Result<
         .contains("Found 3"));
     Ok(())
 }
+
+#[tokio::test]
+async fn summoned_pig_syncs_combat_and_drops_once_with_pvp_disabled() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off\npvp=off").unwrap())?;
+    let mut alice = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut bob = spawn_player(&game, "Bob", "b2", 2).await?;
+    alice.tick();
+    bob.tick();
+    assert!(game
+        .targeted(None, "summon", "pig 0.5 4 2.5")
+        .starts_with("Summoned"));
+    assert!(game
+        .targeted(None, "summon", "cow 100 4 100")
+        .starts_with("Summoned"));
+    let hit = |id, selected| {
+        let mut p = Packet::new(0x1e);
+        p.raw(&[0, 0, 3, 0]);
+        p.uint(id);
+        p.int(1);
+        p.int(selected);
+        p.raw(&[0; 33]);
+        wire::encode(&[p])
+    };
+    // Prevent use of a guessed runtime ID before the actor was sent.
+    alice.receive(&hit(3, 0)?).await?;
+    for viewer in [&mut alice, &mut bob] {
+        let packets = viewer.tick();
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].0.starts_with(b"\x0d\x06\x03\x0dminecraft:pig"));
+        assert!(viewer.tick().is_empty());
+    }
+    alice.receive(&hit(3, 1)?).await?;
+    alice.receive(&hit(4, 0)?).await?;
+    alice.receive(&hit(2, 0)?).await?;
+    assert!(bob.tick().is_empty());
+    alice.receive(&hit(3, 0)?).await?;
+    alice.receive(&hit(3, 0)?).await?;
+    for viewer in [&mut alice, &mut bob] {
+        let packets = viewer.tick();
+        // The attack also updates Alice's exhaustion. Read only the pig's attributes.
+        let pig = packets
+            .iter()
+            .find(|p| p.0.starts_with(&[0x1d, 3]))
+            .unwrap();
+        assert_eq!(
+            current_attribute(std::slice::from_ref(pig), "health"),
+            Some(9.)
+        );
+        assert!(packets.iter().any(|p| p.0 == [0x1b, 3, 2, 0, 0]));
+        assert!(packets.iter().any(|p| p.0.starts_with(b"\x7b\x04hurt")));
+    }
+    for _ in 0..10 {
+        game.tick_entities();
+    }
+    assert!(bob.tick().iter().any(|p| p.0.starts_with(&[0x12, 3])));
+    assert!(game
+        .targeted(None, "effect", "Alice strength 10 80")
+        .contains("Applied"));
+    alice.receive(&hit(3, 0)?).await?;
+    alice.receive(&hit(3, 0)?).await?;
+    for viewer in [&mut alice, &mut bob] {
+        let packets = viewer.tick();
+        assert!(packets.iter().any(|p| p.0 == [0x1b, 3, 3, 0, 0]));
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0xf).count(), 1);
+        let pork = &packets.iter().find(|p| p.0[0] == 0xf).unwrap().0;
+        assert_eq!(&pork[3..5], &262i16.to_le_bytes());
+        assert!((1..=3).contains(&pork[5]));
+        assert_eq!(packets.iter().filter(|p| p.0[0] == 0xd).count(), 1);
+    }
+    for _ in 0..20 {
+        game.tick_entities();
+    }
+    assert!(alice.tick().iter().any(|p| p.0 == [0xe, 6]));
+    assert!(bob.tick().iter().any(|p| p.0 == [0xe, 6]));
+    Ok(())
+}

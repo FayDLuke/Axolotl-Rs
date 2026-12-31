@@ -9,6 +9,7 @@ pub(crate) enum Kind {
     Pickaxe,
     Shovel,
     Hoe,
+    Shears,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Tool {
@@ -24,6 +25,12 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
     ids.into_iter()
         .map(|(name, id)| {
             let tool = match name {
+                "minecraft:shears" => Some(Tool {
+                    kind: Kind::Shears,
+                    durability: 239,
+                    attack: 1,
+                    speed: 5,
+                }),
                 "minecraft:bucket"
                 | "minecraft:milk_bucket"
                 | "minecraft:bowl"

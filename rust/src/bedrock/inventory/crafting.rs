@@ -566,7 +566,7 @@ mod tests {
     }
     #[test]
     fn registry_matches_every_recipe() -> Result<()> {
-        assert_eq!(RECIPES.len(), 457);
+        assert_eq!(RECIPES.len(), 474);
         for r in RECIPES.iter() {
             for name in &r.inputs {
                 assert!(

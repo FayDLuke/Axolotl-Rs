@@ -2,6 +2,8 @@
 
 Acuan adalah [Axolotl-PM 5.53.1+dev](https://github.com/axolotl-pm/PocketMine-MP/tree/31a62bd1ae75f2a41dc98f2b18da5fe367bf4f21). Targetnya perilaku server tersebut. Binary Rust menjalankan server tanpa proses PHP kecuali jika operator memilih plugin PHAR. Fitur dalam tabel masih perlu uji klien Bedrock asli. Jumlah file di bawah membantu menemukan bagian upstream yang perlu diperiksa dan tidak mengukur persentase kesiapan.
 
+[Prototipe Cow, Sheep dan Pig](POWERNUKKITX.md) merupakan tambahan terpisah di `bedrock/mobs.rs` dan `bedrock/mobs/`. Perintah `summon` khusus prototipe ini tidak dihitung dalam daftar command bawaan PHP. Lihat [contoh uji](README.md#prototipe-hewan).
+
 ## Peta source
 
 Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup file langsung di dalamnya. Path modul Rust relatif terhadap `rust/src/`. Jalankan `python3 rust/tools/check_port_map.py` di root repo untuk memeriksa bahwa peta mencakup semua kelompok file PHP, command bawaan dan kelas transport NetherNet.
@@ -12,7 +14,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | block | 402 | `bedrock/terrain.rs`, `bedrock/mining.rs` menangani blok flat, sebagian katalog, ayunan tangan, suara pemasangan, efek pukulan dan pecah blok, Haste dan Mining Fatigue | state berarah, bentuk collision, update tetangga, tile, cairan, mekanik blok khusus |
 | command | 53 | `bedrock/catalog.rs`, `bedrock/chat.rs`, `bedrock/commands.rs` menangani console, chat, bantuan dan saran klien | command map yang dapat diperluas, izin dan perintah di bawah |
 | console | 5 | `main.rs` menerima stdin dan menghentikan server | penyuntingan input dan saran perintah |
-| crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 457 resep manual atau otomatis | sisa resep, furnace dan brewing |
+| crafting | 25 | `bedrock/inventory/crafting.rs` menangani grid 2×2, meja 3×3 dan 474 resep manual atau otomatis | sisa resep, furnace dan brewing |
 | crash | 5 | Belum tersedia | pelaporan dan penyimpanan crash dump |
 | data | 99 | `bedrock/inventory/storage.rs`, `bedrock/terrain/storage.rs` dan generator registry | konversi data lama, entity, biome, item dan tag lengkap |
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/drops/merge.rs` menggabungkan tumpukan item di tanah. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |

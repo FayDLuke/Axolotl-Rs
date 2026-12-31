@@ -51,8 +51,7 @@ fn knockback(actor: u32, from: Pose, to: Pose, level: u8) -> Option<Packet> {
 
 impl Session<'_> {
     pub(super) fn attack(&mut self, actor: u32, selected: i32, item: i16) {
-        if !self.game.settings.pvp || actor == self.actor || self.edits >= 32 || self.awaiting_move
-        {
+        if actor == self.actor || self.edits >= 32 || self.awaiting_move {
             return;
         }
         self.edits += 1;
@@ -81,6 +80,14 @@ impl Session<'_> {
             && attacker.effects.level(15) == 0.;
         if critical {
             amount *= 1.5;
+        }
+        if self.animals.contains(actor) {
+            let attacker = players.get_mut(&attacker_id).unwrap();
+            self.animal_action(actor, attacker, Some(amount));
+            return;
+        }
+        if !self.game.settings.pvp {
+            return;
         }
         let Some(target_id) = players
             .values()
