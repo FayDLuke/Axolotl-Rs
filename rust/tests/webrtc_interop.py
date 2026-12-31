@@ -237,6 +237,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_creative_flight(self):
         await self.run_server(False, scenario="flight")
 
+    async def test_death_message_and_respawn(self):
+        await self.run_server(False, scenario="death")
+
     async def test_block_protection(self):
         await self.run_server(False, scenario="protect")
 
@@ -285,7 +288,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "death") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -493,6 +496,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "death":
+            async with asyncio.timeout(6):
+                await self.death_and_respawn(proc, reliable, rx, actor)
         if scenario == "protect":
             async with asyncio.timeout(6):
                 await self.protected_break(reliable, rx)
@@ -554,6 +560,35 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(6):
             await self.craft_oak(proc, reliable, rx, recipe)
 
+
+    async def death_and_respawn(self, proc, reliable, rx, actor):
+        proc.stdin.write(b"effect Interop instant_damage 1 2\n")
+        await proc.stdin.drain()
+        text = blob(b"death.attack.magic") + uint(1) + blob(b"Interop")
+        chat = screen = searching = False
+        while not (chat and screen and searching):
+            for pid, body in packets(await batch(rx)):
+                if pid == 9:
+                    self.assertEqual(body, bytes([1, 2, 2]) + text + bytes(4))
+                    self.assertFalse(chat)
+                    chat = True
+                elif pid == 0xbd:
+                    self.assertEqual(body, text)
+                    self.assertFalse(screen)
+                    screen = True
+                elif pid == 0x2d:
+                    self.assertEqual(body[12:], bytes([0]) + uint(actor))
+                    searching = True
+        send(reliable, bytes([0x2d]) + bytes(12) + bytes([2]) + uint(actor))
+        while True:
+            if any(pid == 0x2d and body[12:] == bytes([1]) + uint(actor)
+                   for pid, body in packets(await batch(rx))):
+                break
+        send(reliable, bytes([0x24]) + uint(actor) + uint(7 * 2) + bytes(7))
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
+                    return
 
     async def drink_milk(self, proc, reliable, rx):
         proc.stdin.write(b"effect Interop speed infinite\ngive Interop milk_bucket 1\n")

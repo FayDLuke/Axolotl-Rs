@@ -219,15 +219,15 @@ impl Slot {
             match e.id {
                 6 => self.vitals.heal((4 << amp.min(16)) as f32),
                 7 => {
-                    self.hurt((6 << amp.min(16)) as f32, super::vitals::Cause::Other);
+                    self.hurt((6 << amp.min(16)) as f32, super::vitals::Cause::Magic);
                 }
                 10 if due(50) => self.vitals.heal(1.),
                 17 if self.finite() => self.vitals.exhaust(0.1 * level as f32),
                 19 | 25 if due(25) && (self.vitals.health > 1. || e.id == 25) => {
-                    self.hurt(1., super::vitals::Cause::Other);
+                    self.hurt(1., super::vitals::Cause::Magic);
                 }
                 20 if due(40) => {
-                    self.hurt(1., super::vitals::Cause::Other);
+                    self.hurt(1., super::vitals::Cause::Magic);
                 }
                 23 => self.vitals.feed(level, level as f32 * 2.),
                 _ => {}

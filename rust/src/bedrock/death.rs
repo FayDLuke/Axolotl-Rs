@@ -2,11 +2,72 @@
 use super::{
     commands::{argument, by_prefix},
     player,
+    vitals::Cause,
     wire::{Packet, Reader},
     world::EYE_HEIGHT,
     Game, Pos, Session, Slot,
 };
 use anyhow::{ensure, Result};
+
+// PlayerDeathEvent::deriveMessage. Keep only the attacker name so that
+// disconnects before the next session tick cannot change the message.
+#[derive(Clone, Default)]
+pub(super) enum Reason {
+    #[default]
+    Generic,
+    Player(String),
+    Void,
+    Fall,
+    LongFall,
+    Fire,
+    Magic,
+}
+
+impl Reason {
+    pub(super) fn lethal(cause: Cause, damage: f32) -> Self {
+        match cause {
+            Cause::Fall if damage > 2. => Self::LongFall,
+            Cause::Fall => Self::Fall,
+            Cause::FireTick => Self::Fire,
+            Cause::Magic => Self::Magic,
+            Cause::Void => Self::Void,
+            Cause::Melee | Cause::Other => Self::Generic,
+        }
+    }
+
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Generic => "death.attack.generic",
+            Self::Player(_) => "death.attack.player",
+            Self::Void => "death.attack.outOfWorld",
+            Self::Fall => "death.attack.fall",
+            Self::LongFall => "death.fell.accident.generic",
+            Self::Fire => "death.attack.inFire",
+            Self::Magic => "death.attack.magic",
+        }
+    }
+
+    fn write(&self, name: &str, packet: &mut Packet) {
+        packet.string(self.key());
+        packet.uint(if matches!(self, Self::Player(_)) {
+            2
+        } else {
+            1
+        });
+        packet.string(name);
+        if let Self::Player(attacker) = self {
+            packet.string(attacker);
+        }
+    }
+
+    fn chat(&self, name: &str) -> Packet {
+        let mut packet = Packet::new(9);
+        packet.raw(&[1, 2, 2]); // translate, parameterized message, translation
+        self.write(name, &mut packet);
+        packet.raw(&[0; 4]); // queue, XUID, platform chat ID, optional filtered text
+        packet
+    }
+}
 
 pub(super) fn animation(actor: u32, dead: bool) -> Packet {
     let mut p = Packet::new(0x1b);
@@ -55,6 +116,7 @@ impl Game {
         if slot.dead {
             return Err("Player already dead");
         }
+        slot.damage.reason = Reason::Generic;
         self.die(slot)?;
         Ok(format!("Killed {}", slot.player.name))
     }
@@ -70,8 +132,14 @@ impl Game {
         slot.cancel_mining();
         slot.eating = None;
         slot.inventory_dirty = true;
-        let name = slot.player.name.clone();
-        self.announce(format!("{name} died"));
+        let name = &slot.player.name;
+        let reason = &slot.damage.reason;
+        if let Reason::Player(attacker) = reason {
+            println!("{name} was slain by {attacker}");
+        } else {
+            println!("{name} died ({})", reason.key());
+        }
+        let _ = self.messages.send(reason.chat(name));
         Ok(())
     }
 }
@@ -87,9 +155,7 @@ impl Session<'_> {
             output.push(player::attributes(self.actor, slot.vitals, slot.xp));
             output.push(respawn(self.actor, self.game.spawn_for(slot), 0));
             let mut info = Packet::new(0xbd);
-            info.string("death.attack.generic");
-            info.uint(1);
-            info.string(&slot.player.name);
+            slot.damage.reason.write(&slot.player.name, &mut info);
             output.push(info);
         } else {
             output.extend(player::initial(
@@ -174,6 +240,20 @@ mod tests {
     use super::*;
     use crate::config::Settings;
     use std::{fs, sync::Arc};
+    #[test]
+    fn translation_keys_use_final_damage_and_upstream_causes() {
+        for (cause, damage, key) in [
+            (Cause::Fall, 2., "death.attack.fall"),
+            (Cause::Fall, 2.01, "death.fell.accident.generic"),
+            (Cause::Void, 10., "death.attack.outOfWorld"),
+            (Cause::FireTick, 1., "death.attack.inFire"),
+            (Cause::Magic, 1., "death.attack.magic"),
+            (Cause::Other, 1., "death.attack.generic"),
+        ] {
+            assert_eq!(Reason::lethal(cause, damage).key(), key);
+        }
+    }
+
     #[tokio::test]
     async fn hardcore_respawn_bans_only_the_dead_player() -> Result<()> {
         let mut game = Game::new(&Settings::parse("xbox-auth=off\nhardcore=on").unwrap())?;

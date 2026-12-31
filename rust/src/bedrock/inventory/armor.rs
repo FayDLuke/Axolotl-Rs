@@ -110,6 +110,12 @@ impl Inventory {
         }
         false
     }
+    pub(in crate::bedrock) fn armor_count(&self) -> usize {
+        self.slots[ARMOR..OFFHAND]
+            .iter()
+            .filter(|s| s.count != 0)
+            .count()
+    }
     pub(crate) fn defense(&self) -> u8 {
         self.slots[ARMOR..OFFHAND]
             .iter()
@@ -340,6 +346,14 @@ mod tests {
             let inv = Arc::make_mut(&mut slot.inventory);
             give(inv, "diamond_chestplate");
             assert!(transfer(inv, 6, 1));
+            // A lethal hit leaves the original durability on the item that
+            // will be dropped. Only a surviving player pays armor wear.
+            let mut victim = slot.clone();
+            assert!(victim.hurt(100., Cause::Melee));
+            assert_eq!(victim.vitals.health, 0.);
+            assert_eq!(victim.inventory.slots[ARMOR + 1].item.damage, 0);
+
+            let inv = Arc::make_mut(&mut slot.inventory);
             give(inv, "totem_of_undying");
             assert!(transfer(inv, 34, 0));
             assert!(slot.hurt(10., Cause::Melee));

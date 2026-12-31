@@ -7,6 +7,7 @@ pub(super) enum Cause {
     Fall,
     FireTick,
     Void,
+    Magic,
     Other,
 }
 
@@ -80,8 +81,9 @@ impl Vitals {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Damage {
+    pub reason: super::death::Reason,
     pub protection: u8,
     pub(super) cooldown: u8,
     pub(super) last: f32,
@@ -151,10 +153,6 @@ impl Slot {
         }
         self.damage.last = amount;
         self.damage.hits = self.damage.hits.wrapping_add(1);
-        if defense > 0 {
-            Arc::make_mut(&mut self.inventory).wear_armor(amount);
-            self.inventory_dirty = true;
-        }
         let absorbed = damage.min(self.vitals.absorption);
         self.vitals.absorption -= absorbed;
         self.vitals.health = (self.vitals.health - (damage - absorbed)).max(0.);
@@ -166,6 +164,13 @@ impl Slot {
             self.inventory_dirty = true;
             self.damage.totems = self.damage.totems.wrapping_add(1);
             self.totem_effects();
+        }
+        // Living::applyPostDamageEffects only runs if the victim survived.
+        if self.vitals.health <= 0. {
+            self.damage.reason = super::death::Reason::lethal(cause, damage - absorbed);
+        } else if defense > 0 {
+            Arc::make_mut(&mut self.inventory).wear_armor(amount);
+            self.inventory_dirty = true;
         }
         self.vitals.exhaust(0.1);
         true

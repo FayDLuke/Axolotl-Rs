@@ -1652,7 +1652,15 @@ async fn death_drops_once_then_respawns_at_personal_safe_spawn() -> Result<()> {
     assert_eq!(game.targeted(None, "kill", "Alice"), "Player already dead");
     let packets = a.tick();
     assert_eq!(packets.iter().filter(|p| p.0[0] == 0xf).count(), 2);
-    assert!(packets.iter().any(|p| p.0.starts_with(&[0xbd, 1])));
+    let info = packets
+        .iter()
+        .find(|p| p.0.starts_with(&[0xbd, 1]))
+        .unwrap();
+    let mut msg = wire::Reader(&info.0[2..]);
+    assert_eq!(msg.string()?, "death.attack.generic");
+    assert_eq!(msg.uint()?, 1);
+    assert_eq!(msg.string()?, "Alice");
+    msg.end()?;
     assert!(packets
         .iter()
         .any(|p| p.0[0] == 0x2d && p.0.ends_with(&[0, 1])));
@@ -2119,6 +2127,27 @@ async fn melee_respects_pvp_range_cooldown_and_hand() -> Result<()> {
         game.targeted(None, "tp", "Bob 0.5 4 3");
         alice.receive(&hit(2, 0)?).await?;
         assert_eq!(current_attribute(&bob.tick(), "health"), None);
+        game.targeted(None, "gamemode", "survival Bob");
+        assert!(game
+            .targeted(None, "effect", "Alice strength 10 80")
+            .contains("Applied"));
+        alice.receive(&hit(2, 0)?).await?;
+        let mut expected = Packet::new(0xbd);
+        expected.string("death.attack.player");
+        expected.uint(2);
+        expected.string("Bob");
+        expected.string("Alice");
+        let mut broadcast = Packet::new(9);
+        broadcast.raw(&[1, 2, 2]);
+        broadcast.raw(&expected.0[2..]);
+        broadcast.raw(&[0; 4]);
+        let attacker = alice.tick();
+        assert!(attacker.iter().any(|p| p.0 == broadcast.0));
+        assert!(!attacker.iter().any(|p| p.0.starts_with(&[0xbd, 1])));
+        drop(alice);
+        let victim = bob.tick();
+        assert!(victim.iter().any(|p| p.0 == expected.0));
+        assert!(victim.iter().any(|p| p.0 == broadcast.0));
     }
     Ok(())
 }

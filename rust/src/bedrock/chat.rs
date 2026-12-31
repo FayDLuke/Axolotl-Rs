@@ -147,7 +147,7 @@ mod tests {
             &mut replies,
             |line, _| Some(line),
         )?;
-        assert_eq!(listener.try_recv()?, "<Tester> hi");
+        assert_eq!(listener.try_recv()?.0, raw("<Tester> hi").0);
         assert!(listener.try_recv().is_err());
         assert_eq!(
             replies[0].0,

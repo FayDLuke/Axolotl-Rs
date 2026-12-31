@@ -74,7 +74,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Packet(pub Vec<u8>);
 impl Packet {
     pub fn new(id: u32) -> Self {

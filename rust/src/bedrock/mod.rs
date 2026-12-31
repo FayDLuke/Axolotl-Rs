@@ -149,7 +149,7 @@ pub struct Game {
     players: Mutex<HashMap<Uuid, Slot>>,
     next_actor: AtomicU32,
     world_events: broadcast::Sender<world_event::WorldEvent>,
-    messages: broadcast::Sender<String>,
+    messages: broadcast::Sender<Packet>,
     access: RwLock<access::Access>,
 }
 impl Game {
@@ -221,7 +221,7 @@ impl Game {
     }
     pub fn announce(&self, message: String) {
         println!("{message}");
-        let _ = self.messages.send(message);
+        let _ = self.messages.send(chat::raw(&message));
     }
     pub fn names(&self) -> Vec<String> {
         let players = self.players.lock().unwrap();
@@ -333,7 +333,7 @@ pub struct Session<'a> {
     view: world::View,
     chat_budget: usize,
     forms: forms::Forms,
-    messages: Option<broadcast::Receiver<String>>,
+    messages: Option<broadcast::Receiver<Packet>>,
 }
 impl Drop for Session<'_> {
     fn drop(&mut self) {
@@ -689,7 +689,7 @@ impl<'a> Session<'a> {
         if let Some(rx) = &mut self.messages {
             for _ in 0..16 {
                 match rx.try_recv() {
-                    Ok(message) => output.push(chat::raw(&message)),
+                    Ok(message) => output.push(message),
                     Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }

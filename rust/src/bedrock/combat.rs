@@ -100,6 +100,7 @@ impl Session<'_> {
         let victim = target.pose;
         let mut middle = victim.position;
         middle[1] += target.movement.height() * 0.5 - EYE_HEIGHT;
+        let equipped = target.inventory.armor_count();
         let hit = target.hurt(amount, Cause::Melee);
         let sound = if hit {
             "attack.strong"
@@ -116,10 +117,12 @@ impl Session<'_> {
                 self.game.emit(middle, Kind::Animation(actor, 5), 15);
             }
             if target.vitals.health <= 0. {
+                target.damage.reason = super::death::Reason::Player(attacker.player.name.clone());
                 if self.game.die(target).is_err() {
                     target.vitals.health = 1.;
                 }
             } else {
+                self.game.armor_breaks(target, equipped);
                 target.push_from(from, weapon.level("knockback"));
                 self.game.reflect_thorns(target, attacker, |limit| {
                     getrandom::u32().unwrap_or(u32::MAX) % limit
@@ -138,6 +141,14 @@ impl Session<'_> {
 }
 
 impl Game {
+    // Check before death drops clear inventory. Normal wear and Thorns can
+    // each remove pieces and Living::damageItem plays one sound per piece.
+    fn armor_breaks(&self, wearer: &Slot, before: usize) {
+        for _ in wearer.inventory.armor_count()..before {
+            self.emit(wearer.pose.feet(), Kind::Sound("break"), -1);
+        }
+    }
+
     fn reflect_thorns<'a>(
         &self,
         mut wearer: &'a mut Slot,
@@ -148,10 +159,12 @@ impl Game {
         // Thorns, the damage cooldown only accepts strictly stronger hits.
         // Iterate instead of recursively re-entering the player map.
         while wearer.inventory.has_thorns() {
+            let equipped = wearer.inventory.armor_count();
             let amount = std::sync::Arc::make_mut(&mut wearer.inventory).thorns(&mut roll);
+            self.armor_breaks(wearer, equipped);
             wearer.inventory_dirty = true;
             let amount = f32::from(amount) * (1. + 0.3 * wearer.effects.level(5));
-            if amount == 0. || !other.hurt(amount, Cause::Other) {
+            if amount == 0. || !other.hurt(amount, Cause::Magic) {
                 break;
             }
             if other.vitals.health <= 0. {
@@ -261,7 +274,22 @@ mod tests {
         a.vitals.health = 1.;
         game.reflect_thorns(b, a, |_| 0);
         assert!(a.dead);
+        assert!(matches!(
+            a.damage.reason,
+            crate::bedrock::death::Reason::Magic
+        ));
         assert_eq!(game.drops.count(), 1);
+
+        // Two successful procs cost six of the 241 durability. Even a
+        // failed roll spends the final point and must emit exactly once.
+        let events = game.world_events.subscribe();
+        Arc::make_mut(&mut b.inventory).wear_armor(234. * 4.);
+        assert_eq!(b.inventory.armor_count(), 1);
+        game.reflect_thorns(b, a, |_| 99);
+        assert_eq!(b.inventory.armor_count(), 0);
+        assert_eq!(events.len(), 1);
+        game.reflect_thorns(b, a, |_| 99);
+        assert_eq!(events.len(), 1);
         Ok(())
     }
     #[test]
