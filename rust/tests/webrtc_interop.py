@@ -483,6 +483,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "pick":
             async with asyncio.timeout(6):
                 await self.pick_and_place(reliable, rx)
+                await self.sneaking_reach(reliable, rx)
         if scenario == "flight":
             async with asyncio.timeout(6):
                 await self.creative_flight(reliable, rx, actor)
@@ -583,6 +584,31 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     tail = stream.read()
                     self.assertNotIn(b"client-", tail)
                     self.assertTrue(tail.endswith(blob(b"true") + bytes(3)))
+                    return
+
+    async def sneaking_reach(self, reliable, rx):
+        # Dirt at (13,2,0) is just beyond 13 blocks when standing, but reachable
+        # at the same network position after lowering the eyes by 0.31.
+        pose = struct.pack("<8f", 0, 0, 0.85, 5.62, 0.5, 0, 0, 0)
+        pick = bytes([0x22, 26, 4, 0, 0, 0])
+        send(reliable, uint(0x90) + pose + bytes(58))
+        send(reliable, pick)
+        send(reliable, uint(0x90) + pose + bytes([1, 54]) + bytes(57))
+        while True:
+            response = packets(await batch(rx))
+            self.assertFalse(any(pid == 0x32 for pid, _ in response))
+            if any(pid == 0x27 and body[5] & 4 for pid, body in response):
+                break
+        send(reliable, pick)
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x32:
+                    self.assertEqual(body[:4], bytes([0, 1, 0, 0]))
+                    stream = BytesIO(body[8:])
+                    self.assertEqual(read_uint(stream), 0)
+                    self.assertEqual(stream.read(1), bytes([1]))
+                    self.assertGreater(read_uint(stream), 0)
+                    self.assertEqual(read_uint(stream), 15657)
                     return
 
     async def pick_and_place(self, reliable, rx):

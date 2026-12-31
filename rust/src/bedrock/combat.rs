@@ -93,12 +93,13 @@ impl Session<'_> {
         else {
             return;
         };
-        if !self.view.contains(target.pose.block()) || !from.can_attack(target.pose) {
+        if !self.view.contains(target.pose.block()) || !attacker.eye_pose().can_attack(target.pose)
+        {
             return;
         }
         let victim = target.pose;
         let mut middle = victim.position;
-        middle[1] += 0.9 - EYE_HEIGHT;
+        middle[1] += target.movement.height() * 0.5 - EYE_HEIGHT;
         let hit = target.hurt(amount, Cause::Melee);
         let sound = if hit {
             "attack.strong"

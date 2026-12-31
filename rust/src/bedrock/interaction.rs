@@ -162,7 +162,7 @@ impl Session<'_> {
         }
         let players = self.game.players.lock().unwrap();
         let actor = &players[&self.player.as_ref().unwrap().uuid];
-        actor.pose.reaches(
+        actor.eye_pose().reaches(
             pos,
             if actor.mode == GameMode::Creative {
                 13.0
@@ -205,7 +205,10 @@ impl Session<'_> {
         let terrain = &self.game.terrain;
         let mut players = self.game.players.lock().unwrap();
         let occupied = players.values().any(|s| {
-            s.active && !s.dead && s.mode != GameMode::Spectator && s.pose.intersects(target)
+            s.active
+                && !s.dead
+                && s.mode != GameMode::Spectator
+                && s.pose.intersects(target, s.movement.height())
         });
         let player = players
             .get_mut(&self.player.as_ref().unwrap().uuid)

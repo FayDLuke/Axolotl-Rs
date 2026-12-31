@@ -93,7 +93,11 @@ impl Entity {
         };
         *target = Some(s.actor);
         let [x, y, z] = s.pose.position;
-        let delta = [x - a, y - EYE_HEIGHT * 0.5 - b, z - c];
+        let delta = [
+            x - a,
+            y - EYE_HEIGHT + s.movement.eye_height() * 0.5 - b,
+            z - c,
+        ];
         let distance = delta.iter().map(|f| f * f).sum::<f32>().sqrt();
         if distance > 0.0 && distance < 8.0 {
             for (v, d) in self.velocity.iter_mut().zip(delta) {
@@ -103,7 +107,7 @@ impl Entity {
         if s.xp_cooldown == 0
             && (x - a).abs() < 0.425
             && (z - c).abs() < 0.425
-            && (-0.25..1.8).contains(&(b - (y - EYE_HEIGHT)))
+            && (-0.25..s.movement.height()).contains(&(b - (y - EYE_HEIGHT)))
         {
             s.pickup_xp(game, *value);
             return false;
@@ -162,12 +166,12 @@ impl Entity {
             }
         }
     }
-    fn nearby(&self, pose: Pose) -> bool {
+    fn nearby(&self, pose: Pose, height: f32) -> bool {
         let [x, y, z] = pose.position;
         let [a, b, c] = self.position;
         (x - a).abs() <= 1.425
             && (z - c).abs() <= 1.425
-            && (-0.75..=2.3).contains(&(b - (y - EYE_HEIGHT)))
+            && (-0.75..=height + 0.5).contains(&(b - (y - EYE_HEIGHT)))
     }
     fn spawn(&self, actor: u32) -> Packet {
         if let Payload::Orb { value, .. } = &self.payload {
@@ -325,7 +329,7 @@ impl Game {
                 .values_mut()
                 .filter(|s| s.active && !s.dead && s.mode != GameMode::Spectator)
             {
-                if !e.nearby(s.pose) {
+                if !e.nearby(s.pose, s.movement.height()) {
                     continue;
                 }
                 let Payload::Item(stack) = &mut e.payload else {

@@ -105,7 +105,7 @@ impl Mining {
             || slot.dead
             || slot.mode != GameMode::Survival
             || self.hand != slot.inventory.hand()
-            || !slot.pose.reaches(self.pos, 7.0)
+            || !slot.eye_pose().reaches(self.pos, 7.0)
             || terrain.get(self.pos) != self.original
             || self.completed_ticks >= 40
         {

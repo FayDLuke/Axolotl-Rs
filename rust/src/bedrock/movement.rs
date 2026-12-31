@@ -46,6 +46,12 @@ pub(super) struct Movement {
 }
 
 impl Slot {
+    pub(super) fn eye_pose(&self) -> Pose {
+        let mut eye = self.pose;
+        eye.position[1] += self.movement.eye_height() - EYE_HEIGHT;
+        eye
+    }
+
     pub(super) fn apply_input(&mut self, flags: InputFlags, game: &Game) {
         let [x, _, z] = self.pose.position;
         self.movement.origin.get_or_insert([x, z]);
@@ -105,6 +111,27 @@ impl Slot {
 }
 
 impl Movement {
+    // Human::getInitialSizeInfo, getSneakOffset and Living::recalculateSize.
+    // The network position remains 1.62 above the feet for every pose.
+    pub(super) fn height(self) -> f32 {
+        if self.swimming || self.gliding {
+            0.6
+        } else if self.sneaking {
+            1.49
+        } else {
+            1.8
+        }
+    }
+    pub(super) fn eye_height(self) -> f32 {
+        if self.swimming || self.gliding {
+            0.54
+        } else if self.sneaking {
+            1.31
+        } else {
+            EYE_HEIGHT
+        }
+    }
+
     pub(super) fn teleported(&mut self) {
         self.origin = None;
     }

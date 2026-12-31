@@ -2733,3 +2733,59 @@ async fn skin_changes_share_a_bounded_fair_queue_with_list_additions() -> Result
     assert_eq!(seen.len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn block_placement_uses_pose_height_above_feet() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    game.targeted(None, "give", "Alice dirt 4");
+    let inventory = a.tick();
+    let hand = &inventory.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let mut item = hand[2..hand.len() - 3].to_vec();
+    // A pillar next to Bob allows placement directly over his feet.
+    for y in [3, 4] {
+        let mut p = place_block(&item, 2);
+        p.0[8] = y * 2;
+        let output = a.receive(&wire::encode(&[p])?).await?;
+        assert_eq!(output[0].0[0], 0x32);
+        item = output[0].0[5..].to_vec();
+    }
+    let mut side = place_block(&item, 2);
+    side.0[8] = 10;
+    side.0[10] = 5;
+    let side = wire::encode(&[side])?;
+    for flags in [vec![], vec![27]] {
+        b.receive(&movement_input(&flags, 3.5)?).await?;
+        let denied = a.receive(&side).await?;
+        assert_eq!(&denied[0].0[..4], &[0x15, 6, 10, 0]);
+        assert_eq!(&denied[1].0[7..9], &[2, 0]);
+    }
+    b.receive(&movement_input(&[28, 32], 3.5)?).await?;
+    let accepted = a.receive(&side).await?;
+    assert_eq!(accepted[0].0[0], 0x32);
+    assert_eq!(&accepted[0].0[7..9], &[1, 0]);
+    assert_eq!(&accepted[1].0[..4], &[0x15, 6, 10, 0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sneaking_lowers_eye_for_block_reach_without_moving_feet() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    game.targeted(None, "give", "Alice oak_planks 1");
+    game.targeted(None, "give", "Alice dirt 1");
+    a.tick();
+    // Horizontal distance 6.35. The dirt is 3.12 below standing eyes and
+    // 2.81 below sneaking eyes. Only the latter is within seven blocks.
+    let pick = wire::encode(&[Packet(vec![0x22, 14, 4, 0, 0, 0])])?;
+    a.receive(&movement_input(&[], 1.15)?).await?;
+    assert!(a.receive(&pick).await?.is_empty());
+    a.receive(&movement_input(&[27], 1.15)?).await?;
+    let selected = a.receive(&pick).await?;
+    assert_eq!(selected[0].0[0], 0x1f);
+    assert_eq!(&selected[0].0[selected[0].0.len() - 3..], &[1, 1, 0]);
+    Ok(())
+}

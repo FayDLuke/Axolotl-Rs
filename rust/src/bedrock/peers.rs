@@ -50,12 +50,12 @@ impl Pose {
             .sum::<f64>()
             <= distance * distance
     }
-    pub fn intersects(&self, [x, y, z]: [i32; 3]) -> bool {
+    pub fn intersects(&self, [x, y, z]: [i32; 3], height: f32) -> bool {
         let [px, py, pz] = self.position;
         let feet = py - world::EYE_HEIGHT;
         (px - x as f32 - 0.5).abs() < 0.8
             && (pz - z as f32 - 0.5).abs() < 0.8
-            && feet + 1.8 > y as f32
+            && feet + height > y as f32
             && feet < (y + 1) as f32 - 0.001
     }
     pub fn block(&self) -> [i32; 3] {
