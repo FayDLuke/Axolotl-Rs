@@ -354,6 +354,46 @@ mod tests {
     }
 
     #[test]
+    fn container_block_items_survive_world_restart() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("container-{}", getrandom::u64().unwrap()));
+        let cases = [
+            ("chest", Container::Chest, 7, [1, 4, 1], "oak_log"),
+            (
+                "red_shulker_box",
+                Container::Shulker,
+                30,
+                [2, 4, 1],
+                "oak_leaves",
+            ),
+            ("trapped_chest", Container::Chest, 7, [3, 4, 1], "stone"),
+        ];
+        {
+            let mut world = Terrain::default();
+            world.attach(&path, "flat")?;
+            for (name, kind, ui, pos, item) in cases {
+                assert!(world.change(pos, AIR, Item::by_name(name).unwrap().block as i32));
+                let mut inv = Inventory::default();
+                inv.open_container(pos, kind, &world, 1, &mut vec![])?;
+                deposit(&mut inv, &world, item, ui)?;
+            }
+            assert_eq!(world.save()?, 1);
+        }
+        for _ in 0..2 {
+            let mut world = Terrain::default();
+            world.attach(&path, "flat")?;
+            for (_, kind, ui, pos, item) in cases {
+                let mut inv = Inventory::default();
+                inv.open_container(pos, kind, &world, 1, &mut vec![])?;
+                inv.apply(&transfer(true, inv.slots[PERSONAL].id, ui), false)?;
+                assert_eq!(inv.hand().stack.item, Item::by_name(item).unwrap());
+                assert_eq!(inv.hand().stack.count, 1);
+            }
+        }
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn shulker_nesting_fails_atomically_and_contents_survive_restart() -> Result<()> {
         let path = std::env::temp_dir().join(format!("container-{}", getrandom::u64().unwrap()));
         let block = Item::by_name("red_shulker_box").unwrap().block as i32;
