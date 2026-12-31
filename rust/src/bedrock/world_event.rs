@@ -5,6 +5,7 @@ use tokio::sync::broadcast;
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Level(i32),
+    Lid(super::Pos),
     Sound(&'static str),
     AnimalSound(&'static str, &'static str, bool),
     PlayerSound(&'static str),
@@ -78,6 +79,15 @@ pub(super) fn receive(
                     packet.raw(&[57]);
                     packet.int(data);
                     packet.raw(&[0]);
+                    packet
+                }
+                Kind::Lid(pos) => {
+                    let mut packet = Packet::new(0x1a);
+                    for n in pos {
+                        packet.int(n);
+                    }
+                    packet.int(1);
+                    packet.int(data);
                     packet
                 }
                 Kind::Level(id) => level_event(id, position, data),

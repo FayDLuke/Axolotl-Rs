@@ -1,5 +1,7 @@
 //! Sparse edits on top of the flat generator. Encode only modified subchunks.
 mod storage;
+use super::inventory::containers::{Contents, EMPTY};
+type Containers = HashMap<Pos, Arc<Contents>>;
 use super::environment::Environment;
 use super::{
     wire::Packet,
@@ -57,6 +59,7 @@ pub struct Terrain {
     updates: broadcast::Sender<BlockChange>,
     dirty: Mutex<HashSet<Coords>>,
     storage: Mutex<Option<Storage>>,
+    containers: Mutex<HashMap<Coords, Containers>>,
 }
 impl Default for Terrain {
     fn default() -> Self {
@@ -65,6 +68,7 @@ impl Default for Terrain {
             chunks: Mutex::default(),
             dirty: Mutex::default(),
             storage: Mutex::default(),
+            containers: Mutex::default(),
             updates: broadcast::channel(2048).0,
         }
     }
@@ -153,13 +157,42 @@ impl Terrain {
     pub fn get(&self, pos: Pos) -> i32 {
         lookup(self.chunks.lock().unwrap().get(&coords(pos)), pos)
     }
+    pub(super) fn container(&self, pos: Pos) -> Arc<Contents> {
+        self.containers
+            .lock()
+            .unwrap()
+            .get(&coords(pos))
+            .and_then(|chunk| chunk.get(&pos))
+            .cloned()
+            .unwrap_or_else(|| EMPTY.clone())
+    }
+    pub(super) fn set_container(&self, pos: Pos, contents: Arc<Contents>) -> Arc<Contents> {
+        let coord = coords(pos);
+        let mut containers = self.containers.lock().unwrap();
+        let chunk = containers.entry(coord).or_default();
+        let value = if contents.empty() {
+            chunk.remove(&pos);
+            if chunk.is_empty() {
+                containers.remove(&coord);
+            }
+            EMPTY.clone()
+        } else {
+            chunk.insert(pos, contents.clone());
+            contents
+        };
+        self.dirty.lock().unwrap().insert(coord);
+        value
+    }
+
     pub fn change(&self, pos: Pos, expected: i32, new: i32) -> bool {
         if !(-64..320).contains(&pos[1]) || new == expected {
             return false;
         }
         let mut chunks = self.chunks.lock().unwrap();
         let coord = coords(pos);
-        if lookup(chunks.get(&coord), pos) != expected {
+        // Until portable shulker NBT and spilling inventories are supported,
+        // never destroy or replace a block that still owns items.
+        if lookup(chunks.get(&coord), pos) != expected || !self.container(pos).empty() {
             return false;
         }
         let sy = pos[1] >> 4;

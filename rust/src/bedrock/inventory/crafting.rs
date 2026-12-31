@@ -1,5 +1,7 @@
 //! CraftingDataPacket and atomic personal and workbench crafting for protocol 2259.
-use super::{Change, Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, SIZE};
+use super::{
+    Change, Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, PERSONAL, SIZE,
+};
 use anyhow::{ensure, Context, Result};
 use std::sync::LazyLock;
 
@@ -270,7 +272,7 @@ impl Inventory {
         Packet(NETWORK.clone())
     }
     pub(super) fn evacuate(&mut self) -> Result<()> {
-        for index in std::iter::once(CURSOR).chain(GRID..SIZE) {
+        for index in std::iter::once(CURSOR).chain(GRID..PERSONAL) {
             let stack = self.slots[index];
             if stack.count == 0 {
                 continue;
@@ -301,7 +303,12 @@ impl Inventory {
     ) -> Result<()> {
         self.request_window(Window::Workbench(pos), actor, out)
     }
-    fn request_window(&mut self, next: Window, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
+    pub(super) fn request_window(
+        &mut self,
+        next: Window,
+        actor: u32,
+        out: &mut Vec<Packet>,
+    ) -> Result<()> {
         if self.open == Some(next) {
             return Ok(());
         }
@@ -314,7 +321,7 @@ impl Inventory {
             self.deferred = Some(next);
             return Ok(());
         }
-        if matches!(next, Window::Workbench(_)) {
+        if !matches!(next, Window::Main) {
             self.close_inventory(actor, out)?;
         }
         self.window = ((self.window + 1) % 100).max(1);
@@ -326,7 +333,7 @@ impl Inventory {
                 packet.raw(&[0, 0, 0]);
                 packet.ulong(u64::from(actor) << 1); // signed actor unique ID
             }
-            Window::Workbench(pos) => {
+            Window::Workbench(pos) | Window::Storage(pos, _) => {
                 for coord in pos {
                     packet.int(coord);
                 }
@@ -334,12 +341,12 @@ impl Inventory {
             }
         }
         out.push(packet);
-        if self.slots[GRID..].iter().any(|s| s.count > 0) {
+        if self.slots[GRID..PERSONAL].iter().any(|s| s.count > 0) {
             self.grid_packets(out);
         }
         Ok(())
     }
-    fn begin_close(&mut self, current: Window) -> Packet {
+    pub(super) fn begin_close(&mut self, current: Window) -> Packet {
         self.closing = Some(current.kind());
         let mut close = Packet::new(0x2f);
         close.raw(&[self.window, current.kind(), 1]);
@@ -374,8 +381,10 @@ impl Inventory {
         Ok(())
     }
     pub(crate) fn close_inventory(&mut self, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
+        self.forget_container();
         self.open = None;
-        if self.slots[CURSOR].count != 0 || self.slots[GRID..].iter().any(|s| s.count != 0) {
+        if self.slots[CURSOR].count != 0 || self.slots[GRID..PERSONAL].iter().any(|s| s.count != 0)
+        {
             let mut next = self.clone();
             next.evacuate()?;
             *self = next;
@@ -696,8 +705,8 @@ mod tests {
         let mut inv = Inventory::default();
         give(&mut inv, "oak_planks 3");
         give(&mut inv, "stick 2");
-        assert!(slot(13, 40, 0).index(false).is_err());
-        assert!(slot(13, 28, 0).index(true).is_err());
+        assert!(slot(13, 40, 0).index(false, None).is_err());
+        assert!(slot(13, 28, 0).index(true, None).is_err());
         inv.open_workbench([0; 3], 1, &mut vec![])?;
         let mut moves = vec![];
         for i in [1, 2, 5, 4, 7] {
