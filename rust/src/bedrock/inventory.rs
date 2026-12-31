@@ -4,6 +4,7 @@ mod commands;
 mod crafting;
 mod enchant;
 mod equipment;
+mod pick;
 pub(super) use commands::Change;
 pub(super) use equipment::Kind;
 mod storage;

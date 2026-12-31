@@ -2581,3 +2581,45 @@ async fn emotes_use_sender_identity_visibility_and_six_tick_cooldown() -> Result
     assert!(events(b.tick()).is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn pick_block_uses_world_and_server_inventory() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let pick = |x, y| {
+        let mut p = Packet::new(0x22);
+        p.int(x);
+        p.int(y);
+        p.int(0);
+        p.raw(&[1, 8]); // client-supplied slot must not decide the destination
+        wire::encode(&[p])
+    };
+    game.targeted(None, "give", "Alice oak_planks 1");
+    game.targeted(None, "give", "Alice dirt 8");
+    a.tick();
+    b.tick();
+    assert!(a.receive(&pick(3, 3)?).await?.is_empty());
+    let selected = a.receive(&pick(3, 2)?).await?;
+    assert_eq!(selected.len(), 1);
+    let hand = &selected[0].0;
+    assert_eq!(&hand[..2], &[0x1f, 1]);
+    assert_eq!(&hand[4..6], &[8, 0]);
+    assert_eq!(&hand[hand.len() - 3..], &[1, 1, 0]);
+    assert!(b.tick().iter().any(|p| p.0 == *hand));
+    game.gamemode(None, "c Alice");
+    a.tick();
+    assert!(a.receive(&pick(30000, 3)?).await?.is_empty());
+    assert!(a.receive(&pick(3, 4)?).await?.is_empty());
+    let created = a.receive(&pick(3, 3)?).await?;
+    assert_eq!(&created[0].0[..5], &[0x32, 0, 2, 0, 0]);
+    let hand = &created[1].0;
+    assert_eq!(&hand[hand.len() - 3..], &[2, 2, 0]);
+    assert!(a.receive(&pick(3, 3)?).await?.is_empty());
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 8"));
+    Ok(())
+}

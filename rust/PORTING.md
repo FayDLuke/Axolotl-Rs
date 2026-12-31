@@ -18,7 +18,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/drops/merge.rs` menggabungkan tumpukan item di tanah. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas | event bus, prioritas, pembatalan, event pemain dan world |
 | form | 2 | Belum tersedia | pengiriman form dan validasi respons |
-| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor dan totem di offhand | item offhand lain dan container lainnya |
+| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, Pick Block (`bedrock/inventory/pick.rs`), kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor dan totem di offhand | item offhand lain dan container lainnya |
 | item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability dan tag enchantment. `bedrock/food.rs` menangani 39 makanan dan susu | makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Belum tersedia | terjemahan dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |

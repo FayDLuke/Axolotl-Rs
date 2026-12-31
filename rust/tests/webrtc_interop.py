@@ -236,6 +236,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_creative_flight(self):
         await self.run_server(False, scenario="flight")
 
+    async def test_pick_and_place(self):
+        await self.run_server(False, scenario="pick")
+
     async def test_survival_mining(self):
         await self.run_server(False, scenario="mining")
 
@@ -471,6 +474,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "pick":
+            async with asyncio.timeout(6):
+                await self.pick_and_place(reliable, rx)
         if scenario == "flight":
             async with asyncio.timeout(6):
                 await self.creative_flight(reliable, rx, actor)
@@ -550,6 +556,31 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def pick_and_place(self, reliable, rx):
+        # Pick grass at (3,3,0). The server selects its first empty slot.
+        send(reliable, bytes([0x22, 6, 6, 0, 0, 8]))
+        while True:
+            slots = [body for pid, body in packets(await batch(rx)) if pid == 0x32]
+            if slots:
+                self.assertEqual(slots[0][:4], bytes(4))
+                wrapper = slots[0][4:]
+                stream = BytesIO(wrapper)
+                self.assertEqual(struct.unpack("<hH", stream.read(4))[1], 1)
+                self.assertEqual(read_uint(stream), 0)
+                self.assertEqual(stream.read(1), bytes([1]))
+                self.assertGreater(read_uint(stream), 0)
+                self.assertEqual(read_uint(stream), 17307)
+                break
+        # Place with the returned stack, using the authoritative selected slot.
+        header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 6, 6, 0, 1, 0, 0])
+        click = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+        send(reliable, header + wrapper + click + uint(17307) + bytes([1, 0]))
+        while True:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x15:
+                    self.assertEqual(body, bytes([6, 8, 0]) + uint(17307) + bytes([3, 0]))
+                    return
 
     async def creative_flight(self, reliable, rx, actor):
         pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)

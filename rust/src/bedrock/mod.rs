@@ -818,6 +818,7 @@ impl<'a> Session<'a> {
                         inv.acknowledge_close(self.actor, window, kind, &mut output)
                     })?;
                 }
+                0x22 if self.playing() => self.pick_block(&mut r, &mut output)?,
                 0x1e if self.playing() => self.transaction(&mut r, &mut output)?,
                 0x24 if self.playing() => self.action(&mut r, &mut output)?,
                 0x138 if self.player.is_some() => {
