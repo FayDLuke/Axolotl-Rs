@@ -7,7 +7,7 @@ mod life;
 mod navigation;
 mod network;
 mod riding;
-pub(super) use riding::SEAT;
+pub(super) use riding::{RIDER_OFFSET, SEAT};
 mod spawning;
 mod storage;
 #[cfg(test)]

@@ -5,6 +5,9 @@ use crate::bedrock::{wire::Packet, world::EYE_HEIGHT};
 use uuid::Uuid;
 
 pub(in crate::bedrock) const SEAT: f32 = 0.63;
+// Entity.getMountedOffset in PowerNukkitX adds the seated player's eye
+// offset to the pig seat. Physics still uses the seat above the pig's feet.
+pub(in crate::bedrock) const RIDER_OFFSET: f32 = SEAT + EYE_HEIGHT * 0.75308642;
 pub(super) const STICK: &str = "minecraft:carrot_on_a_stick";
 
 #[derive(Default)]

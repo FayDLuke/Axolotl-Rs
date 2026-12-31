@@ -288,7 +288,10 @@ impl Session<'_> {
             && block.is_some_and(|block| {
                 !self.game.animals.occupies(target, block)
                     && self.game.allow_block(player, target, block, true)
-                    && terrain.change(target, AIR, block)
+                    && match &hand.stack.packed {
+                        Some(contents) => terrain.move_shulker(target, block, contents, true),
+                        None => terrain.change(target, AIR, block),
+                    }
             })
         {
             self.game.emit(
@@ -296,7 +299,7 @@ impl Session<'_> {
                 super::world_event::Kind::Sound("place"),
                 hand.stack.item.block as i32,
             );
-            if player.mode == GameMode::Survival {
+            if player.mode == GameMode::Survival || hand.stack.packed.is_some() {
                 let inventory = std::sync::Arc::make_mut(&mut player.inventory);
                 inventory.consume_held();
                 out.push(inventory.slot_packet(hand.slot as usize));

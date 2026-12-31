@@ -1,6 +1,6 @@
 //! Sparse edits on top of the flat generator. Encode only modified subchunks.
 mod storage;
-use super::inventory::containers::{Contents, EMPTY};
+use super::inventory::containers::{Container, Contents, EMPTY};
 type Containers = HashMap<Pos, Arc<Contents>>;
 use super::environment::Environment;
 use super::{
@@ -226,16 +226,50 @@ impl Terrain {
 
     // Validate all affected positions before writing either half of a door.
     pub(super) fn change_all(&self, edits: &[(Pos, i32, i32)]) -> bool {
+        self.edit(edits, None)
+    }
+
+    // Only this single-block transaction may detach or restore nonempty storage.
+    // The caller holds the players lock, just like container transfers. Keep
+    // the chunk locked across both writes so world saves see one snapshot.
+    pub(super) fn move_shulker(
+        &self,
+        pos: Pos,
+        block: i32,
+        contents: &Arc<Contents>,
+        placing: bool,
+    ) -> bool {
+        if Container::at(block) != Some(Container::Shulker) || contents.empty() {
+            return false;
+        }
+        if placing {
+            self.edit(&[(pos, AIR, block)], Some((&EMPTY, contents)))
+        } else {
+            self.edit(&[(pos, block, AIR)], Some((contents, &EMPTY)))
+        }
+    }
+
+    fn edit(
+        &self,
+        edits: &[(Pos, i32, i32)],
+        storage: Option<(&Arc<Contents>, &Arc<Contents>)>,
+    ) -> bool {
         let mut chunks = self.chunks.lock().unwrap();
         for (i, &(pos, expected, new)) in edits.iter().enumerate() {
             if !(-64..320).contains(&pos[1])
                 || new == expected
                 || edits[..i].iter().any(|e| e.0 == pos)
                 || lookup(chunks.get(&coords(pos)), pos) != expected
-                || !self.container(pos).empty()
+                || match storage {
+                    Some((before, _)) => !Arc::ptr_eq(&self.container(pos), before),
+                    None => !self.container(pos).empty(),
+                }
             {
                 return false;
             }
+        }
+        if let Some((_, after)) = storage {
+            self.set_container(edits[0].0, after.clone());
         }
         for &(pos, expected, new) in edits {
             let coord = coords(pos);

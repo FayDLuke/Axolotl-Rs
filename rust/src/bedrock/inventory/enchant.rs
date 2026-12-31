@@ -116,25 +116,42 @@ impl Item {
         Ok(())
     }
     // ItemStackExtraData embeds little-endian NBT. The .dat serializer uses big endian.
-    pub(super) fn write_extra(&self, packet: &mut Packet) {
+    pub(super) fn write_extra(&self, packet: &mut Packet, packed: Option<&super::Contents>) {
         if !self.creative_extra.is_empty() {
             packet.bytes(self.creative_extra);
             return;
         }
         let shield = self.equipment_name() == Some("minecraft:shield");
-        let Some(tag) = self.tag() else {
+        let tag = self.tag();
+        if tag.is_none() && packed.is_none() {
             packet.bytes(if shield { &[0; 18] } else { &[0; 10] });
             return;
-        };
-        let mut extra = vec![0xff, 0xff, 1, 10, 0, 0];
-        if tag.damage > 0 {
-            extra.extend_from_slice(b"\x03\x06\0Damage");
-            extra.extend_from_slice(&tag.damage.to_le_bytes());
         }
-        if !tag.ench.is_empty() {
+        let mut extra = vec![0xff, 0xff, 1, 10, 0, 0];
+        if let Some(tag) = tag {
+            tag.write_fields(&mut extra);
+        }
+        if let Some(contents) = packed {
+            contents.write_items(&mut extra);
+        }
+        extra.extend_from_slice(&[0; 9]); // end compound, empty canPlaceOn and canDestroy
+        if shield {
+            extra.extend_from_slice(&[0; 8]);
+        }
+        packet.bytes(&extra);
+    }
+}
+
+impl Tag {
+    pub(super) fn write_fields(self, extra: &mut Vec<u8>) {
+        if self.damage > 0 {
+            extra.extend_from_slice(b"\x03\x06\0Damage");
+            extra.extend_from_slice(&self.damage.to_le_bytes());
+        }
+        if !self.ench.is_empty() {
             extra.extend_from_slice(b"\x09\x04\0ench\x0a");
-            extra.extend_from_slice(&(tag.ench.len() as i32).to_le_bytes());
-            for entry in tag.ench {
+            extra.extend_from_slice(&(self.ench.len() as i32).to_le_bytes());
+            for entry in self.ench {
                 extra.extend_from_slice(b"\x02\x02\0id");
                 extra.extend_from_slice(&entry.id.to_le_bytes());
                 extra.extend_from_slice(b"\x02\x03\0lvl");
@@ -142,11 +159,6 @@ impl Item {
                 extra.push(0);
             }
         }
-        extra.extend_from_slice(&[0; 9]); // end compound, empty canPlaceOn and canDestroy
-        if shield {
-            extra.extend_from_slice(&[0; 8]);
-        }
-        packet.bytes(&extra);
     }
 }
 
@@ -158,7 +170,7 @@ impl Inventory {
             .into_iter()
             .chain(ARMOR..OFFHAND)
             .filter(|&i| {
-                let stack = self.slots[i];
+                let stack = &self.slots[i];
                 stack.count != 0
                     && stack.item.level("mending") != 0
                     && (stack.item.tool().is_some() || stack.item.armor().is_some())

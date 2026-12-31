@@ -82,7 +82,7 @@ pub(super) fn metadata(
     if state.riding {
         p.raw(&[56, 8, 8]);
         p.float(0.);
-        p.float(super::mobs::SEAT);
+        p.float(super::mobs::RIDER_OFFSET);
         p.float(0.);
     }
     if include_death {

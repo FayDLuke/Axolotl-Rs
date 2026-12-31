@@ -18,11 +18,11 @@ impl Inventory {
             None if finite => return Ok(()),
             None => main.iter().position(|s| s.count == 0).unwrap_or(held),
         };
-        let picked = existing.map_or_else(|| Stack::loose(item, 1), |i| self.slots[i]);
+        let picked = existing.map_or_else(|| Stack::loose(item, 1), |i| self.slots[i].clone());
         let target = if destination < 9 { destination } else { held };
         let mut changes = Vec::with_capacity(2);
         if destination >= 9 {
-            changes.push((destination, self.slots[held]));
+            changes.push((destination, self.slots[held].clone()));
         }
         if existing.is_none() || destination >= 9 {
             changes.push((target, picked));
@@ -101,7 +101,7 @@ mod tests {
         inv.apply_command(Change::Give(grass, 17)).unwrap();
         inv.selected = 3;
         let mut out = vec![];
-        let before = inv.slots;
+        let before = inv.slots.clone();
         let next = inv.next_id;
         inv.next_id = i32::MAX - 1;
         assert!(inv.pick(grass, true, 1, &mut out).is_err());

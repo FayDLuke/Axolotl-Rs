@@ -508,8 +508,8 @@ impl Slot {
                 game.terrain.change_all(&action.edits)
             }
         };
-        let ok = if let Some(stack) = action.drop {
-            game.spawn_loot(center, &[stack], 0, apply)
+        let ok = if let Some(stack) = &action.drop {
+            game.spawn_loot(center, std::slice::from_ref(stack), 0, apply)
         } else {
             apply()
         };
@@ -570,6 +570,52 @@ mod tests {
     fn click(slot: &mut Slot, game: &Game, at: Pos) -> bool {
         let [x, y, z] = at;
         slot.activate(game, at, [x, y + 1, z], 1, false, &mut vec![])
+    }
+
+    #[test]
+    fn switches_keep_the_clicked_face_through_activation_and_release() -> anyhow::Result<()> {
+        play(|game, player| {
+            let pos = [1, 4, 1];
+            for (face, yaw, direction) in [
+                (0, 0., "down_north_south"),
+                (0, -90., "down_east_west"),
+                (1, 180., "up_north_south"),
+                (1, 90., "up_east_west"),
+                (2, 90., "north"),
+                (3, 0., "south"),
+                (4, 180., "west"),
+                (5, -90., "east"),
+            ] {
+                let orient = |name| {
+                    states::orient(Item::by_name(name).unwrap().block as i32, face, 0.5, yaw)
+                };
+                let lever = orient("lever");
+                assert_eq!(states::get(lever, "lever_direction"), Some(direction));
+                assert!(game.terrain.change(pos, AIR, lever));
+                assert!(click(player, game, pos));
+                assert_eq!(game.terrain.get(pos), set(lever, "open_bit", 1).unwrap());
+                assert!(click(player, game, pos));
+                assert!(game.terrain.change(pos, lever, AIR));
+                for (name, ticks) in [
+                    ("wooden_button", 30),
+                    ("stone_button", 20),
+                    ("cherry_button", 30),
+                ] {
+                    let button = orient(name);
+                    assert_eq!(number(button, "facing_direction"), Some(face));
+                    assert!(game.terrain.change(pos, AIR, button));
+                    assert!(click(player, game, pos));
+                    assert_eq!(
+                        game.terrain.get(pos),
+                        set(button, "button_pressed_bit", 1).unwrap()
+                    );
+                    for _ in 0..ticks {
+                        game.tick_blocks(std::iter::empty());
+                    }
+                    assert!(game.terrain.change(pos, button, AIR));
+                }
+            }
+        })
     }
 
     #[test]

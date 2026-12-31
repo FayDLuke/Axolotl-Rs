@@ -87,9 +87,9 @@ async def batch(queue):
     raise ValueError("unknown compression")
 
 
-def read_uint(stream):
+def read_uint(stream, max_bytes=5):
     value = 0
-    for i in range(5):
+    for i in range(max_bytes):
         b = stream.read(1)
         if not b:
             raise ValueError("truncated varint")
@@ -675,8 +675,19 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             pass
         send(reliable, use + bytes(32))
         link = uint(pig * 2) + uint(actor * 2)
-        while (0x29, link + bytes([1, 1, 1]) + bytes(4)) not in packets(await batch(rx)):
-            pass
+        linked = seated = False
+        while not (linked and seated):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x29 and body == link + bytes([1, 1, 1]) + bytes(4):
+                    linked = True
+                if pid == 0x27 and body.startswith(uint(actor) + bytes([2, 0, 7, 7])):
+                    stream = BytesIO(body[len(uint(actor)) + 4:])
+                    self.assertTrue((read_uint(stream, 10) >> 1) & (1 << 2))
+                    self.assertEqual(stream.read(3), bytes([56, 8, 8]))
+                    x, y, z = struct.unpack("<3f", stream.read(12))
+                    self.assertEqual((x, z), (0, 0))
+                    self.assertAlmostEqual(y, 1.85, places=5)
+                    seated = True
         proc.stdin.write(b"give Interop carrot_on_a_stick 1\n")
         await proc.stdin.drain()
         positions = []
@@ -873,7 +884,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         for i, (name, item_id, ui) in enumerate([
                 ("chest", 54, 7), ("ender_chest", 130, 7), ("red_shulker_box", -626, 30)]):
             wrapper = await give(name, item_id)
-            x = 2 + i
+            x = 1 if ui == 30 else 2 + i
 
             def click(y, held, block):
                 header = bytes([0x1e, 0, 0, 2, 0, 0, 1, x * 2, y * 2, 0, 1, 0, 0])
@@ -904,6 +915,43 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(contents[2:6], struct.pack("<hH", 306, 1))
                 send(reliable, bytes([0x2f, window, 0, 0]))
                 self.assertEqual(await receive(0x2f), bytes([window, 0, 0]))
+
+            if ui == 30:
+                # Break the filled box in Creative, pick it up, then place it once.
+                proc.stdin.write(b"gamemode creative Interop\n")
+                await proc.stdin.drain()
+                await receive(0x3e, bytes([2]))
+                pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+                actions = bytes([1, 1, 52, x * 2, 8, 0, 2])
+                send(reliable, uint(0x90) + pose + bytes(27) + actions + bytes(30))
+                await receive(0x15, bytes([x * 2, 8, 0]) + uint(19888))
+                hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item_id, 1))
+                packed = hand[len(uint(actor)):-3]
+                self.assertIn(b"Items\x0a\x01\0\0\0", packed)
+                self.assertIn(b"minecraft:diamond", packed)
+                click(3, packed, 17307)
+                self.assertEqual((await receive(0x32, bytes(4)))[4:8], bytes(4))
+                click(4, empty, block)
+                contents = await receive(0x31, bytes([window + 1, 27]))
+                self.assertEqual(contents[2:6], struct.pack("<hH", 306, 1))
+                send(reliable, bytes([0x2f, window + 1, 0, 0]))
+                await receive(0x2f)
+
+                # A Survival harvest replaces the ordinary pickaxe drop with
+                # one packed box. Wait for the server to finish mining.
+                proc.stdin.write(b"gamemode survival Interop\n")
+                await proc.stdin.drain()
+                await receive(0x3e, bytes([0]))
+                await give("diamond_pickaxe", 320)
+                start = bytes([1, 1, 0, x * 2, 8, 0, 2])
+                send(reliable, uint(0x90) + pose + bytes(27) + start + bytes(30))
+                await receive(0x19, uint(3601 * 2) + struct.pack("<3f", x, 4, 0))
+                send(reliable, uint(0x90) + pose + bytes(27) + actions + bytes(30))
+                dropped = BytesIO(await receive(0x0f))
+                read_uint(dropped)
+                read_uint(dropped)
+                self.assertEqual(dropped.read(4), struct.pack("<hH", item_id, 1))
+                self.assertIn(b"minecraft:diamond", dropped.read())
 
     async def drink_potion(self, proc, reliable, rx, actor):
         proc.stdin.write(b"give Interop strong_swiftness_potion\n")
