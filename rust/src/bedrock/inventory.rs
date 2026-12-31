@@ -1,11 +1,14 @@
 //! Bedrock InventoryManager and transactional stack requests for supported items.
 mod armor;
 mod commands;
+pub(super) mod containers;
+use containers::{Container, Contents, CAPACITY};
 mod crafting;
 mod enchant;
 mod equipment;
 mod pick;
 mod potion;
+mod vanilla;
 pub(super) use commands::Change;
 pub(super) use equipment::Kind;
 mod storage;
@@ -20,31 +23,38 @@ const CURSOR: usize = MAIN;
 const ARMOR: usize = CURSOR + 1;
 const OFFHAND: usize = ARMOR + 4;
 const GRID: usize = OFFHAND + 1;
-const SIZE: usize = GRID + 9;
+// Slots after PERSONAL are a session-local view, never owned by the player.
+const PERSONAL: usize = GRID + 9;
+const SIZE: usize = PERSONAL + CAPACITY;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
     pub(super) id: i16,
     pub(super) block: u32,
     pub(super) meta: u8,
+    creative_extra: &'static [u8],
     damage: u16,
     levels: [u8; 24],
 }
 
 fn catalog() -> Result<Vec<Item>> {
-    fn read(r: &mut Reader<'_>) -> Result<Item> {
+    fn read(r: &mut Reader<'static>) -> Result<Item> {
         let id = i16::try_from(r.int()?)?;
         let _count = r.take(2)?;
         let meta = u8::try_from(r.uint()?)?;
         let block = u32::try_from(r.int()?)?;
-        r.bytes()?;
+        let extra = r.bytes()?;
         let item = Item {
             id,
+            creative_extra: if extra.starts_with(&[0xff, 0xff, 1]) {
+                extra
+            } else {
+                &[]
+            },
             meta,
             block,
             ..Item::default()
         };
-        ensure!(item.valid_meta(), "invalid creative metadata");
         Ok(item)
     }
     let mut r = Reader(CREATIVE);
@@ -160,10 +170,15 @@ impl Slot {
             expected: i32::from_le_bytes(r.take(4)?.try_into()?),
         })
     }
-    fn index(self, table: bool) -> Result<usize> {
+    fn index(self, table: bool, container: Option<Container>) -> Result<usize> {
         match (self.container, self.slot) {
             (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
             (59, 0) => Ok(CURSOR),
+            (7, 0..=26) if container.is_some() => Ok(PERSONAL + self.slot as usize),
+            (30, 0..=26) if container == Some(Container::Shulker) => {
+                Ok(PERSONAL + self.slot as usize)
+            }
+            (13, _) if container.is_some() => anyhow::bail!("crafting grid not open"),
             (13, 32..=40) if table => Ok(GRID + self.slot as usize - 32),
             (13, 28..=31) if !table => Ok(GRID + self.slot as usize - 28),
             (6, 0..=3) => Ok(ARMOR + self.slot as usize),
@@ -256,6 +271,7 @@ impl Request {
 enum Window {
     Main,
     Workbench(super::Pos),
+    Storage(super::Pos, Container),
 }
 
 impl Window {
@@ -263,6 +279,7 @@ impl Window {
         match self {
             Self::Main => 255, // WindowTypes::INVENTORY (-1 on the wire)
             Self::Workbench(_) => 1,
+            Self::Storage(..) => 0,
         }
     }
 }
@@ -270,6 +287,8 @@ impl Window {
 #[derive(Clone)]
 pub struct Inventory {
     slots: [Stack; SIZE],
+    ender: std::sync::Arc<Contents>,
+    viewed: Option<std::sync::Arc<Contents>>,
     selected: u8,
     next_id: i32,
     open: Option<Window>,
@@ -281,6 +300,8 @@ impl Default for Inventory {
     fn default() -> Self {
         Self {
             slots: [Stack::default(); SIZE],
+            ender: Default::default(),
+            viewed: None,
             selected: 0,
             next_id: 1,
             open: None,
@@ -322,12 +343,13 @@ impl Inventory {
         true
     }
     pub(super) fn take_on_death(&mut self) -> Vec<Stack> {
+        self.forget_container();
         self.open = None;
         self.closing = None;
         self.deferred = None;
         self.selected = 0;
         // Empty the cursor as well and keep next_id monotonic across respawns.
-        self.slots
+        self.slots[..PERSONAL]
             .iter_mut()
             .filter(|s| s.count != 0)
             .map(std::mem::take)
@@ -348,6 +370,7 @@ impl Inventory {
         let first = match window {
             119 => OFFHAND,
             120 => ARMOR,
+            1..=100 => PERSONAL,
             _ => 0,
         };
         for slot in &self.slots[first..first + count] {
@@ -365,7 +388,7 @@ impl Inventory {
         if self.slots[CURSOR].count > 0 {
             out.push(self.slot_packet(CURSOR));
         }
-        if self.slots[GRID..].iter().any(|s| s.count > 0) {
+        if self.slots[GRID..PERSONAL].iter().any(|s| s.count > 0) {
             self.grid_packets(out);
         }
         out.push(Self::recipe_packet());
@@ -412,11 +435,16 @@ impl Inventory {
     ) -> Result<(Changes, Vec<Stack>)> {
         let mut dropped = Vec::new();
         ensure!(req.id < 0 && req.id & 1 != 0, "invalid stack request ID");
+        let container = self.container().map(|(_, kind)| kind);
+        ensure!(
+            container.is_none() || self.viewed.is_some(),
+            "stale container"
+        );
         let mut staged = self.slots;
         let mut updates = Changes::new();
         let mut changed = [false; SIZE];
         let mut check = |slot: Slot| -> Result<usize> {
-            let index = slot.index(self.table().is_some())?;
+            let index = slot.index(self.table().is_some(), container)?;
             let old = self.slots[index];
             ensure!(
                 old.id == slot.expected
@@ -436,7 +464,9 @@ impl Inventory {
         let mut craft: Option<crafting::Craft> = None;
         for action in &req.actions {
             match *action {
-                Action::Craft(id, reps, auto) if craft.is_none() && created.is_none() => {
+                Action::Craft(id, reps, auto)
+                    if container.is_none() && craft.is_none() && created.is_none() =>
+                {
                     craft = Some(crafting::Craft::begin(
                         id,
                         reps,
@@ -497,6 +527,9 @@ impl Inventory {
         for (index, slot) in staged.iter_mut().enumerate() {
             if !changed[index] {
                 continue;
+            }
+            if index >= PERSONAL && container == Some(Container::Shulker) {
+                ensure!(!slot.item.is_shulker(), "nested shulker box");
             }
             ensure!(slot.fits(index), "item in wrong equipment slot");
             slot.request = req.id;
@@ -587,7 +620,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 854);
+        assert_eq!(catalog()?.len(), 2256);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

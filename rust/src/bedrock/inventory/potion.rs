@@ -59,10 +59,6 @@ impl Item {
         })
     }
 
-    pub(super) fn valid_meta(self) -> bool {
-        self.meta == 0 || self.potion_effects().is_some()
-    }
-
     pub(in crate::bedrock) fn potion_effects(self) -> Option<&'static [Effect]> {
         if self.equipment_name() != Some("minecraft:potion") {
             return None;
@@ -84,7 +80,7 @@ mod tests {
         assert_eq!(Item::by_name("water_potion"), Some(water));
         assert_eq!(
             CATALOG.iter().filter(|item| item.id == water.id).count(),
-            43
+            49
         );
         for (meta, (alias, _)) in POTIONS.iter().enumerate() {
             let item = Item::by_name(alias).unwrap();

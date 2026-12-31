@@ -83,6 +83,8 @@ struct Data {
     xp_total: i32,
     selected_inventory_slot: i32,
     inventory: Vec<SavedStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ender_chest_inventory: Vec<SavedStack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     off_hand_item: Option<SavedStack>,
 }
@@ -246,11 +248,12 @@ impl Store {
             lifetime: data.xp_total,
         };
         ensure!(profile.xp.valid(), "invalid experience");
-        let inventory = Inventory::restore(
+        let mut inventory = Inventory::restore(
             data.selected_inventory_slot,
             data.inventory,
             data.off_hand_item,
         )?;
+        inventory.load_ender(data.ender_chest_inventory)?;
         profile.first = data.first;
         profile.mode = GameMode::from_id(data.mode);
         *profile.revision.get_mut().unwrap() = Some(Sha256::digest(&raw).into());
@@ -337,6 +340,7 @@ impl Slot {
             active_effects: self.effects.save(),
             selected_inventory_slot,
             inventory,
+            ender_chest_inventory: self.inventory.save_ender()?,
             off_hand_item,
         };
         profile.write(&data)
@@ -413,6 +417,7 @@ mod tests {
             motion: [0.0; 3],
             selected_inventory_slot: 5,
             inventory: vec![],
+            ender_chest_inventory: vec![],
             off_hand_item: None,
         };
         profile.write(&data)?;

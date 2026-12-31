@@ -317,9 +317,11 @@ impl Game {
                 slot.vitals.health = 1.0;
             }
             slot.validate_workbench(&self.terrain);
+            slot.validate_container(&self.terrain);
             slot.advance_mining(self);
             slot.animate_eating(self);
         }
+        self.tick_lids(players.values());
         self.tick_animals(&mut players);
         let mut drops = self.drops.0.lock().unwrap();
         let mut moving = Vec::new();
@@ -384,6 +386,7 @@ impl Session<'_> {
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         slot.validate_workbench(&self.game.terrain);
+        slot.validate_container(&self.game.terrain);
         let mut drops = self.game.drops.0.lock().unwrap();
         let capacity = if self.playing() && !slot.dead && slot.mode != GameMode::Spectator {
             (MAX_DROPS - drops.len()).min(32 - self.edits)
@@ -391,8 +394,9 @@ impl Session<'_> {
             0
         };
         let creative = self.playing() && !slot.dead && slot.mode == GameMode::Creative;
-        let (packet, thrown) =
-            Arc::make_mut(&mut slot.inventory).batch(requests, creative, capacity);
+        let inv = Arc::make_mut(&mut slot.inventory);
+        let (packet, thrown) = inv.batch(requests, creative, capacity);
+        inv.commit_container(&self.game.terrain);
         self.edits += thrown.len();
         for stack in thrown {
             let id = self.game.next_actor.fetch_add(1, Ordering::Relaxed);

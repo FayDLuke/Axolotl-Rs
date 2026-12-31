@@ -20,8 +20,8 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | entity | 77 | `bedrock/peers.rs` dan `bedrock/drops.rs` mengirim pemain, item dan orb XP. `bedrock/drops/merge.rs` menggabungkan tumpukan item di tanah. `bedrock/effects.rs` dan `bedrock/vitals.rs` memproses efek, HP dan rasa lapar | collision lengkap, interaksi efek lainnya, projectile, entity lain dan penyimpanan entity |
 | event | 152 | `plugins.rs` menyediakan QueryRegenerateEvent terbatas dan listener Rust untuk join, quit serta perubahan dan pembatalan chat. `bedrock/events.rs` menangani BlockBreak dan BlockPlace. Prioritas dan penanganan pembatalan berlaku per listener Rust | registrasi per event, event pemain lain dan world |
 | form | 2 | `bedrock/forms.rs` mengirim form, meminta penutupan dan memeriksa ID, ukuran serta kedalaman JSON sebelum callback plugin Rust | validasi isi spesifik oleh plugin, API PHAR |
-| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, Pick Block (`bedrock/inventory/pick.rs`), kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor dan totem di offhand | item offhand lain dan container lainnya |
-| item | 154 | `bedrock/inventory/` menangani subset item blok, buku, alat, armor, totem, durability, suara alat patah, pemakaian dan pecahnya armor serta tag enchantment. `bedrock/food.rs` menangani 39 makanan, susu dan 43 varian potion minum (`bedrock/inventory/potion.rs`) | splash dan lingering potion, makanan lainnya, efek enchantment lengkap, NBT khusus |
+| inventory | 35 | `bedrock/inventory.rs` menangani transaksi stack, hotbar, Pick Block (`bedrock/inventory/pick.rs`), kursor, inventory utama, buka-tutup inventory pribadi dan crafting table, armor, totem di offhand, chest, ender chest dan shulker 27 slot (`bedrock/inventory/containers.rs`) | double chest, shulker portabel, item offhand lain dan container lainnya |
+| item | 154 | `bedrock/inventory/` memuat 2.109 ID dan 2.256 entri Creative, termasuk item blok, buku, alat, armor, totem, durability, suara alat patah, pemakaian dan pecahnya armor serta tag enchantment. `bedrock/food.rs` menangani 39 makanan, susu dan 43 varian potion minum (`bedrock/inventory/potion.rs`) | splash dan lingering potion, makanan lainnya, efek enchantment lengkap, NBT khusus |
 | lang | 3 | Klien menerjemahkan pesan kematian dari kunci upstream | kamus di server, terjemahan lain dan pemilihan bahasa |
 | network | 110 | `nethernet/`, `raknet.rs`, `network.rs`, `bedrock/` menangani NetherNet, RakNet 11, login terenkripsi dan Query | uji lintas klien, UPnP, packet handler lengkap |
 | permission | 14 | `bedrock/access.rs` memuat dan memperbarui ops, whitelist serta ban nama dan IP | attachment, inheritance, wildcard, izin per plugin |
@@ -37,7 +37,7 @@ Kolom pertama merujuk ke direktori dalam `src/` upstream. Baris `root` mencakup 
 | utils | 33 | utilitas Rust tersebar di modul pemakai | audit perilaku parser, filesystem dan utilitas yang diperlukan |
 | wizard | 1 | Belum tersedia | panduan instalasi awal |
 | world | 278 | `bedrock/world.rs`, `bedrock/environment.rs`, `bedrock/terrain/` serta `bedrock/particles.rs` menyediakan waktu, difficulty, partikel, world flat, streaming chunk dan penyimpanan LevelDB | generator upstream lainnya, lighting, provider lama, multiworld, simpan dan bongkar entity |
-| generated | 15 | `../tools/registries.py` dan data protocol 2259 | seluruh registry item, blok, efek, enchantment, biome, bahasa dan konfigurasi |
+| generated | 15 | `../tools/registries.py` dan data protocol 2259 | mekanik khusus item, registry blok, efek, enchantment, biome, bahasa dan konfigurasi |
 
 ## Perintah bawaan
 

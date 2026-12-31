@@ -1,0 +1,395 @@
+//! One 27-slot window per viewer. Stack network IDs and prediction IDs are local
+//! to a session. Only item/count pairs cross into shared world storage.
+use super::{Inventory, Item, Packet, SavedStack, Stack, Window, PERSONAL};
+use crate::bedrock::{world::AIR, Pos, Slot, Terrain};
+use crate::config::GameMode;
+use anyhow::{ensure, Context, Result};
+use std::sync::{Arc, LazyLock};
+
+pub(super) const CAPACITY: usize = 27;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::bedrock) enum Container {
+    Chest,
+    Ender,
+    Shulker,
+}
+
+impl Item {
+    pub(super) fn is_shulker(self) -> bool {
+        self.vanilla_name()
+            .is_some_and(|s| s.ends_with("_shulker_box") || s == "minecraft:shulker_box")
+    }
+}
+
+impl Container {
+    pub(in crate::bedrock) fn at(block: i32) -> Option<Self> {
+        let (item, name) = Item::by_block(block)?;
+        match name {
+            "chest" | "trapped_chest" => Some(Self::Chest),
+            _ if name.ends_with("copper_chest") => Some(Self::Chest),
+            "ender_chest" => Some(Self::Ender),
+            _ if item.is_shulker() => Some(Self::Shulker),
+            _ => None,
+        }
+    }
+
+    pub(in crate::bedrock) fn accessible(self, terrain: &Terrain, [x, y, z]: Pos) -> bool {
+        // Placed shulkers currently face up. The flat world treats solid blocks as cubes.
+        y == 319 || terrain.get([x, y + 1, z]) == AIR
+    }
+}
+
+#[derive(Default)]
+pub(in crate::bedrock) struct Contents([Stack; CAPACITY]);
+pub(in crate::bedrock) static EMPTY: LazyLock<Arc<Contents>> = LazyLock::new(Arc::default);
+
+impl Contents {
+    pub(in crate::bedrock) fn empty(&self) -> bool {
+        self.0.iter().all(|s| s.count == 0)
+    }
+    pub(in crate::bedrock) fn save(&self) -> Result<Vec<SavedStack>> {
+        // Reuse the profile item codec, including durability, variants and enchantments.
+        let mut inv = Inventory::default();
+        inv.slots[..CAPACITY].copy_from_slice(&self.0);
+        Ok(inv.save()?.1)
+    }
+    pub(in crate::bedrock) fn load(saved: Vec<SavedStack>, kind: Container) -> Result<Arc<Self>> {
+        let inv = Inventory::restore(0, saved, None)?;
+        ensure!(
+            inv.slots[CAPACITY..].iter().all(|s| s.count == 0),
+            "container overflow"
+        );
+        let mut contents = Self::default();
+        contents.0.copy_from_slice(&inv.slots[..CAPACITY]);
+        ensure!(
+            kind != Container::Shulker || !contents.0.iter().any(|s| s.item.is_shulker()),
+            "nested shulker box"
+        );
+        Ok(Arc::new(contents))
+    }
+}
+
+impl Inventory {
+    pub(in crate::bedrock) fn save_ender(&self) -> Result<Vec<SavedStack>> {
+        if self.ender.empty() {
+            return Ok(vec![]);
+        }
+        self.ender.save()
+    }
+    pub(in crate::bedrock) fn load_ender(&mut self, items: Vec<SavedStack>) -> Result<()> {
+        self.ender = Contents::load(items, Container::Ender)?;
+        Ok(())
+    }
+    pub(in crate::bedrock) fn container(&self) -> Option<(Pos, Container)> {
+        match self.open {
+            Some(Window::Storage(pos, kind)) => Some((pos, kind)),
+            _ => None,
+        }
+    }
+    pub(super) fn forget_container(&mut self) {
+        self.viewed = None;
+        self.slots[PERSONAL..].fill(Stack::default());
+    }
+    pub(in crate::bedrock) fn open_container(
+        &mut self,
+        pos: Pos,
+        kind: Container,
+        terrain: &Terrain,
+        actor: u32,
+        out: &mut Vec<Packet>,
+    ) -> Result<()> {
+        self.request_window(Window::Storage(pos, kind), actor, out)?;
+        if self.container().is_some() {
+            self.refresh_container(terrain, out)?;
+        }
+        Ok(())
+    }
+    fn current(&self, terrain: &Terrain, pos: Pos, kind: Container) -> Arc<Contents> {
+        if kind == Container::Ender {
+            self.ender.clone()
+        } else {
+            terrain.container(pos)
+        }
+    }
+    fn refresh_container(&mut self, terrain: &Terrain, out: &mut Vec<Packet>) -> Result<()> {
+        let Some((pos, kind)) = self.container() else {
+            return Ok(());
+        };
+        let source = self.current(terrain, pos, kind);
+        if self
+            .viewed
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &source))
+        {
+            return Ok(());
+        }
+        let mut next_id = self.next_id;
+        let mut slots = source.0;
+        for s in &mut slots {
+            if s.count > 0 {
+                s.id = next_id;
+                s.request = 0;
+                next_id = next_id.checked_add(1).context("stack ID limit")?;
+            }
+        }
+        self.slots[PERSONAL..].copy_from_slice(&slots);
+        self.next_id = next_id;
+        self.viewed = Some(source);
+        out.push(self.contents(self.window, CAPACITY));
+        Ok(())
+    }
+
+    // Validation, staging and publishing all run under Game::players. A second
+    // viewer must receive the new snapshot before another request is accepted.
+    pub(in crate::bedrock) fn commit_container(&mut self, terrain: &Terrain) {
+        let Some((pos, kind)) = self.container() else {
+            return;
+        };
+        let Some(old) = &self.viewed else { return };
+        let slots = &self.slots[PERSONAL..];
+        if slots
+            .iter()
+            .zip(&old.0)
+            .all(|(a, b)| a.item == b.item && a.count == b.count)
+        {
+            return;
+        }
+        let next = Arc::new(Contents(std::array::from_fn(|i| Stack {
+            item: slots[i].item,
+            count: slots[i].count,
+            ..Stack::default()
+        })));
+        if kind == Container::Ender {
+            self.ender = next.clone();
+            self.viewed = Some(next);
+        } else {
+            self.viewed = Some(terrain.set_container(pos, next));
+        }
+    }
+}
+
+impl Slot {
+    pub(in crate::bedrock) fn validate_container(&mut self, terrain: &Terrain) {
+        let Some((pos, kind)) = self.inventory.container() else {
+            return;
+        };
+        if self.dead
+            || self.mode == GameMode::Spectator
+            || !self.pose.reaches(pos, 8.)
+            || Container::at(terrain.get(pos)) != Some(kind)
+            || !kind.accessible(terrain, pos)
+        {
+            let inv = Arc::make_mut(&mut self.inventory);
+            let _ = inv.close_inventory(self.actor, &mut Vec::new());
+            self.inventory_dirty = true;
+            let close = inv.begin_close(Window::Storage(pos, kind));
+            let _ = self.inbox.lock().unwrap().deliver(close, false);
+        } else {
+            let current = self.inventory.current(terrain, pos, kind);
+            if self
+                .inventory
+                .viewed
+                .as_ref()
+                .is_some_and(|old| !Arc::ptr_eq(old, &current))
+            {
+                Arc::make_mut(&mut self.inventory).forget_container();
+            }
+        }
+    }
+
+    pub(in crate::bedrock) fn sync_container(&mut self, terrain: &Terrain, out: &mut Vec<Packet>) {
+        self.validate_container(terrain);
+        if self.inventory.container().is_some() && self.inventory.viewed.is_none() {
+            let inv = Arc::make_mut(&mut self.inventory);
+            if inv.refresh_container(terrain, out).is_err() {
+                if let Some(window) = inv.open.take() {
+                    out.push(inv.begin_close(window));
+                }
+            }
+        }
+    }
+}
+
+impl crate::bedrock::Game {
+    pub(in crate::bedrock) fn tick_lids<'a>(&self, players: impl Iterator<Item = &'a Slot>) {
+        let current: std::collections::HashMap<_, _> = players
+            .filter(|slot| slot.active && !slot.dead)
+            .filter_map(|slot| slot.inventory.container())
+            .collect();
+        let mut previous = self.open_lids.lock().unwrap();
+        for (&pos, &kind) in previous.iter() {
+            if current.get(&pos) != Some(&kind) {
+                self.animate_lid(pos, kind, false);
+            }
+        }
+        for (&pos, &kind) in &current {
+            if previous.get(&pos) != Some(&kind) {
+                self.animate_lid(pos, kind, true);
+            }
+        }
+        *previous = current;
+    }
+    fn animate_lid(&self, pos: Pos, kind: Container, open: bool) {
+        use crate::bedrock::world_event::Kind;
+        let sound = match (kind, open) {
+            (Container::Chest, true) => "chest.open",
+            (Container::Chest, false) => "chest.closed",
+            (Container::Ender, true) => "enderchest.open",
+            (Container::Ender, false) => "enderchest.closed",
+            (Container::Shulker, true) => "shulkerbox.open",
+            (Container::Shulker, false) => "shulkerbox.closed",
+        };
+        let center = pos.map(|n| n as f32 + 0.5);
+        self.emit(center, Kind::Lid(pos), i32::from(open));
+        self.emit(center, Kind::Sound(sound), -1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bedrock::{
+        inventory::{Action, Change, Request, Slot as Target},
+        Game, Player,
+    };
+    const POS: Pos = [2, 4, 0];
+
+    fn transfer(take: bool, expected: i32, ui: u8) -> Request {
+        let hand = Target {
+            container: 12,
+            slot: 0,
+            expected: if take { 0 } else { expected },
+        };
+        let storage = Target {
+            container: ui,
+            slot: 0,
+            expected: if take { expected } else { 0 },
+        };
+        let (from, to) = if take {
+            (storage, hand)
+        } else {
+            (hand, storage)
+        };
+        Request {
+            id: -1,
+            actions: vec![Action::Transfer(1, from, to)],
+        }
+    }
+    fn deposit(inv: &mut Inventory, terrain: &Terrain, name: &str, ui: u8) -> Result<()> {
+        inv.apply_command(Change::Give(Item::by_name(name).unwrap(), 1))
+            .unwrap();
+        inv.apply(&transfer(false, inv.hand().stack.id, ui), false)?;
+        inv.commit_container(terrain);
+        Ok(())
+    }
+
+    #[test]
+    fn ender_storage_is_private_and_survives_death_and_reload() -> Result<()> {
+        let world = Terrain::default();
+        let mut a = Inventory::default();
+        let mut b = Inventory::default();
+        a.open_container(POS, Container::Ender, &world, 1, &mut vec![])?;
+        deposit(&mut a, &world, "strong_healing_potion", 7)?;
+        assert!(world.container(POS).empty());
+        b.open_container(POS, Container::Ender, &world, 2, &mut vec![])?;
+        assert_eq!(b.slots[PERSONAL].count, 0);
+        assert!(a.save()?.1.is_empty());
+        assert!(a.take_on_death().is_empty());
+        let mut rejoined = Inventory::default();
+        rejoined.load_ender(a.save_ender()?)?;
+        rejoined.open_container([4, 4, 0], Container::Ender, &world, 3, &mut vec![])?;
+        let id = rejoined.slots[PERSONAL].id;
+        rejoined.apply(&transfer(true, id, 7), false)?;
+        rejoined.commit_container(&world);
+        assert_eq!(
+            rejoined.hand().stack.item,
+            Item::by_name("strong_healing_potion").unwrap()
+        );
+        assert!(rejoined.save_ender()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_chest_rejects_stale_view_and_closes_out_of_reach() -> Result<()> {
+        let game = Game::new(&crate::config::Settings::parse("gamemode=survival").unwrap())?;
+        let player = Arc::new(Player {
+            name: "Builder".into(),
+            uuid: uuid::Uuid::nil(),
+            skin: vec![],
+            xuid: String::new(),
+        });
+        game.reserve(&player, "127.0.0.1".parse()?, Default::default())?;
+        let mut players = game.players.lock().unwrap();
+        let p = players.get_mut(&player.uuid).unwrap();
+        let world = &game.terrain;
+        let block = Item::by_name("chest").unwrap().block as i32;
+        assert!(world.change(POS, AIR, block));
+        let mut a = Inventory::default();
+        a.open_container(POS, Container::Chest, world, 1, &mut vec![])?;
+        deposit(&mut a, world, "diamond", 7)?;
+        assert!(!world.change(POS, block, AIR));
+        Arc::make_mut(&mut p.inventory).open_container(
+            POS,
+            Container::Chest,
+            world,
+            2,
+            &mut vec![],
+        )?;
+        let stale = p.inventory.slots[PERSONAL].id;
+        a.apply(&transfer(true, a.slots[PERSONAL].id, 7), false)?;
+        a.commit_container(world);
+        p.validate_container(world);
+        assert!(Arc::make_mut(&mut p.inventory)
+            .apply(&transfer(true, stale, 7), false)
+            .is_err());
+        let mut packets = vec![];
+        p.sync_container(world, &mut packets);
+        assert_eq!(packets[0].0[..3], [0x31, 2, 27]);
+        assert_eq!(p.inventory.slots[PERSONAL].count, 0);
+        p.pose.position[0] = 30.;
+        p.validate_container(world);
+        assert!(p.inventory.container().is_none());
+        assert!(world.change(POS, block, AIR));
+        Ok(())
+    }
+
+    #[test]
+    fn shulker_nesting_fails_atomically_and_contents_survive_restart() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("container-{}", getrandom::u64().unwrap()));
+        let block = Item::by_name("red_shulker_box").unwrap().block as i32;
+        {
+            let mut world = Terrain::default();
+            world.attach(&path, "flat")?;
+            assert!(world.change(POS, AIR, block));
+            let mut inv = Inventory::default();
+            inv.open_container(POS, Container::Shulker, &world, 1, &mut vec![])?;
+            assert!(deposit(&mut inv, &world, "blue_shulker_box", 30).is_err());
+            assert_eq!(inv.hand().stack.count, 1);
+            assert!(world.container(POS).empty());
+            inv.apply_command(Change::Clear(None, -1)).unwrap();
+            deposit(&mut inv, &world, "diamond_sword", 30)?;
+            assert_eq!(world.save()?, 1);
+        }
+        {
+            let mut world = Terrain::default();
+            world.attach(&path, "flat")?;
+            let mut inv = Inventory::default();
+            inv.open_container(POS, Container::Shulker, &world, 2, &mut vec![])?;
+            assert_eq!(
+                inv.slots[PERSONAL].item,
+                Item::by_name("diamond_sword").unwrap()
+            );
+            inv.apply(&transfer(true, inv.slots[PERSONAL].id, 30), false)?;
+            inv.commit_container(&world);
+            assert_eq!(world.save()?, 1);
+        }
+        {
+            let mut world = Terrain::default();
+            world.attach(&path, "flat")?;
+            assert!(world.container(POS).empty());
+            assert!(world.change(POS, block, AIR));
+        }
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+}

@@ -264,6 +264,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_survival_mining(self):
         await self.run_server(False, scenario="mining")
 
+    async def test_storage_windows(self):
+        await self.run_server(False, scenario="storage")
+
     async def test_milk_bucket(self):
         await self.run_server(False, scenario="milk")
 
@@ -300,7 +303,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "potion", "death", "animals", "breeding", "riding") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -539,6 +542,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "flight":
             async with asyncio.timeout(6):
                 await self.creative_flight(reliable, rx, actor)
+        if scenario == "storage":
+            async with asyncio.timeout(15):
+                await self.storage_windows(proc, reliable, rx, actor)
         if scenario == "potion":
             async with asyncio.timeout(7):
                 await self.drink_potion(proc, reliable, rx, actor)
@@ -805,6 +811,54 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     marker = True
                 elif pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
                     respawned = True
+
+    async def storage_windows(self, proc, reliable, rx, actor):
+        async def receive(pid, prefix=b""):
+            while True:
+                for code, body in packets(await batch(rx)):
+                    if code == pid and body.startswith(prefix):
+                        return body
+
+        async def give(name, item_id):
+            proc.stdin.write(f"give Interop {name} 1\n".encode())
+            await proc.stdin.drain()
+            hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item_id, 1))
+            return hand[len(uint(actor)):-3]
+
+        for i, (name, item_id, ui) in enumerate([
+                ("chest", 54, 7), ("ender_chest", 130, 7), ("red_shulker_box", -626, 30)]):
+            wrapper = await give(name, item_id)
+            x = 2 + i
+
+            def click(y, held, block):
+                header = bytes([0x1e, 0, 0, 2, 0, 0, 1, x * 2, y * 2, 0, 1, 0, 0])
+                hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+                send(reliable, header + held + hit + uint(block) + bytes([1, 0]))
+
+            state = BytesIO(wrapper[6:])
+            read_uint(state)  # stack network ID
+            block = read_uint(state)
+            self.assertGreater(block, 0)
+            click(3, wrapper, 17307)
+            empty = (await receive(0x32, bytes(4)))[4:]
+            self.assertEqual(empty[:4], bytes(4))
+            for attempt in range(2):
+                click(4, empty, block)
+                window = 2 + i * 2 + attempt
+                contents = await receive(0x31, bytes([window, 27]))
+                if not attempt:
+                    self.assertEqual(contents[2:6], bytes(4))
+                    diamond = await give("diamond", 306)
+                    stack_id = read_uint(BytesIO(diamond[6:])) >> 1
+                    action = bytes([1, 1, 1, 12, 0, 0]) + struct.pack("<i", stack_id)
+                    action += bytes([ui, 0, 0]) + bytes(4)
+                    send(reliable, uint(0x93) + bytes([1, 1 + i * 4, 1]) + action + bytes(5))
+                    response = await receive(0x94)
+                    self.assertEqual(response[:3], bytes([1, 0, 1 + i * 4]))
+                else:
+                    self.assertEqual(contents[2:6], struct.pack("<hH", 306, 1))
+                send(reliable, bytes([0x2f, window, 0, 0]))
+                self.assertEqual(await receive(0x2f), bytes([window, 0, 0]))
 
     async def drink_potion(self, proc, reliable, rx, actor):
         proc.stdin.write(b"give Interop strong_swiftness_potion\n")
