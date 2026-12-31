@@ -328,6 +328,21 @@ impl Game {
         if parts.next().is_some() {
             return Err(USAGE);
         }
+        self.spawn_animal(species, position)
+    }
+
+    pub(super) fn spawn_egg(&self, name: &str, [x, y, z]: Pos) -> bool {
+        let species = match name {
+            "cow_spawn_egg" => Species::Cow,
+            "pig_spawn_egg" => Species::Pig,
+            "sheep_spawn_egg" => Species::Sheep,
+            _ => return false,
+        };
+        self.spawn_animal(species, [x as f32 + 0.5, y as f32, z as f32 + 0.5])
+            .is_ok()
+    }
+
+    fn spawn_animal(&self, species: Species, position: Point) -> Result<String, &'static str> {
         let animal = Animal::new(species, position);
         let mut animals = self.animals.actors.lock().unwrap();
         if !animal.clear(&self.terrain, position) {

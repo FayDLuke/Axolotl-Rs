@@ -11,6 +11,8 @@ pub(crate) enum Kind {
     Hoe,
     Shears,
     CarrotStick,
+    Igniter,
+    None,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Tool {
@@ -99,6 +101,9 @@ impl Item {
             })
         })
     }
+    pub(in crate::bedrock) fn identifier(self) -> Option<&'static str> {
+        self.vanilla_name()?.strip_prefix("minecraft:")
+    }
     pub(crate) fn equipment_name(self) -> Option<&'static str> {
         if self.block != 0 {
             return None;
@@ -108,6 +113,14 @@ impl Item {
     pub(super) fn tool(self) -> Option<Tool> {
         if self.block != 0 {
             return None;
+        }
+        if self.equipment_name() == Some("minecraft:flint_and_steel") {
+            return Some(Tool {
+                kind: Kind::Igniter,
+                durability: 65,
+                attack: 1,
+                speed: 1,
+            });
         }
         EQUIPMENT.get(&self.id)?.1
     }
@@ -153,7 +166,7 @@ impl Inventory {
             return false;
         };
         let cost = match (tool.kind, attack) {
-            (Kind::CarrotStick, _) => return false,
+            (Kind::CarrotStick, _) | (Kind::Igniter, true) => return false,
             (Kind::Sword, false) | (Kind::Axe | Kind::Pickaxe | Kind::Shovel, true) => 2,
             _ => 1,
         };

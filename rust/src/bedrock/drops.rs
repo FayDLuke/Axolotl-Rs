@@ -246,15 +246,9 @@ impl Game {
         Ok(())
     }
 
-    pub(super) fn harvest(
-        &self,
-        pos: super::Pos,
-        original: i32,
-        item: Option<Stack>,
-        xp: i32,
-    ) -> bool {
-        self.spawn_loot(pos.map(|n| n as f32 + 0.5), item.as_slice(), xp, || {
-            self.terrain.change(pos, original, AIR)
+    pub(super) fn harvest(&self, pos: super::Pos, original: i32, items: &[Stack], xp: i32) -> bool {
+        self.spawn_loot(pos.map(|n| n as f32 + 0.5), items, xp, || {
+            self.terrain.remove_block(pos, original)
         })
     }
 
@@ -263,7 +257,7 @@ impl Game {
     }
 
     // Reserve the entire drop before committing the block edit or animal interaction.
-    fn spawn_loot(
+    pub(super) fn spawn_loot(
         &self,
         pos: [f32; 3],
         items: &[Stack],
@@ -311,6 +305,7 @@ impl Game {
             slot.advance_mining(self);
             slot.animate_eating(self);
         }
+        self.tick_blocks(players.values());
         self.tick_lids(players.values());
         self.tick_animals(&mut players);
         let mut drops = self.drops.0.lock().unwrap();
@@ -447,7 +442,7 @@ mod tests {
         let block = Item::by_name("diamond_ore").unwrap().block as i32;
         assert!(game.terrain.change(pos, AIR, block));
         let gem = Item::by_name("diamond").unwrap();
-        let harvest = || game.harvest(pos, block, Some(Stack::loose(gem, 3)), 7);
+        let harvest = || game.harvest(pos, block, &[Stack::loose(gem, 3)], 7);
         {
             let mut drops = game.drops.0.lock().unwrap();
             for i in 1..MAX_DROPS {

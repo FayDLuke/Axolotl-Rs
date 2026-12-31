@@ -1,4 +1,5 @@
 //! Server-side block breaking for the flat world and mapped basic building blocks.
+mod catalog;
 mod resources;
 use super::{
     inventory::{Hand, Item, Kind},
@@ -79,9 +80,14 @@ impl Mining {
                         (60, Some(item), Kind::Axe)
                     }
                     _ => {
-                        let (ticks, product, rule) = resources::harvest(name, item, held)?;
-                        yield_rule = rule;
-                        (ticks, product, Kind::Pickaxe)
+                        if let Some((ticks, product, rule)) = resources::harvest(name, item, held) {
+                            yield_rule = rule;
+                            (ticks, product, Kind::Pickaxe)
+                        } else {
+                            let (ticks, product, kind, rule) = catalog::harvest(name, item, held)?;
+                            yield_rule = rule;
+                            (ticks, product, kind)
+                        }
                     }
                 }
             }
@@ -192,8 +198,26 @@ impl Slot {
         if !game.allow_block(self, m.pos, m.original, false) {
             return false;
         }
-        let (stack, xp) = m.yield_rule.drops(m.product, m.hand.stack.item);
-        if !game.harvest(m.pos, m.original, stack, xp) {
+        let held = m.hand.stack.item;
+        let (mut items, xp) = if let resources::Yield::Special = m.yield_rule {
+            (catalog::drops(m.original, m.product, held), 0)
+        } else {
+            let (stack, xp) = m.yield_rule.drops(m.product, held);
+            (stack.into_iter().collect(), xp)
+        };
+        if let Some((partner, expected)) = game.terrain.dependent(m.pos, m.original) {
+            if !game.allow_block(self, partner, expected, false) {
+                return false;
+            }
+            if super::states::number(expected, "upper_block_bit").is_none() {
+                items.extend(catalog::drops(
+                    expected,
+                    Item::by_block(expected).map(|v| v.0),
+                    held,
+                ));
+            }
+        }
+        if !game.harvest(m.pos, m.original, &items, xp) {
             return false;
         }
         self.swings = self.swings.wrapping_add(1);
@@ -300,7 +324,10 @@ impl Session<'_> {
             GameMode::Creative => {
                 block != world::AIR
                     && self.game.allow_block(slot, pos, block, false)
-                    && terrain.change(pos, block, world::AIR)
+                    && terrain
+                        .dependent(pos, block)
+                        .is_none_or(|(p, id)| self.game.allow_block(slot, p, id, false))
+                    && terrain.remove_block(pos, block)
             }
             GameMode::Survival => {
                 let Some(m) = slot.mining.filter(|m| m.pos == pos) else {
@@ -373,6 +400,26 @@ mod tests {
     };
     use crate::config::Settings;
     use std::sync::Arc;
+    #[test]
+    fn survival_mining_covers_the_placeable_inventory() {
+        let inv = Inventory::default();
+        let mut missing = Vec::new();
+        let mut count = 0;
+        for (id, name) in Item::block_names() {
+            let mining = Mining::start([0, 4, 0], id, 1, inv.hand());
+            if matches!(name, "minecraft:bedrock" | "minecraft:end_portal_frame") {
+                assert!(mining.is_none(), "{name}");
+            } else if let Some(m) = mining {
+                assert!(m.rate > 0. && m.rate.is_finite(), "{name}");
+                count += 1;
+            } else {
+                missing.push(name);
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(count, 1204);
+    }
+
     #[test]
     fn stone_harvest_and_silk_touch() {
         let stone = Item::by_name("stone").unwrap();
