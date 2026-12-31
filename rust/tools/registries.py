@@ -241,13 +241,14 @@ def creative(save_ids):
     ids = {name: items[name]["runtime_id"] for name in sorted(equipment)}
     (OUTPUT / "equipment.json").write_text(json.dumps(ids, indent=2) + "\n", encoding="utf8")
     states = {}
+    blocks = set(block_ids.values())
     data = read("canonical_block_states.nbt")
     nbt = Nbt(data, True)
     index = 0
     while nbt.tell() < len(data):
         fields = nbt.root()
         name = Nbt(fields[b"name"], True).text().decode()
-        if name in mapped:
+        if name in blocks:
             props = Nbt(fields[b"states"], True).compound()
             states[(name, tuple(sorted(props)))] = index
         index += 1
@@ -256,35 +257,34 @@ def creative(save_ids):
         if isinstance(entry, str):
             entry = {"name": entry}
         name = entry["name"]
-        # Only PotionTypeIds defined by Axolotl-PM are drinkable here.
-        if name == "minecraft:potion" and "nbt" not in entry:
-            meta = entry.get("meta", 0)
-            return (ids[name], 0, name, meta) if 0 <= meta <= 42 else None
-        if "nbt" in entry or "meta" in entry:
+        if name not in items:
             return None
-        if name in equipment:
-            return ids[name], 0, name, 0
+        item_id = items[name]["runtime_id"]
+        meta = entry.get("meta", 0)
+        extra = base64.b64decode(entry.get("nbt", ""))
         if name not in block_ids:
-            return None
+            return item_id, 0, name, meta, extra
         props = ()
         if "block_states" in entry:
             tag = Nbt(base64.b64decode(entry["block_states"]))
             assert tag.take(1) == b"\x0a" and not tag.text()
             props = tuple(sorted(tag.compound()))
         block_id = states.get((block_ids[name], props))
-        if block_id is None:
-            return None
-        return items[name]["runtime_id"], block_id, name, 0
+        # Some runtime items have a block counterpart but no placeable state.
+        assert block_id is not None or not props, name
+        return item_id, block_id or 0, name, meta, extra
 
     def stack(pair, icon=None):
         if not pair:
             return bytes(6)
-        extra = bytes(10)
+        item_id, block_id, name, meta, nbt = pair
+        extra = b"\xff\xff\x01" + nbt + bytes(8) if nbt else bytes(10)
         if icon is not None:
             key = b"___GroupBugWorkaround___"
             tag = b"\x03" + struct.pack("<H", len(key)) + key + struct.pack("<i", icon)
             extra = b"\xff\xff\x01\x0a\0\0" + tag + bytes(9)
-        item_id, block_id, _, meta = pair
+        if name == "minecraft:shield":
+            extra += bytes(8)  # ItemStackExtraDataShield::blockingTick
         return signed(item_id) + b"\x01\0" + uint(meta) + signed(block_id) + blob(extra)
 
     groups = []
@@ -304,7 +304,21 @@ def creative(save_ids):
                 if pair[1]:
                     save_ids[pair[1]] = pair[2]
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
-    recipes(set(save_ids.values()) | equipment, lookup, save_ids)
+    # Keep the existing recipe subset. Generic ingredients with metadata or
+    # NBT need recipe-specific matching before enabling more recipes.
+    recipe_blocks = {n for n in save_ids.values() if block_ids[n] in mapped}
+    recipes(recipe_blocks | equipment, lookup, save_ids)
+    sizes = json.loads((OUTPUT / "pnx_stacks.json").read_text())
+    def limit(name):
+        if name.endswith("_shulker_box"):
+            return sizes["minecraft:undyed_shulker_box"]
+        if name == "minecraft:bed":
+            return 1
+        return sizes.get(name, 64)
+
+    vanilla = {k: [v["runtime_id"], limit(k)] for k, v in items.items()}
+    (OUTPUT / "vanilla.json").write_text("{\n" + ",\n".join(
+        f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(vanilla.items())) + "\n}\n")
     print(f"Creative inventory: {len(entries)} items across {len(groups)} groups")
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
 
@@ -320,6 +334,8 @@ def recipes(supported, lookup, save_ids):
             result = recipe["output"][0]
             if isinstance(result, str):
                 result = {"name": result}
+            if "meta" in result or "nbt" in result:
+                continue
             output = lookup(result)
             if not output or output[2] not in supported or (output[1] and save_ids.get(output[1]) != output[2]):
                 continue

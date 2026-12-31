@@ -103,7 +103,7 @@ impl Item {
         if self.block != 0 {
             return None;
         }
-        EQUIPMENT.get(&self.id).map(|e| e.0)
+        self.vanilla_name()
     }
     pub(super) fn tool(self) -> Option<Tool> {
         if self.block != 0 {
@@ -112,20 +112,9 @@ impl Item {
         EQUIPMENT.get(&self.id)?.1
     }
     pub(in crate::bedrock) fn limit(self) -> u8 {
-        if self.equipment_name() == Some("minecraft:bucket") {
-            return 16;
-        }
-        if self.block != 0
-            || super::crafting::MATERIALS.contains(&self.id)
-            || matches!(
-                self.equipment_name(),
-                Some("minecraft:book" | "minecraft:bowl" | "minecraft:glass_bottle")
-            )
-        {
-            64
-        } else {
-            crate::bedrock::food::FOODS.get(&self.id).map_or(1, |f| f.2)
-        }
+        crate::bedrock::food::FOODS
+            .get(&self.id)
+            .map_or_else(|| self.vanilla_limit(), |f| f.2)
     }
     pub(crate) fn attack_points(self) -> f32 {
         f32::from(self.tool().map_or(1, |t| t.attack))

@@ -6,6 +6,7 @@ mod enchant;
 mod equipment;
 mod pick;
 mod potion;
+mod vanilla;
 pub(super) use commands::Change;
 pub(super) use equipment::Kind;
 mod storage;
@@ -27,24 +28,29 @@ pub struct Item {
     pub(super) id: i16,
     pub(super) block: u32,
     pub(super) meta: u8,
+    creative_extra: &'static [u8],
     damage: u16,
     levels: [u8; 24],
 }
 
 fn catalog() -> Result<Vec<Item>> {
-    fn read(r: &mut Reader<'_>) -> Result<Item> {
+    fn read(r: &mut Reader<'static>) -> Result<Item> {
         let id = i16::try_from(r.int()?)?;
         let _count = r.take(2)?;
         let meta = u8::try_from(r.uint()?)?;
         let block = u32::try_from(r.int()?)?;
-        r.bytes()?;
+        let extra = r.bytes()?;
         let item = Item {
             id,
+            creative_extra: if extra.starts_with(&[0xff, 0xff, 1]) {
+                extra
+            } else {
+                &[]
+            },
             meta,
             block,
             ..Item::default()
         };
-        ensure!(item.valid_meta(), "invalid creative metadata");
         Ok(item)
     }
     let mut r = Reader(CREATIVE);
@@ -587,7 +593,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 854);
+        assert_eq!(catalog()?.len(), 2256);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

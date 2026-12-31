@@ -1,3 +1,14 @@
+# Acuan item vanilla
+
+[PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876), karya kontributor PowerNukkitX dan Nukkit, dilisensikan dengan [LGPL-3.0](../LICENSE). [pnx_stacks.py](tools/pnx_stacks.py) mengadaptasi pemetaan `registry/ItemRegistry.java`, `item/ItemID.java`, aturan `Item.getMaxStackSize()`, definisi turunan di `item/`, pengecualian ember dan `BlockUndyedShulkerBox`. Hasilnya ada di [pnx_stacks.json](protocol/2259/pnx_stacks.json). Ekstraksi statis mengikuti deklarasi ukuran literal dan pewarisan kelas. Kelas yang tidak punya aturan khusus memakai 64. Generator Bedrock menerapkan ukuran shulker ke semua warna dan membatasi bed ke satu. Makanan tetap mengikuti Axolotl-PM.
+
+Untuk regenerasi, checkout revisi di atas lalu jalankan dari root repo
+
+```sh
+python3 rust/tools/pnx_stacks.py /path/to/PowerNukkitX
+python3 rust/tools/registries.py /path/to/BedrockData
+```
+
 # Acuan prototipe hewan
 
 Implementasi Rust di [mobs.rs](src/bedrock/mobs.rs) dan [mobs/](src/bedrock/mobs/) mengadaptasi aturan hewan dewasa dan anak dari PowerNukkitX, commit [9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876). Ketiga kelas mencantumkan BeYkeRYkt (Nukkit Project) sebagai penulis. Kredit juga untuk kontributor Nukkit dan PowerNukkitX. Lisensi upstream adalah [GNU Lesser General Public License v3](https://github.com/PowerNukkitX/PowerNukkitX/blob/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/LICENSE). Lihat juga [lisensi repo](../LICENSE).

@@ -45,14 +45,16 @@ impl Item {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("minecraft:").unwrap_or(&name);
         if name.ends_with("_potion") {
-            return Item::potion(name);
+            if let Some(alias) = Item::potion(name) {
+                return Some(alias);
+            }
         }
-        if let Some(item) = Item::equipment(&format!("minecraft:{name}")) {
-            return Some(item);
-        }
-        STATES.iter().find_map(|(item, def)| {
-            (def.name.strip_prefix("minecraft:") == Some(name)).then_some(*item)
-        })
+        let name = if name == "shulker_box" {
+            "undyed_shulker_box"
+        } else {
+            name
+        };
+        Item::vanilla(&format!("minecraft:{name}"))
     }
 }
 
@@ -64,6 +66,8 @@ pub(crate) struct SavedStack {
     count: i8,
     name: String,
     damage: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creative_extra: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     block: Option<Value>,
     #[serde(rename = "tag", skip_serializing_if = "Option::is_none")]
@@ -109,6 +113,7 @@ impl Inventory {
                 block,
                 tag: stack.item.tag(),
                 damage: i16::from(stack.item.meta),
+                creative_extra: stack.item.saved_extra(),
                 version: 1,
             };
             if index == OFFHAND {
@@ -159,10 +164,12 @@ impl Inventory {
                     .context("unsupported saved block")?
                     .0
             } else {
-                Item::equipment(&stack.name).context("unsupported saved equipment")?
+                Item::vanilla(&stack.name)
+                    .filter(|item| item.block == 0)
+                    .context("unsupported saved equipment")?
             };
             item.meta = u8::try_from(stack.damage)?;
-            ensure!(item.valid_meta(), "invalid saved item metadata");
+            item.restore_extra(stack.creative_extra.as_deref())?;
             ensure!(stack.count as u8 <= item.limit(), "stack exceeds capacity");
             if let Some(tag) = stack.tag {
                 item.restore_tag(tag)?;
@@ -187,7 +194,7 @@ mod tests {
     fn rejects_unknown_potion_and_non_potion_metadata() -> Result<()> {
         for (name, damage) in [
             ("potion", -1),
-            ("potion", 43),
+            ("potion", 49),
             ("potion", 256),
             ("bread", 1),
         ] {

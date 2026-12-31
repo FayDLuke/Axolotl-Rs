@@ -117,8 +117,13 @@ impl Item {
     }
     // ItemStackExtraData embeds little-endian NBT. The .dat serializer uses big endian.
     pub(super) fn write_extra(&self, packet: &mut Packet) {
+        if !self.creative_extra.is_empty() {
+            packet.bytes(self.creative_extra);
+            return;
+        }
+        let shield = self.equipment_name() == Some("minecraft:shield");
         let Some(tag) = self.tag() else {
-            packet.bytes(&[0; 10]);
+            packet.bytes(if shield { &[0; 18] } else { &[0; 10] });
             return;
         };
         let mut extra = vec![0xff, 0xff, 1, 10, 0, 0];
@@ -138,6 +143,9 @@ impl Item {
             }
         }
         extra.extend_from_slice(&[0; 9]); // end compound, empty canPlaceOn and canDestroy
+        if shield {
+            extra.extend_from_slice(&[0; 8]);
+        }
         packet.bytes(&extra);
     }
 }

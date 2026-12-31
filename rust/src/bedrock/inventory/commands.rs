@@ -66,6 +66,9 @@ impl Inventory {
                     return Err("No item in hand");
                 }
                 let next_id = self.next_id.checked_add(1).ok_or("Stack ID limit")?;
+                if !stack.item.creative_extra.is_empty() {
+                    return Err("Cannot edit predefined Creative NBT");
+                }
                 if stack.item.equipment_name() == Some("minecraft:book") {
                     if stack.count != 1 {
                         return Err("Hold one book at a time");
