@@ -218,6 +218,7 @@ def creative(save_ids):
     equipment.update(materials)
     (OUTPUT / "materials.json").write_text(json.dumps(sorted(items[name]["runtime_id"] for name in materials)) + "\n", encoding="utf8")
     equipment.update(("minecraft:bowl", "minecraft:glass_bottle", "minecraft:bucket", "minecraft:milk_bucket"))
+    equipment.add("minecraft:potion")
     food_names = {"clownfish": "tropical_fish", "raw_fish": "cod", "cooked_fish": "cooked_cod",
                   "melon": "melon_slice", "steak": "cooked_beef"}
     foods = {}
@@ -255,10 +256,14 @@ def creative(save_ids):
         if isinstance(entry, str):
             entry = {"name": entry}
         name = entry["name"]
+        # Only PotionTypeIds defined by Axolotl-PM are drinkable here.
+        if name == "minecraft:potion" and "nbt" not in entry:
+            meta = entry.get("meta", 0)
+            return (ids[name], 0, name, meta) if 0 <= meta <= 42 else None
         if "nbt" in entry or "meta" in entry:
             return None
         if name in equipment:
-            return ids[name], 0, name
+            return ids[name], 0, name, 0
         if name not in block_ids:
             return None
         props = ()
@@ -269,7 +274,7 @@ def creative(save_ids):
         block_id = states.get((block_ids[name], props))
         if block_id is None:
             return None
-        return items[name]["runtime_id"], block_id, name
+        return items[name]["runtime_id"], block_id, name, 0
 
     def stack(pair, icon=None):
         if not pair:
@@ -279,7 +284,8 @@ def creative(save_ids):
             key = b"___GroupBugWorkaround___"
             tag = b"\x03" + struct.pack("<H", len(key)) + key + struct.pack("<i", icon)
             extra = b"\xff\xff\x01\x0a\0\0" + tag + bytes(9)
-        return signed(pair[0]) + b"\x01\0\0" + signed(pair[1]) + blob(extra)
+        item_id, block_id, _, meta = pair
+        return signed(item_id) + b"\x01\0" + uint(meta) + signed(block_id) + blob(extra)
 
     groups = []
     entries = []

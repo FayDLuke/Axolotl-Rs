@@ -267,6 +267,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_milk_bucket(self):
         await self.run_server(False, scenario="milk")
 
+    async def test_drinkable_potion(self):
+        await self.run_server(False, scenario="potion")
+
     async def test_rejoin(self):
         # Same account, world, UDP mux and server process for all six joins.
         await self.run_server(with_pack=False, delays=(0.035,) * 3 + (0.110,) * 3)
@@ -297,7 +300,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "death", "animals", "breeding", "riding") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "potion", "death", "animals", "breeding", "riding") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -536,6 +539,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "flight":
             async with asyncio.timeout(6):
                 await self.creative_flight(reliable, rx, actor)
+        if scenario == "potion":
+            async with asyncio.timeout(7):
+                await self.drink_potion(proc, reliable, rx, actor)
         if scenario == "milk":
             async with asyncio.timeout(7):
                 await self.drink_milk(proc, reliable, rx)
@@ -799,6 +805,37 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     marker = True
                 elif pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
                     respawned = True
+
+    async def drink_potion(self, proc, reliable, rx, actor):
+        proc.stdin.write(b"give Interop strong_swiftness_potion\n")
+        await proc.stdin.drain()
+        potion = uint(actor) + struct.pack("<hH", 430, 1)
+        bottle = uint(actor) + struct.pack("<hH", 431, 1) + uint(0)
+        wrapper = None
+        while wrapper is None:
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1f and body.startswith(potion):
+                    self.assertEqual(body[len(potion)], 16)
+                    wrapper = body[len(uint(actor)):-3]
+
+        use = bytes([0x1e, 0, 0, 2, 0, 2, 1]) + bytes(6) + wrapper + bytes(27)
+        send(reliable, use)
+        sips = 0
+        speed = empty = sound = False
+        while not (speed and empty and sound):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x1b and body.startswith(uint(actor) + bytes([57])):
+                    self.assertEqual(body, uint(actor) + bytes([57]) + uint(((430 << 16) | 16) * 2) + bytes(1))
+                    sips += 1
+                    if sips == 8:
+                        send(reliable, use)
+                elif pid == 0x1c and body.startswith(uint(actor) + bytes([1, 2, 2, 1])):
+                    speed = True  # Add Speed II with visible particles.
+                elif pid == 0x1f and body.startswith(bottle):
+                    empty = True
+                elif pid == 0x7b and body.startswith(blob(b"bottle.empty")):
+                    sound = True
+        self.assertGreaterEqual(sips, 8)
 
     async def drink_milk(self, proc, reliable, rx):
         proc.stdin.write(b"effect Interop speed infinite\ngive Interop milk_bucket 1\n")

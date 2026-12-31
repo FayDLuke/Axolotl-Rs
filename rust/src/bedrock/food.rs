@@ -27,7 +27,7 @@ impl Slot {
             game.emit(
                 self.pose.position,
                 Kind::Eating(self.actor),
-                i32::from(eat.hand.stack.item.id) << 16,
+                (i32::from(eat.hand.stack.item.id) << 16) | i32::from(eat.hand.stack.item.meta),
             );
         }
     }
@@ -49,7 +49,7 @@ impl Slot {
         &mut self,
         game: &Game,
         slot: i32,
-        id: i16,
+        (id, meta): (i16, u32),
         peaceful: bool,
         out: &mut Vec<Packet>,
     ) {
@@ -59,6 +59,7 @@ impl Slot {
             || self.mode == GameMode::Spectator
             || i32::from(hand.slot) != slot
             || hand.stack.item.id != id
+            || u32::from(hand.stack.item.meta) != meta
             || hand.stack.count == 0
         {
             return;
@@ -68,14 +69,15 @@ impl Slot {
             self.boost_pig(game);
             return;
         }
-        let milk = name == Some("minecraft:milk_bucket");
+        let potion = hand.stack.item.potion_effects();
+        let drink = name == Some("minecraft:milk_bucket") || potion.is_some();
         let chorus = name == Some("minecraft:chorus_fruit");
         if chorus && self.chorus_cooldown != 0 {
             self.inventory_dirty = true;
             return;
         }
         let food = FOODS.get(&id);
-        if !milk && food.is_none() {
+        if !drink && food.is_none() {
             if std::sync::Arc::make_mut(&mut self.inventory).equip_held(slot, id) {
                 self.inventory_dirty = true;
                 game.emit(
@@ -90,7 +92,7 @@ impl Slot {
         if self.finite()
             && self.vitals.food_level >= 20
             && !peaceful
-            && !milk
+            && !drink
             && !chorus
             && !matches!(
                 name,
@@ -121,7 +123,7 @@ impl Slot {
                 "minecraft:mushroom_stew" | "minecraft:rabbit_stew" | "minecraft:beetroot_soup" => {
                     Some("minecraft:bowl")
                 }
-                "minecraft:honey_bottle" => Some("minecraft:glass_bottle"),
+                "minecraft:honey_bottle" | "minecraft:potion" => Some("minecraft:glass_bottle"),
                 "minecraft:milk_bucket" => Some("minecraft:bucket"),
                 _ => None,
             }
@@ -131,6 +133,13 @@ impl Slot {
                 return;
             }
             self.inventory = std::sync::Arc::new(next);
+        }
+        if let Some(effects) = potion {
+            game.emit(self.pose.feet(), Kind::Sound("bottle.empty"), -1);
+            for &(id, duration, amplifier) in effects {
+                self.food_effect(id, duration, amplifier);
+            }
+            return;
         }
         if let Some(&(points, saturation, _)) = food {
             self.vitals.feed(points, saturation);
@@ -242,13 +251,74 @@ mod tests {
             .unwrap();
     }
     fn consume(game: &Game, slot: &mut Slot, ticks: usize) {
-        let hand = slot.inventory.hand();
-        slot.click_air(game, 0, hand.stack.item.id, false, &mut vec![]);
+        let item = slot.inventory.hand().stack.item;
+        let held = (item.id, u32::from(item.meta));
+        slot.click_air(game, 0, held, false, &mut vec![]);
         for _ in 0..ticks {
             slot.tick_food();
         }
-        slot.click_air(game, 0, hand.stack.item.id, false, &mut vec![]);
+        slot.click_air(game, 0, held, false, &mut vec![]);
     }
+    #[test]
+    fn potion_checks_variant_and_duration_even_at_full_hunger() -> anyhow::Result<()> {
+        with_player(|game, slot| {
+            give(slot, "strong_turtle_master_potion");
+            let hand = slot.inventory.hand();
+            slot.vitals.food_level = 20;
+            consume(game, slot, 1);
+            assert_eq!(slot.inventory.hand(), hand);
+            assert!(slot.effects.save().is_empty());
+
+            let id = hand.stack.item.id;
+            slot.click_air(game, 0, (id, 39), false, &mut vec![]);
+            for _ in 0..32 {
+                slot.tick_food();
+            }
+            slot.click_air(game, 0, (id, 37), false, &mut vec![]);
+            assert_eq!(slot.inventory.hand(), hand);
+            assert!(slot.effects.save().is_empty());
+
+            consume(game, slot, 32);
+            assert_eq!(
+                slot.inventory.hand().stack.item,
+                Item::by_name("glass_bottle").unwrap()
+            );
+            assert_eq!(slot.vitals.food_level, 20);
+            assert_eq!(slot.effects.level(2), 6.);
+            assert_eq!(slot.effects.level(11), 4.);
+            for _ in 0..399 {
+                slot.tick_effects();
+            }
+            assert_eq!(slot.effects.level(2), 6.);
+            slot.tick_effects();
+            assert!(slot.effects.save().is_empty());
+        })
+    }
+
+    #[test]
+    fn instant_potions_apply_once_and_creative_keeps_the_bottle() -> anyhow::Result<()> {
+        with_player(|game, slot| {
+            give(slot, "harming_potion");
+            slot.vitals.health = 20.;
+            consume(game, slot, 32);
+            slot.tick_effects();
+            slot.tick_effects();
+            assert_eq!(slot.vitals.health, 14.);
+            assert!(slot.effects.save().is_empty());
+
+            slot.mode = GameMode::Creative;
+            slot.vitals.health = 8.;
+            give(slot, "strong_healing_potion");
+            let hand = slot.inventory.hand();
+            consume(game, slot, 32);
+            slot.tick_effects();
+            slot.tick_effects();
+            assert_eq!(slot.vitals.health, 16.);
+            assert_eq!(slot.inventory.hand(), hand);
+            assert!(slot.effects.save().is_empty());
+        })
+    }
+
     #[test]
     fn milk_clears_effects_and_leaves_an_empty_bucket_only_in_survival() -> anyhow::Result<()> {
         with_player(|game, slot| {
@@ -310,11 +380,11 @@ mod tests {
             slot.fall_distance = 10.;
             let id = slot.inventory.hand().stack.item.id;
             let mut packets = Vec::new();
-            slot.click_air(game, 0, id, false, &mut packets);
+            slot.click_air(game, 0, (id, 0), false, &mut packets);
             for _ in 0..32 {
                 slot.tick_food();
             }
-            slot.click_air(game, 0, id, false, &mut packets);
+            slot.click_air(game, 0, (id, 0), false, &mut packets);
             assert_eq!(packets.len(), 1);
             assert_eq!(packets[0].0, b"\xb0\x01\x0cchorus_fruit\x28");
             let [x, y, z] = slot.pose.block();
@@ -326,10 +396,10 @@ mod tests {
             for _ in 0..19 {
                 slot.tick_food();
             }
-            slot.click_air(game, 0, id, false, &mut packets);
+            slot.click_air(game, 0, (id, 0), false, &mut packets);
             assert!(slot.eating.is_none());
             slot.tick_food();
-            slot.click_air(game, 0, id, false, &mut packets);
+            slot.click_air(game, 0, (id, 0), false, &mut packets);
             assert!(slot.eating.is_some());
         })
     }
@@ -353,7 +423,7 @@ mod tests {
             slot.click_air(
                 game,
                 0,
-                slot.inventory.hand().stack.item.id,
+                (slot.inventory.hand().stack.item.id, 0),
                 false,
                 &mut vec![],
             );

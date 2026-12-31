@@ -42,6 +42,7 @@ static EQUIPMENT: LazyLock<HashMap<i16, (&'static str, Option<Tool>)>> = LazyLoc
                 | "minecraft:saddle"
                 | "minecraft:bucket"
                 | "minecraft:milk_bucket"
+                | "minecraft:potion"
                 | "minecraft:bowl"
                 | "minecraft:glass_bottle"
                 | "minecraft:book"

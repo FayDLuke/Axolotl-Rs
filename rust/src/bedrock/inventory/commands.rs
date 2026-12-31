@@ -111,7 +111,9 @@ impl Inventory {
                 for slot in &mut self.slots {
                     if slot.count == 0
                         || filter.is_some_and(|item| {
-                            item.id != slot.item.id || item.block != slot.item.block
+                            item.id != slot.item.id
+                                || item.block != slot.item.block
+                                || item.meta != slot.item.meta
                         })
                     {
                         continue;

@@ -19,16 +19,16 @@ fn floats(r: &mut Reader<'_>, n: usize) -> Result<()> {
     }
     Ok(())
 }
-fn wrapper(r: &mut Reader<'_>) -> Result<i16> {
+fn wrapper(r: &mut Reader<'_>) -> Result<(i16, u32)> {
     let id = i16::from_le_bytes(r.take(2)?.try_into()?);
     r.take(2)?;
-    r.uint()?;
+    let meta = r.uint()?;
     if r.flag()? {
         r.int()?;
     }
     r.uint()?;
     r.bytes()?;
-    Ok(id)
+    Ok((id, meta))
 }
 fn header(r: &mut Reader<'_>) -> Result<()> {
     r.int()?;
@@ -49,6 +49,7 @@ struct Placement {
     face: u8,
     slot: i32,
     item: i16,
+    meta: u32,
 }
 fn predicted_changes(r: &mut Reader<'_>) -> Result<()> {
     let actions = r.uint()?;
@@ -76,7 +77,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
     let face = r.byte()?;
     let slot = r.int()?;
     let main = r.byte()? == 0;
-    let item = wrapper(r)?;
+    let (item, meta) = wrapper(r)?;
     floats(r, 6)?;
     r.uint()?;
     r.flag()?;
@@ -88,6 +89,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
             face,
             slot,
             item,
+            meta,
         }),
     )
 }
@@ -178,6 +180,7 @@ impl Session<'_> {
             face,
             slot,
             item,
+            meta,
         } = placement;
         if air {
             if self.edits >= 32 {
@@ -189,7 +192,7 @@ impl Session<'_> {
             let player = players
                 .get_mut(&self.player.as_ref().unwrap().uuid)
                 .unwrap();
-            player.click_air(self.game, slot, item, peaceful, out);
+            player.click_air(self.game, slot, (item, meta), peaceful, out);
             return;
         }
         if !self.can_reach(pos) || self.edits >= 32 {
@@ -283,7 +286,7 @@ impl Session<'_> {
             let action = r.int()?;
             let selected = r.int()?;
             let hand = r.byte()?;
-            let item = wrapper(r)?;
+            let (item, _) = wrapper(r)?;
             floats(r, 6)?;
             r.end()?;
             if hand == 0 {

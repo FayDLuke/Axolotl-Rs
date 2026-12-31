@@ -5,6 +5,7 @@ mod crafting;
 mod enchant;
 mod equipment;
 mod pick;
+mod potion;
 pub(super) use commands::Change;
 pub(super) use equipment::Kind;
 mod storage;
@@ -25,6 +26,7 @@ const SIZE: usize = GRID + 9;
 pub struct Item {
     pub(super) id: i16,
     pub(super) block: u32,
+    pub(super) meta: u8,
     damage: u16,
     levels: [u8; 24],
 }
@@ -33,14 +35,17 @@ fn catalog() -> Result<Vec<Item>> {
     fn read(r: &mut Reader<'_>) -> Result<Item> {
         let id = i16::try_from(r.int()?)?;
         let _count = r.take(2)?;
-        let _meta = r.uint()?;
+        let meta = u8::try_from(r.uint()?)?;
         let block = u32::try_from(r.int()?)?;
         r.bytes()?;
-        Ok(Item {
+        let item = Item {
             id,
+            meta,
             block,
             ..Item::default()
-        })
+        };
+        ensure!(item.valid_meta(), "invalid creative metadata");
+        Ok(item)
     }
     let mut r = Reader(CREATIVE);
     let groups = r.uint()?;
@@ -81,7 +86,7 @@ impl Stack {
     pub fn write(self, p: &mut Packet) {
         p.raw(&self.item.id.to_le_bytes());
         p.raw(&u16::from(self.count).to_le_bytes());
-        p.uint(0);
+        p.uint(u32::from(self.item.meta));
         p.raw(&[(self.id != 0) as u8]);
         if self.id != 0 {
             p.int(self.id)
@@ -582,7 +587,7 @@ mod tests {
     }
     #[test]
     fn creative_only_and_atomic_failure() -> Result<()> {
-        assert_eq!(catalog()?.len(), 811);
+        assert_eq!(catalog()?.len(), 854);
         let mut inv = Inventory::default();
         assert!(inv.apply(&create(64), false).is_err());
         assert!(inv.apply(&create(65), true).is_err());

@@ -44,6 +44,9 @@ impl Item {
     pub(crate) fn by_name(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         let name = name.strip_prefix("minecraft:").unwrap_or(&name);
+        if name.ends_with("_potion") {
+            return Item::potion(name);
+        }
         if let Some(item) = Item::equipment(&format!("minecraft:{name}")) {
             return Some(item);
         }
@@ -105,7 +108,7 @@ impl Inventory {
                 name,
                 block,
                 tag: stack.item.tag(),
-                damage: 0,
+                damage: i16::from(stack.item.meta),
                 version: 1,
             };
             if index == OFFHAND {
@@ -145,7 +148,7 @@ impl Inventory {
         {
             let index = index.context("invalid saved slot")?;
             ensure!(
-                stack.version == 1 && stack.damage == 0 && (1..=64).contains(&stack.count),
+                stack.version == 1 && (1..=64).contains(&stack.count),
                 "invalid saved stack"
             );
             ensure!(inv.slots[index].count == 0, "duplicate inventory slot");
@@ -158,6 +161,8 @@ impl Inventory {
             } else {
                 Item::equipment(&stack.name).context("unsupported saved equipment")?
             };
+            item.meta = u8::try_from(stack.damage)?;
+            ensure!(item.valid_meta(), "invalid saved item metadata");
             ensure!(stack.count as u8 <= item.limit(), "stack exceeds capacity");
             if let Some(tag) = stack.tag {
                 item.restore_tag(tag)?;
@@ -178,6 +183,24 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_unknown_potion_and_non_potion_metadata() -> Result<()> {
+        for (name, damage) in [
+            ("potion", -1),
+            ("potion", 43),
+            ("potion", 256),
+            ("bread", 1),
+        ] {
+            let mut inv = Inventory::default();
+            inv.apply_command(super::super::Change::Give(Item::by_name(name).unwrap(), 1))
+                .unwrap();
+            let (selected, mut stacks, offhand) = inv.save()?;
+            stacks[0].damage = damage;
+            assert!(Inventory::restore(selected, stacks, offhand).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn cursor_returns_without_changing_live_inventory() -> Result<()> {
         let mut inv = Inventory::default();
