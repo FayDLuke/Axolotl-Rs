@@ -57,6 +57,12 @@ pub(super) fn counterpart(id: i32, family: &str) -> Option<i32> {
 pub(super) fn item(id: i32) -> Option<(Item, &'static str)> {
     let name = name(id)?;
     let item = match name {
+        "redstone_wire" => Item::by_name("redstone"),
+        "powered_repeater" | "unpowered_repeater" => Item::by_name("repeater"),
+        "unlit_redstone_torch" => Item::by_name("redstone_torch"),
+        "lit_furnace" | "lit_blast_furnace" | "lit_smoker" | "lit_redstone_lamp" => {
+            Item::by_name(&name[4..])
+        }
         "wheat" => Item::by_name("wheat_seeds"),
         "carrots" => Item::by_name("carrot"),
         "potatoes" => Item::by_name("potato"),
@@ -107,6 +113,15 @@ pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
         )
         .unwrap_or(id);
     }
+    if get(id, "torch_facing_direction").is_some() {
+        // Bedrock names the supporting face, opposite the flame.
+        return set(
+            id,
+            "torch_facing_direction",
+            ["unknown", "top", "south", "north", "east", "west"][face as usize],
+        )
+        .unwrap_or(id);
+    }
     if get(id, "button_pressed_bit").is_some() {
         return set(id, "facing_direction", face).unwrap_or(id);
     }
@@ -122,6 +137,23 @@ pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
             _ => return id,
         };
         return set(id, "lever_direction", direction).unwrap_or(id);
+    }
+    match name(id) {
+        Some("hopper") => {
+            return set(id, "facing_direction", [0, 0, 3, 2, 5, 4][face as usize]).unwrap_or(id)
+        }
+        Some("barrel" | "dispenser" | "dropper") => {
+            return set(id, "facing_direction", [2, 5, 3, 4][quarter]).unwrap_or(id)
+        }
+        Some("smoker" | "furnace" | "blast_furnace" | "unpowered_repeater") => {
+            return set(
+                id,
+                "minecraft:cardinal_direction",
+                ["north", "east", "south", "west"][quarter],
+            )
+            .unwrap_or(id)
+        }
+        _ => {}
     }
     let mut result = id;
     if name(id).is_some_and(|n| n.ends_with("trapdoor")) {

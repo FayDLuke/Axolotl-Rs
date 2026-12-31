@@ -28,6 +28,7 @@ impl Actor {
             ..Default::default()
         };
         match &self.kind {
+            Body::Shot(_) => s.angle = (self.yaw.rem_euclid(360.) * 256. / 360.) as u8,
             Body::Tnt(t) => s.fuse = t.fuse,
             Body::Boat(b) => {
                 s.paddles = b.paddles;
@@ -42,6 +43,10 @@ impl Actor {
     }
     fn metadata(&self, p: &mut Packet) {
         let boat = matches!(self.kind, Body::Boat(_));
+        if let Body::Shot(s) = &self.kind {
+            s.metadata(p);
+            return;
+        }
         p.uint(if boat { 6 } else { 4 });
         p.raw(&[0, 7, 7]);
         let flags = (1u64 << 48) | (1 << 49) | if boat { 1 << 44 } else { 1 << 10 };
@@ -51,6 +56,7 @@ impl Actor {
         p.raw(&[54, 3, 3]);
         p.float(if boat { 0.5 } else { 0.98 });
         match &self.kind {
+            Body::Shot(_) => unreachable!(),
             Body::Tnt(t) => {
                 p.raw(&[55, 2, 2]);
                 p.int(i32::from(t.fuse));
@@ -70,15 +76,22 @@ impl Actor {
         p.int(id as i32);
         p.uint(id);
         let boat = matches!(self.kind, Body::Boat(_));
-        p.string(if boat {
-            "minecraft:boat"
-        } else {
-            "minecraft:tnt"
+        p.string(match &self.kind {
+            Body::Boat(_) => "minecraft:boat",
+            Body::Tnt(_) => "minecraft:tnt",
+            Body::Shot(s) => s.name,
         });
         for f in s.pos {
             p.float(f);
         }
-        p.raw(&[0; 16]);
+        if let Body::Shot(s) = &self.kind {
+            for v in s.velocity {
+                p.float(v);
+            }
+            p.float(0.);
+        } else {
+            p.raw(&[0; 16]);
+        }
         for _ in 0..3 {
             p.float(if boat { self.yaw + 90. } else { 0. });
         }

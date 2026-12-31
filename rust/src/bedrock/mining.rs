@@ -307,6 +307,16 @@ impl Session<'_> {
         }
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
+        if action == 0 && matches!(slot.mode, GameMode::Survival | GameMode::Creative) {
+            let fire = super::fluids::adjacent(pos)[[0, 1, 4, 5, 2, 3][face as usize]];
+            let id = terrain.get(fire);
+            if super::states::name(id) == Some("fire")
+                && self.game.allow_block(slot, fire, id, false)
+            {
+                terrain.change(fire, id, super::world::AIR);
+                return;
+            }
+        }
         let hand = slot.inventory.hand();
         if matches!(&slot.pending_break, Some(PendingBreak::Waiting(m, _)) if m.pos == pos) {
             return;

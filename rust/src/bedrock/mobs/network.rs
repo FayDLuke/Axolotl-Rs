@@ -67,7 +67,7 @@ impl Animal {
         p.raw(&[38, 3, 3]);
         p.float(self.scale());
         p.raw(&[53, 3, 3]);
-        p.float(0.9 * self.scale());
+        p.float(2. * self.species.radius() * self.scale());
         p.raw(&[54, 3, 3]);
         p.float(self.height());
     }

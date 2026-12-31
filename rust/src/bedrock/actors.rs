@@ -3,6 +3,7 @@
 mod boats;
 mod explosions;
 mod network;
+mod projectiles;
 pub(super) use network::Visible;
 
 use super::{
@@ -44,6 +45,8 @@ struct Actor {
 enum Body {
     Boat(boats::Boat),
     Tnt(explosions::Tnt),
+    #[serde(skip)]
+    Shot(projectiles::Shot),
 }
 fn cell(pos: Point) -> Pos {
     pos.map(|x| x.floor() as i32)
@@ -68,6 +71,7 @@ impl Actors {
                 );
                 match &actor.kind {
                     Body::Boat(b) => ensure!(b.valid(), "invalid boat"),
+                    Body::Shot(_) => anyhow::bail!("unexpected saved shot"),
                     Body::Tnt(t) => ensure!(t.valid(), "invalid TNT"),
                 }
                 self.pool
@@ -88,16 +92,32 @@ impl Actors {
         if pool.is_empty() && !path.try_exists()? {
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&pool.values().collect::<Vec<_>>())?;
+        let bytes = serde_json::to_vec(
+            &pool
+                .values()
+                .filter(|a| !matches!(a.kind, Body::Shot(_)))
+                .collect::<Vec<_>>(),
+        )?;
         super::atomic_write(path, &bytes, path.try_exists()?)
     }
 }
 
 impl Game {
+    pub(super) fn prime_automatic(&self, pos: Pos, old: i32) {
+        // Automated sources have no player for a plugin to authorize.
+        if !self.listeners.is_empty() {
+            return;
+        }
+        let mut pool = self.actors.pool.lock().unwrap();
+        if pool.len() < LIMIT && explosions::is_tnt(old) && self.terrain.change(pos, old, AIR) {
+            explosions::prime(self, &mut pool, pos, 80, 0);
+        }
+    }
     pub(super) fn tick_actors(&self, players: &mut Players) {
         let mut pool = self.actors.pool.lock().unwrap();
         let mut blasts = Vec::new();
         pool.retain(|&id, a| match &mut a.kind {
+            Body::Shot(s) => s.tick(self, players, &mut a.position),
             Body::Boat(b) => b.tick(id, &mut a.position, &mut a.yaw, players, self),
             Body::Tnt(t) => {
                 if t.tick(&mut a.position, &self.terrain) && blasts.len() < 4 {

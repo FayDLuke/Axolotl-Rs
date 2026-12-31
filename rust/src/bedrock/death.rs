@@ -35,7 +35,7 @@ impl Reason {
             Cause::FireTick => Self::Fire,
             Cause::Magic => Self::Magic,
             Cause::Void => Self::Void,
-            Cause::Melee | Cause::Other => Self::Generic,
+            Cause::Melee | Cause::Projectile | Cause::Other => Self::Generic,
         }
     }
 
@@ -131,6 +131,7 @@ impl Game {
         slot.last_death = Some(slot.pose.block());
         slot.vitals.health = 0.0;
         slot.vitals.fire_ticks = 0;
+        slot.submerged_ticks = 0;
         slot.clear_effects(None);
         slot.xp.level = 0;
         slot.xp.progress = 0.0;

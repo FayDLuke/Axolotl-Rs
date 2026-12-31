@@ -9,6 +9,7 @@ pub(super) struct Flags {
     invisible: bool,
     eating: bool,
     burning: bool,
+    submerged: u16,
     sneaking: bool,
     sprinting: bool,
     swimming: bool,
@@ -23,6 +24,7 @@ impl super::Slot {
             invisible: self.effects.invisible(),
             eating: self.eating.is_some(),
             burning: self.vitals.fire_ticks > 0,
+            submerged: self.submerged_ticks.min(300).div_ceil(10) * 10,
             sneaking: self.movement.sneaking,
             sprinting: self.movement.sprinting,
             swimming: self.movement.swimming,
@@ -46,6 +48,9 @@ pub(super) fn metadata(
     const HAS_COLLISION: u64 = 1 << 48;
     const AFFECTED_BY_GRAVITY: u64 = 1 << 49;
     let mut flags = CAN_SHOW_NAMETAG | CAN_CLIMB | BREATHING | HAS_COLLISION | AFFECTED_BY_GRAVITY;
+    if state.submerged > 0 {
+        flags &= !BREATHING;
+    }
     if state.riding {
         flags |= 1 << 2;
     }
@@ -78,9 +83,19 @@ pub(super) fn metadata(
     // Reset all three fields on initial sync even for profiles without
     // a death. Ordinary movement updates only need the FLAGS entry.
     let include_death = waiting || death.is_some();
-    p.uint(1 + 3 * u32::from(include_death) + u32::from(state.riding));
+    p.uint(
+        1 + 2 * u32::from(state.submerged > 0)
+            + 3 * u32::from(include_death)
+            + u32::from(state.riding),
+    );
     p.raw(&[0, 7, 7]); // FLAGS, LongMetadataProperty with matching inner type
     p.ulong(flags << 1); // signed VarLong, all flags here have positive values
+    if state.submerged > 0 {
+        for (key, air) in [(7, 300 - state.submerged), (42, 300)] {
+            p.raw(&[key, 1, 1]);
+            p.raw(&air.to_le_bytes());
+        }
+    }
     if state.riding {
         p.raw(&[56, 8, 8]);
         if let Some((seat, raft)) = state.boat_seat {

@@ -8,11 +8,14 @@ use super::{
     world_event::Kind,
     Game, Pos, Slot, Terrain,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+mod automation;
+mod physics;
 
 #[derive(Default)]
 pub(super) struct Ticks {
     clock: u64,
+    powered: HashSet<Pos>,
     deadlines: HashMap<Pos, u64>,
     queue: BTreeMap<(u64, Pos), i32>,
 }
@@ -64,12 +67,36 @@ impl Ticks {
             }
         }
     }
+    pub(super) fn feeds_support(&self, from: Pos, to: Pos, old: i32, new: i32) -> bool {
+        [old, new].iter().any(|&id| {
+            states::name(id) == Some("redstone_wire") || automation::source(from, id, to).is_some()
+        })
+    }
+    pub(super) fn wake(&mut self, pos: Pos, id: i32) {
+        if let Some(&t) = self.deadlines.get(&pos) {
+            // A neighbour can wake a copper component before its next
+            // random oxidation tick. Never postpone a pending signal.
+            if t <= self.clock + 1 || automation::delay(id) != Some(1) {
+                return;
+            }
+            self.queue.remove(&(t, pos));
+        }
+        self.wake_liquid(pos, id);
+        if let Some(delay) = automation::delay(id).or_else(|| physics::falling(id).then_some(2)) {
+            let deadline = self.clock + u64::from(delay);
+            self.queue.insert((deadline, pos), id);
+            self.deadlines.insert(pos, deadline);
+        }
+    }
     pub(super) fn track(&mut self, pos: Pos, id: i32) {
         if let Some(deadline) = self.deadlines.remove(&pos) {
             self.queue.remove(&(deadline, pos));
         }
-        if super::fluids::liquid(id).is_some() {
-            self.wake_liquid(pos, id);
+        if number(id, "open_bit").is_none() {
+            self.powered.remove(&pos);
+        }
+        self.wake(pos, id);
+        if self.deadlines.contains_key(&pos) {
             return;
         }
         let Some(name) = label(id) else {
@@ -81,6 +108,10 @@ impl Ticks {
             } else {
                 30
             }
+        } else if name == "fire" {
+            30 + roll(10)
+        } else if matches!(name, "cactus" | "reeds") {
+            200 + roll(200)
         } else if name == "farmland" {
             40 + roll(80)
         } else if crop(id).is_some()
@@ -108,7 +139,10 @@ impl Ticks {
             let ((_, pos), id) = self.queue.pop_first().unwrap();
             self.deadlines.remove(&pos);
             result.push((pos, id));
-            if super::fluids::liquid(id).is_none() {
+            if super::fluids::liquid(id).is_none()
+                && !physics::falling(id)
+                && automation::delay(id).is_none()
+            {
                 self.track(pos, id);
             }
         }
@@ -182,12 +216,41 @@ impl Game {
         if due.is_empty() {
             return;
         }
-        let centers: Vec<_> = players
-            .filter(|p| p.active)
-            .map(|p| p.pose.block())
+        let active: Vec<_> = players
+            .filter(|p| p.active && !p.dead && p.mode != super::GameMode::Spectator)
             .collect();
+        let centers: Vec<_> = active.iter().map(|p| p.pose.block()).collect();
         for (pos, id) in due {
             if self.terrain.get(pos) != id {
+                continue;
+            }
+            if automation::delay(id).is_some() {
+                self.automate(pos, id, &active);
+                if states::name(id)
+                    .and_then(copper)
+                    .is_some_and(|(wax, stage, _)| !wax && stage < 3)
+                    && self.terrain.get(pos) == id
+                {
+                    if centers
+                        .iter()
+                        .any(|p| p[0].abs_diff(pos[0]) <= 64 && p[2].abs_diff(pos[2]) <= 64)
+                    {
+                        if let Some(new) = oxidize(&self.terrain, pos, id) {
+                            self.terrain.change(pos, id, new);
+                            continue;
+                        }
+                    }
+                    let mut ticks = self.terrain.ticking.lock().unwrap();
+                    if !ticks.deadlines.contains_key(&pos) {
+                        let deadline = ticks.clock + 300 + u64::from(roll(1800));
+                        ticks.deadlines.insert(pos, deadline);
+                        ticks.queue.insert((deadline, pos), id);
+                    }
+                }
+                continue;
+            }
+            if physics::falling(id) || states::name(id) == Some("fire") {
+                self.physics(pos, id);
                 continue;
             }
             if let Some(fluid) = super::fluids::liquid(id) {
@@ -217,6 +280,10 @@ impl Game {
                 continue;
             };
             let [x, y, z] = pos;
+            if matches!(name, "cactus" | "reeds") {
+                self.grow_column(pos, id);
+                continue;
+            }
             let next = if name == "farmland" {
                 hydrate(&self.terrain, pos, id)
             } else if crop(id).is_some() {

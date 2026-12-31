@@ -1,6 +1,7 @@
-//! Passive mobs. Species data and interactions adapted from PowerNukkitX
-//! EntityCow, EntitySheep and EntityPig (LGPL-3.0, see rust/POWERNUKKITX.md).
+//! Living mobs. Species data and interactions adapted from PowerNukkitX
+//! EntityCow, EntitySheep, EntityChicken and EntityPig (LGPL-3.0, see rust/POWERNUKKITX.md).
 mod ai;
+mod hostile;
 mod interaction;
 pub(super) use interaction::Prompt;
 mod life;
@@ -26,7 +27,7 @@ use std::{
 };
 
 const LIMIT: usize = 64;
-const USAGE: &str = "Usage: /summon <cow|sheep|pig> [x y z]";
+const USAGE: &str = "Usage: /summon <cow|sheep|pig|chicken|zombie|husk|spider> [x y z]";
 type Point = [f32; 3];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,25 +35,54 @@ enum Species {
     Cow,
     Sheep,
     Pig,
+    Chicken,
+    Zombie,
+    Husk,
+    Spider,
 }
 
 impl Species {
     fn name(self) -> &'static str {
         match self {
+            Self::Zombie => "minecraft:zombie",
+            Self::Husk => "minecraft:husk",
+            Self::Spider => "minecraft:spider",
             Self::Cow => "minecraft:cow",
+            Self::Chicken => "minecraft:chicken",
             Self::Sheep => "minecraft:sheep",
             Self::Pig => "minecraft:pig",
         }
     }
+    fn hostile(self) -> bool {
+        matches!(self, Self::Zombie | Self::Husk | Self::Spider)
+    }
+    fn radius(self) -> f32 {
+        match self {
+            Self::Chicken => 0.2,
+            Self::Spider => 0.7,
+            Self::Zombie | Self::Husk => 0.3,
+            _ => 0.45,
+        }
+    }
     fn health(self) -> f32 {
-        if self == Self::Sheep {
+        if self.hostile() {
+            return if self == Self::Spider { 16. } else { 20. };
+        }
+        if self == Self::Chicken {
+            4.
+        } else if self == Self::Sheep {
             8.
         } else {
             10.
         }
     }
     fn height(self) -> f32 {
-        if self == Self::Pig {
+        if self.hostile() {
+            return if self == Self::Spider { 0.9 } else { 1.95 };
+        }
+        if self == Self::Chicken {
+            0.7
+        } else if self == Self::Pig {
             0.9
         } else {
             1.3
@@ -60,6 +90,17 @@ impl Species {
     }
     fn likes(self, held: Option<&str>) -> bool {
         match self {
+            Self::Zombie | Self::Husk | Self::Spider => false,
+            Self::Chicken => matches!(
+                held,
+                Some(
+                    "minecraft:wheat_seeds"
+                        | "minecraft:beetroot_seeds"
+                        | "minecraft:melon_seeds"
+                        | "minecraft:pumpkin_seeds"
+                        | "minecraft:torchflower_seeds"
+                )
+            ),
             Self::Cow | Self::Sheep => held == Some("minecraft:wheat"),
             Self::Pig => matches!(
                 held,
@@ -114,6 +155,7 @@ struct Animal {
     fire: u16,
     hit_by_player: u8,
     motion: ai::Motion,
+    lay_in: u16,
 }
 
 impl Animal {
@@ -129,6 +171,11 @@ impl Animal {
         };
         Self {
             life: Default::default(),
+            lay_in: if species == Species::Chicken {
+                6000 + roll(6001) as u16
+            } else {
+                0
+            },
             saddled: false,
             holder: None,
             return_lead: false,
@@ -169,6 +216,11 @@ impl Animal {
             return vec![];
         }
         let (name, max) = match (self.species, cooked) {
+            (Species::Zombie | Species::Husk | Species::Spider, _) => {
+                return self.monster_loot(looting)
+            }
+            (Species::Chicken, false) => ("chicken", 1),
+            (Species::Chicken, true) => ("cooked_chicken", 1),
             (Species::Cow, false) => ("beef", 3),
             (Species::Cow, true) => ("cooked_beef", 3),
             (Species::Sheep, false) => ("mutton", 2),
@@ -180,7 +232,12 @@ impl Animal {
             Item::by_name(name).expect("registered meat"),
             1 + roll(max) as u8 + roll(1 + u32::from(looting)) as u8,
         )];
-        if self.species == Species::Cow {
+        if self.species == Species::Chicken {
+            let n = roll(3 + u32::from(looting)) as u8;
+            if n > 0 {
+                loot.push(Stack::loose(Item::by_name("feather").unwrap(), n));
+            }
+        } else if self.species == Species::Cow {
             let leather = roll(3) as u8 + roll(1 + u32::from(looting)) as u8;
             if leather != 0 {
                 loot.push(Stack::loose(Item::by_name("leather").unwrap(), leather));
@@ -225,7 +282,9 @@ impl Animal {
             if self.return_lead {
                 drops.push(Stack::loose(Item::by_name("lead").unwrap(), 1));
             }
-            let xp = if !self.baby() && self.hit_by_player > 0 {
+            let xp = if self.species.hostile() && self.hit_by_player > 0 {
+                5
+            } else if !self.baby() && self.hit_by_player > 0 {
                 1 + roll(3) as i32
             } else {
                 0
@@ -285,8 +344,8 @@ impl Animals {
         self.actors.lock().unwrap().values().any(|a| {
             let [px, py, pz] = a.position;
             a.dying == 0
-                && (px - x as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
-                && (pz - z as f32 - 0.5).abs() < 0.5 + 0.45 * a.scale()
+                && (px - x as f32 - 0.5).abs() < 0.5 + a.species.radius() * a.scale()
+                && (pz - z as f32 - 0.5).abs() < 0.5 + a.species.radius() * a.scale()
                 && py < top
                 && py + a.height() > y as f32
         })
@@ -299,6 +358,10 @@ impl Game {
         let name = parts.next().ok_or(USAGE)?.to_ascii_lowercase();
         let species = match name.strip_prefix("minecraft:").unwrap_or(&name) {
             "cow" => Species::Cow,
+            "zombie" => Species::Zombie,
+            "husk" => Species::Husk,
+            "spider" => Species::Spider,
+            "chicken" => Species::Chicken,
             "sheep" => Species::Sheep,
             "pig" => Species::Pig,
             _ => return Err(USAGE),
@@ -334,6 +397,10 @@ impl Game {
     pub(super) fn spawn_egg(&self, name: &str, [x, y, z]: Pos) -> bool {
         let species = match name {
             "cow_spawn_egg" => Species::Cow,
+            "zombie_spawn_egg" => Species::Zombie,
+            "husk_spawn_egg" => Species::Husk,
+            "spider_spawn_egg" => Species::Spider,
+            "chicken_spawn_egg" => Species::Chicken,
             "pig_spawn_egg" => Species::Pig,
             "sheep_spawn_egg" => Species::Sheep,
             _ => return false,
@@ -343,6 +410,9 @@ impl Game {
     }
 
     fn spawn_animal(&self, species: Species, position: Point) -> Result<String, &'static str> {
+        if species.hostile() && self.terrain.environment.lock().unwrap().difficulty == 0 {
+            return Err("Peaceful difficulty");
+        }
         let animal = Animal::new(species, position);
         let mut animals = self.animals.actors.lock().unwrap();
         if !animal.clear(&self.terrain, position) {
@@ -363,6 +433,46 @@ impl Game {
         ))
     }
 
+    pub(super) fn hatch(&self, pos: Point) {
+        let mut animals = self.animals.actors.lock().unwrap();
+        if animals.len() >= LIMIT {
+            return;
+        }
+        let mut chick = Animal::new(Species::Chicken, pos);
+        chick.life.growth = life::GROW;
+        if chick.clear(&self.terrain, pos) {
+            animals.insert(self.next_actor.fetch_add(1, Ordering::Relaxed), chick);
+        }
+    }
+    pub(super) fn projectile_animal(
+        &self,
+        at: Point,
+        damage: f32,
+        fire: bool,
+        player: bool,
+    ) -> bool {
+        for a in self.animals.actors.lock().unwrap().values_mut() {
+            let [x, y, z] = a.position;
+            let width = a.species.radius();
+            if a.dying == 0
+                && (at[0] - x).hypot(at[2] - z) < width * a.scale() + 0.125
+                && (y - 0.125..=y + a.height() + 0.125).contains(&at[1])
+            {
+                if damage > 0. && a.cooldown == 0 {
+                    if player {
+                        a.hit_by_player = 100;
+                    }
+                    if fire {
+                        a.fire = 100;
+                    }
+                    a.damage(self, damage, 0);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn blast_animals(&self, damage: impl Fn(Point, f32) -> f32) {
         for a in self.animals.actors.lock().unwrap().values_mut() {
             let amount = damage(a.position, a.height());
@@ -374,6 +484,10 @@ impl Game {
 
     pub(super) fn tick_animals(&self, players: &mut HashMap<uuid::Uuid, Slot>) {
         let mut animals = self.animals.actors.lock().unwrap();
+        let env = *self.terrain.environment.lock().unwrap();
+        if env.difficulty == 0 {
+            animals.retain(|_, a| !a.species.hostile());
+        }
         self.spawn_herd(&mut animals, players);
         if animals.is_empty() {
             return;
@@ -382,6 +496,19 @@ impl Game {
             a.motion.active = a.nearby(players);
             if a.dying == 0 && a.motion.active {
                 a.age(&self.terrain);
+                if a.species == Species::Chicken && !a.baby() {
+                    a.lay_in = a.lay_in.saturating_sub(1);
+                    if a.lay_in == 0
+                        && self.animal_drops(
+                            a.position,
+                            &[Stack::loose(Item::by_name("egg").unwrap(), 1)],
+                            0,
+                        )
+                    {
+                        self.emit(a.position, Kind::Play("mob.chicken.plop"), -1);
+                        a.lay_in = 6000 + roll(6001) as u16;
+                    }
+                }
                 a.hit_by_player = a.hit_by_player.saturating_sub(1);
                 if a.fire > 0 {
                     if a.fire % 20 == 1 && a.cooldown == 0 {
@@ -400,6 +527,9 @@ impl Game {
             }
             animal.cooldown = animal.cooldown.saturating_sub(1);
             animal.follow_lead(self, players);
+            if animal.species.hostile() && animal.motion.active {
+                animal.hunt(self, players, env, id);
+            }
             animal.step(self, players);
             animal.carry(players);
             animal.position[1] >= -64.

@@ -1,5 +1,5 @@
 //! Clicked-block interactions adapted from PowerNukkitX. See POWERNUKKITX.md.
-mod active;
+pub(super) mod active;
 use super::{
     inventory::{Change, Item, Kind},
     wire::Packet,

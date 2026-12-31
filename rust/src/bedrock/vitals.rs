@@ -4,6 +4,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cause {
     Melee,
+    Projectile,
     Lava,
     Explosion,
     Fall,
@@ -137,7 +138,10 @@ impl Slot {
         } else {
             (0.2 * self.effects.level(11)).min(1.)
         };
-        let defense = if matches!(cause, Cause::Melee | Cause::Lava | Cause::Explosion) {
+        let defense = if matches!(
+            cause,
+            Cause::Melee | Cause::Projectile | Cause::Lava | Cause::Explosion
+        ) {
             self.inventory.defense()
         } else {
             0

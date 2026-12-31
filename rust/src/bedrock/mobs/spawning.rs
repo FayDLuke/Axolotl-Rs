@@ -1,4 +1,4 @@
-//! Periodic daytime herd spawning on exposed grass in the flat Overworld.
+//! Periodic day and night spawning on exposed grass in the flat Overworld.
 //! Avoid spawning in sight of very close players, under roofs, or in pens
 //! already occupied by animals. Leave room for summoning and breeding.
 use super::{life, roll, Animal, BTreeMap, Game, GameMode, HashMap, Ordering, Slot, Species};
@@ -11,21 +11,18 @@ impl Game {
         animals: &mut BTreeMap<u32, Animal>,
         players: &HashMap<Uuid, Slot>,
     ) {
-        if !self.settings.spawn_animals
+        if (!self.settings.spawn_animals && !self.settings.spawn_monsters)
             || animals.len() >= 40
             || players.is_empty()
             || self.animals.spawn_ticks.fetch_add(1, Ordering::Relaxed) % 400 != 399
         {
             return;
         }
-        let time = self
-            .terrain
-            .environment
-            .lock()
-            .unwrap()
-            .time
-            .rem_euclid(24000);
-        if (12000..23000).contains(&time) {
+        let env = *self.terrain.environment.lock().unwrap();
+        let night = (12000..23000).contains(&env.time.rem_euclid(24000));
+        if (night && (!self.settings.spawn_monsters || env.difficulty == 0))
+            || (!night && !self.settings.spawn_animals)
+        {
             return;
         }
         let eligible = players
@@ -48,7 +45,11 @@ impl Game {
         let distance = 29. + roll(12) as f32;
         let x = px + (sin * distance).round() as i32;
         let z = pz + (cos * distance).round() as i32;
-        let species = [Species::Cow, Species::Sheep, Species::Pig][roll(3) as usize];
+        let species = if night {
+            [Species::Zombie, Species::Spider][roll(2) as usize]
+        } else {
+            [Species::Cow, Species::Sheep, Species::Pig, Species::Chicken][roll(4) as usize]
+        };
         let size = (2 + roll(3) as usize)
             .min(12 - nearby)
             .min(40 - animals.len());
@@ -65,7 +66,7 @@ impl Game {
                 continue;
             }
             let mut a = Animal::new(species, pos);
-            if dx != 0 && roll(20) == 0 {
+            if !night && dx != 0 && roll(20) == 0 {
                 a.life.growth = life::GROW;
             }
             if !a.clear(&self.terrain, pos) {

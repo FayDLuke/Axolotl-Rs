@@ -76,6 +76,9 @@ impl Prompt {
 
 impl Animal {
     fn action(&self, p: &Slot) -> Option<Action> {
+        if self.species.hostile() {
+            return None;
+        }
         let held = p.inventory.hand().stack.item.equipment_name();
         if self.holder == Some(p.actor) && p.inventory.hand().stack.count == 0 {
             return Some(Action::Release);

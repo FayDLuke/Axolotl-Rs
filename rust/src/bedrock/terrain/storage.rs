@@ -3,7 +3,7 @@
 use super::{blocks, generated, write_words, Coords, Edits, Packet, Terrain};
 use super::{Containers, Pos};
 use crate::bedrock::inventory::{
-    containers::{Container, Contents},
+    containers::{Container, Contents, Progress},
     SavedStack,
 };
 use crate::bedrock::wire::Reader;
@@ -29,6 +29,8 @@ const CONTAINERS: &[u8] = b"AxolotlContainers1";
 struct StoredBox<B> {
     pos: Pos,
     items: Vec<SavedStack<B>>,
+    #[serde(default, skip_serializing_if = "Progress::idle")]
+    progress: Progress,
 }
 
 const VERSION: u8 = 42;
@@ -183,7 +185,12 @@ impl Storage {
             }
         }
         for (coord, records) in pending {
-            for StoredBox { pos, items } in records {
+            for StoredBox {
+                pos,
+                items,
+                progress,
+            } in records
+            {
                 ensure!(
                     super::coords(pos) == coord && (-64..320).contains(&pos[1]),
                     "invalid stored container position"
@@ -199,8 +206,10 @@ impl Storage {
                     .map(SavedStack::into_nbt)
                     .collect::<Result<Vec<_>>>()
                     .with_context(|| format!("invalid container item at {pos:?}"))?;
-                let content = Contents::load(stacks, kind)
+                let mut content = Contents::load(stacks, kind)
                     .with_context(|| format!("invalid container contents at {pos:?}"))?;
+                ensure!(progress.valid(kind), "invalid machine timers");
+                std::sync::Arc::make_mut(&mut content).1 = progress;
                 ensure!(
                     containers
                         .entry(coord)
@@ -245,6 +254,7 @@ impl Storage {
                 records.push(StoredBox {
                     pos,
                     items: contents.save()?,
+                    progress: contents.1,
                 });
             }
             records.sort_by_key(|r| r.pos);

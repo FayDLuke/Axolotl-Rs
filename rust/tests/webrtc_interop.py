@@ -270,6 +270,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_survival_mining(self):
         await self.run_server(False, scenario="mining")
 
+    async def test_machines_and_projectiles(self):
+        await self.run_server(False, scenario="machines")
+
     async def test_storage_windows(self):
         await self.run_server(False, scenario="storage")
 
@@ -309,7 +312,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "machines", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -554,6 +557,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "flight":
             async with asyncio.timeout(6):
                 await self.creative_flight(reliable, rx, actor)
+        if scenario == "machines":
+            async with asyncio.timeout(20):
+                await self.machines(proc, reliable, rx, actor)
         if scenario == "storage":
             async with asyncio.timeout(15):
                 await self.storage_windows(proc, reliable, rx, actor)
@@ -943,6 +949,54 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     marker = True
                 elif pid == 0x1b and body == uint(actor) + bytes([18, 0, 0]):
                     respawned = True
+
+    async def machines(self, proc, reliable, rx, actor):
+        async def receive(pid, prefix):
+            while True:
+                for code, body in packets(await batch(rx)):
+                    if code == pid and body.startswith(prefix):
+                        return body
+
+        async def give(name, item):
+            proc.stdin.write(f"give Interop {name} 1\n".encode())
+            await proc.stdin.drain()
+            hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item, 1))
+            return hand[len(uint(actor)):-3]
+
+        snowball = await give("snowball", 377)
+        use = bytes([0x1e, 0, 0, 2, 0, 2, 1]) + bytes(6) + snowball + bytes(27)
+        send(reliable, use)
+        shot = BytesIO(await receive(0x0d, b""))
+        read_uint(shot)
+        read_uint(shot)
+        self.assertEqual(shot.read(read_uint(shot)), b"minecraft:snowball")
+
+        def click(y, held, block):
+            header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 4, y * 2, 0, 1, 0, 0])
+            hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+            send(reliable, header + held + hit + uint(block) + bytes([1, 0]))
+
+        furnace = await give("furnace", 61)
+        state = BytesIO(furnace[6:])
+        read_uint(state)
+        block = read_uint(state)
+        click(3, furnace, 17307)
+        empty = (await receive(0x32, bytes(4)))[4:]
+        click(4, empty, block)
+        self.assertEqual((await receive(0x31, bytes([2, 3])))[2:6], bytes(4))
+        for i, (name, item, ui) in enumerate([("raw_iron", 516, 25), ("coal", 304, 24)]):
+            stack = await give(name, item)
+            network_id = read_uint(BytesIO(stack[6:])) >> 1
+            action = bytes([1, 1, 1, 12, 0, 0]) + struct.pack("<i", network_id)
+            action += bytes([ui, 0, i]) + bytes(4)
+            send(reliable, uint(0x93) + bytes([1, 1 + i * 4, 1]) + action + bytes(5))
+            self.assertEqual((await receive(0x94, b""))[:3], bytes([1, 0, 1 + i * 4]))
+        await receive(0x33, bytes([2, 0]))
+        ingot = struct.pack("<hH", 307, 1)
+        while ingot not in await receive(0x31, bytes([2, 3])):
+            pass
+        send(reliable, bytes([0x2f, 2, 2, 0]))
+        await receive(0x2f, bytes([2, 2, 0]))
 
     async def storage_windows(self, proc, reliable, rx, actor):
         async def receive(pid, prefix=b""):

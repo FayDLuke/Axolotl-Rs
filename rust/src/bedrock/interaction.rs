@@ -350,7 +350,23 @@ impl Session<'_> {
             return Ok(());
         }
         if kind == 4 {
-            self.cancel_food();
+            predicted_changes(r)?;
+            let action = r.int()?;
+            let slot = r.int()?;
+            let held = wrapper(r)?;
+            floats(r, 3)?;
+            let main = r.byte()? == 0;
+            r.end()?;
+            if main && action == 0 {
+                let mut players = self.game.players.lock().unwrap();
+                players
+                    .get_mut(&self.player.as_ref().unwrap().uuid)
+                    .unwrap()
+                    .release_bow(self.game, slot, held);
+            } else {
+                self.cancel_food();
+            }
+            return Ok(());
         }
         if kind != 2 {
             // Other transaction types have their own payloads.

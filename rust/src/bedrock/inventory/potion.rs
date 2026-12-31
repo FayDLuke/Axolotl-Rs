@@ -52,10 +52,15 @@ const POTIONS: &[(&str, &[Effect])] = &[
 
 impl Item {
     pub(super) fn potion(name: &str) -> Option<Self> {
+        let (base, name) = if let Some(alias) = name.strip_prefix("splash_") {
+            ("splash_potion", alias)
+        } else {
+            ("potion", name)
+        };
         let meta = POTIONS.iter().position(|(alias, _)| *alias == name)?;
         Some(Self {
             meta: meta as u8,
-            ..Self::equipment("minecraft:potion")?
+            ..Self::vanilla(&format!("minecraft:{base}"))?
         })
     }
 
@@ -63,9 +68,10 @@ impl Item {
         if self.equipment_name() != Some("minecraft:potion") {
             return None;
         }
-        POTIONS
-            .get(usize::from(self.meta))
-            .map(|(_, effects)| *effects)
+        Self::effects_for(self.meta)
+    }
+    pub(in crate::bedrock) fn effects_for(meta: u8) -> Option<&'static [Effect]> {
+        POTIONS.get(usize::from(meta)).map(|(_, effects)| *effects)
     }
 }
 

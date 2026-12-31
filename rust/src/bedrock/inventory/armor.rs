@@ -41,7 +41,7 @@ impl Stack {
         self.count == 0
             || match index {
                 ARMOR..OFFHAND => self.item.armor().is_some_and(|a| a.0 == index - ARMOR),
-                OFFHAND => self.item.totem(),
+                OFFHAND => self.item.totem() || self.item.identifier() == Some("arrow"),
                 _ => true,
             }
     }
@@ -144,6 +144,9 @@ impl Inventory {
                 continue;
             }
             total += factor(s.item.level("protection"), 0.75);
+            if cause == Cause::Projectile {
+                total += factor(s.item.level("projectile_protection"), 1.5);
+            }
             if cause == Cause::Explosion {
                 total += factor(s.item.level("blast_protection"), 1.5);
             }

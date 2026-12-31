@@ -191,3 +191,109 @@ fn blast_cannot_delete_filled_chests() -> Result<()> {
     assert!(Arc::ptr_eq(&contents, &g.terrain.container(at)));
     Ok(())
 }
+
+#[test]
+fn drowning_waits_for_air_supply_and_resets_at_surface() -> Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    p.damage.protection = 0;
+    let head = cell(p.eye_pose().position);
+    let water = crate::bedrock::states::first("water").unwrap();
+    g.terrain.change(head, AIR, water);
+    for _ in 0..319 {
+        p.tick_liquid(&g.terrain);
+    }
+    assert_eq!(p.vitals.health, 20.);
+    p.tick_liquid(&g.terrain);
+    assert_eq!(p.vitals.health, 18.);
+    g.terrain.change(head, water, AIR);
+    p.tick_liquid(&g.terrain);
+    assert_eq!(p.submerged_ticks, 0);
+    Ok(())
+}
+#[test]
+fn pearl_hits_wall_and_lands_in_clear_space_once() -> Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    players.retain(|id, _| id.is_nil());
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    give(p, "ender_pearl");
+    p.damage.protection = 0;
+    p.pose.rotation = [0.; 3];
+    let held = item("ender_pearl");
+    p.click_air(&g, 0, (held.id, 1), false, &mut vec![]);
+    assert!(g.actors.pool.lock().unwrap().is_empty());
+    p.click_air(&g, 0, (held.id, 0), false, &mut vec![]);
+    assert_eq!(p.inventory.hand().stack.count, 0);
+    g.terrain.change([0, 5, 4], AIR, BEDROCK);
+    for _ in 0..4 {
+        g.tick_actors(&mut players);
+    }
+    let p = &players[&Uuid::nil()];
+    assert_eq!(p.pose.block()[2], 3);
+    assert_eq!(p.vitals.health, 15.);
+    assert!(g.actors.pool.lock().unwrap().is_empty());
+    Ok(())
+}
+#[test]
+fn bow_requires_ammo_and_charge_and_cannot_shoot_through_stone() -> Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    players.retain(|id, _| id.is_nil());
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    give(p, "bow");
+    let bow = (item("bow").id, 0);
+    p.pose.rotation = [0.; 3];
+    for ticks in [20, 1, 20] {
+        if ticks == 1 {
+            give(p, "arrow");
+        }
+        p.click_air(&g, 0, bow, false, &mut vec![]);
+        for _ in 0..ticks {
+            p.tick_food();
+        }
+        p.release_bow(&g, 0, bow);
+    }
+    assert_eq!(g.actors.pool.lock().unwrap().len(), 1);
+    assert_eq!(p.inventory.save()?.1.len(), 1);
+    assert_ne!(p.inventory.hand().stack.item, item("bow"));
+    g.terrain.change([0, 5, 2], AIR, BEDROCK);
+    g.tick_actors(&mut players);
+    assert!(g.actors.pool.lock().unwrap().is_empty());
+    Ok(())
+}
+#[test]
+fn splash_potion_uses_server_meta_and_radius() -> Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    players.get_mut(&Uuid::from_u128(2)).unwrap().pose.position[0] = 30.;
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    p.pose.rotation = [90., 0., 0.];
+    give(p, "splash_swiftness_potion");
+    let held = p.inventory.hand().stack.item;
+    assert_eq!(held.identifier(), Some("splash_potion"));
+    p.click_air(&g, 0, (held.id, held.meta.into()), false, &mut vec![]);
+    for _ in 0..5 {
+        g.tick_actors(&mut players);
+    }
+    assert_eq!(players[&Uuid::nil()].effects.level(1), 1.);
+    assert_eq!(players[&Uuid::from_u128(2)].effects.level(1), 0.);
+    Ok(())
+}
+#[test]
+fn redstone_and_fire_prime_tnt_only_once() -> Result<()> {
+    let g = setup()?;
+    let tnt = item("tnt").block as i32;
+    for (i, n) in ["redstone_block", "fire"].iter().enumerate() {
+        let x = 4 * i as i32;
+        g.terrain.change([x, 4, 1], AIR, tnt);
+        g.terrain
+            .change([x, 4, 2], AIR, crate::bedrock::states::first(n).unwrap());
+    }
+    for _ in 0..48 {
+        g.tick_blocks(std::iter::empty());
+    }
+    assert_eq!(g.actors.pool.lock().unwrap().len(), 2);
+    Ok(())
+}

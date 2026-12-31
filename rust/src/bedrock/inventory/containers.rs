@@ -1,4 +1,4 @@
-//! One 27-slot window per viewer. Stack network IDs and prediction IDs are local
+//! One bounded storage window per viewer. Stack network IDs and prediction IDs are local
 //! to a session. Only items and their contents cross into shared world storage.
 use super::{Inventory, Item, Packet, SavedStack, Stack, Window, PERSONAL};
 use crate::bedrock::{world::AIR, Pos, Slot, Terrain};
@@ -6,12 +6,22 @@ use crate::config::GameMode;
 use anyhow::{ensure, Context, Result};
 use std::sync::{Arc, LazyLock};
 
+mod machines;
+pub(in crate::bedrock) use machines::Progress;
 pub(super) const CAPACITY: usize = 27;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::bedrock) enum Container {
     Chest,
     Ender,
     Shulker,
+    Barrel,
+    Furnace,
+    Smoker,
+    Blast,
+    Brewing,
+    Hopper,
+    Dropper,
+    Dispenser,
 }
 
 impl Item {
@@ -23,6 +33,12 @@ impl Item {
 
 impl Container {
     pub(in crate::bedrock) fn at(block: i32) -> Option<Self> {
+        if block == AIR {
+            return None;
+        }
+        if let Some(kind) = Self::machine(block) {
+            return Some(kind);
+        }
         let (item, name) = Item::by_block(block)?;
         match name {
             "chest" | "trapped_chest" => Some(Self::Chest),
@@ -35,12 +51,14 @@ impl Container {
 
     pub(in crate::bedrock) fn accessible(self, terrain: &Terrain, [x, y, z]: Pos) -> bool {
         // Placed shulkers currently face up. The flat world treats solid blocks as cubes.
-        y == 319 || terrain.get([x, y + 1, z]) == AIR
+        !matches!(self, Self::Chest | Self::Ender | Self::Shulker)
+            || y == 319
+            || terrain.get([x, y + 1, z]) == AIR
     }
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
-pub(in crate::bedrock) struct Contents([Stack; CAPACITY]);
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub(in crate::bedrock) struct Contents([Stack; CAPACITY], pub(in crate::bedrock) Progress);
 pub(in crate::bedrock) static EMPTY: LazyLock<Arc<Contents>> = LazyLock::new(Arc::default);
 
 impl Contents {
@@ -85,7 +103,7 @@ impl Contents {
     pub(in crate::bedrock) fn load(saved: Vec<SavedStack>, kind: Container) -> Result<Arc<Self>> {
         let inv = Inventory::restore(0, saved, None)?;
         ensure!(
-            inv.slots[CAPACITY..].iter().all(|s| s.count == 0),
+            inv.slots[kind.size()..].iter().all(|s| s.count == 0),
             "container overflow"
         );
         let mut contents = Self::default();
@@ -164,7 +182,7 @@ impl Inventory {
         self.slots[PERSONAL..].clone_from_slice(&slots);
         self.next_id = next_id;
         self.viewed = Some(source);
-        out.push(self.contents(self.window, CAPACITY));
+        out.push(self.contents(self.window, kind.size()));
         Ok(())
     }
 
@@ -183,17 +201,24 @@ impl Inventory {
         {
             return;
         }
-        let next = Arc::new(Contents(std::array::from_fn(|i| Stack {
-            item: slots[i].item,
-            count: slots[i].count,
-            packed: slots[i].packed.clone(),
-            ..Stack::default()
-        })));
+        let mut progress = self.current(terrain, pos, kind).1;
+        if old.0[0].item != slots[0].item {
+            progress.elapsed = 0;
+        }
+        let next = Arc::new(Contents(
+            std::array::from_fn(|i| Stack {
+                item: slots[i].item,
+                count: slots[i].count,
+                packed: slots[i].packed.clone(),
+                ..Stack::default()
+            }),
+            progress,
+        ));
         if kind == Container::Ender {
             self.ender = next.clone();
             self.viewed = Some(next);
         } else {
-            self.viewed = Some(terrain.set_container(pos, next));
+            self.viewed = Some(terrain.publish(pos, next));
         }
     }
 }
@@ -220,7 +245,7 @@ impl Slot {
                 .inventory
                 .viewed
                 .as_ref()
-                .is_some_and(|old| !Arc::ptr_eq(old, &current))
+                .is_some_and(|old| !Arc::ptr_eq(old, &current) && old.0 != current.0)
             {
                 Arc::make_mut(&mut self.inventory).forget_container();
             }
@@ -229,6 +254,7 @@ impl Slot {
 
     pub(in crate::bedrock) fn sync_container(&mut self, terrain: &Terrain, out: &mut Vec<Packet>) {
         self.validate_container(terrain);
+        self.machine_data(terrain, out);
         if self.inventory.container().is_some() && self.inventory.viewed.is_none() {
             let inv = Arc::make_mut(&mut self.inventory);
             if inv.refresh_container(terrain, out).is_err() {
@@ -245,6 +271,12 @@ impl crate::bedrock::Game {
         let current: std::collections::HashMap<_, _> = players
             .filter(|slot| slot.active && !slot.dead)
             .filter_map(|slot| slot.inventory.container())
+            .filter(|(_, kind)| {
+                matches!(
+                    kind,
+                    Container::Chest | Container::Ender | Container::Shulker
+                )
+            })
             .collect();
         let mut previous = self.open_lids.lock().unwrap();
         for (&pos, &kind) in previous.iter() {
@@ -268,6 +300,7 @@ impl crate::bedrock::Game {
             (Container::Ender, false) => "enderchest.closed",
             (Container::Shulker, true) => "shulkerbox.open",
             (Container::Shulker, false) => "shulkerbox.closed",
+            _ => return,
         };
         let center = pos.map(|n| n as f32 + 0.5);
         self.emit(center, Kind::Lid(pos), i32::from(open));

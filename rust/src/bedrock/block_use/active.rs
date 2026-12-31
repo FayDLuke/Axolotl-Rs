@@ -257,6 +257,16 @@ fn on_block(
     if matches!(name, "iron_door" | "iron_trapdoor") {
         return None;
     }
+    if let Some(delay) = number(id, "repeater_delay") {
+        return Some(edit(
+            set(id, "repeater_delay", (delay + 1) % 4)?,
+            Free,
+            "block.click",
+        ));
+    }
+    if name == "barrel" {
+        return None;
+    }
     if let Some(open) = number(id, "open_bit") {
         let sound = match (name, open) {
             ("lever", _) => "block.click",
@@ -278,9 +288,11 @@ fn on_block(
     None
 }
 
-fn door_sound(name: &str, opening: bool) -> &'static str {
+pub(in crate::bedrock) fn door_sound(name: &str, opening: bool) -> &'static str {
     let trap = name.ends_with("trapdoor");
     let sounds = match (name.split('_').next().unwrap_or(""), trap) {
+        ("iron", true) => ["open.iron_trapdoor", "close.iron_trapdoor"],
+        ("iron", false) => ["open.iron_door", "close.iron_door"],
         ("bamboo", true) => ["open.bamboo_wood_trapdoor", "close.bamboo_wood_trapdoor"],
         ("bamboo", false) => ["open.bamboo_wood_door", "close.bamboo_wood_door"],
         ("cherry", true) => ["open.cherry_wood_trapdoor", "close.cherry_wood_trapdoor"],
@@ -313,7 +325,12 @@ fn place_special(surface: &str, held: &str, target: Pos, face: u8, yaw: f32) -> 
         {
             ("cocoa", Consume, "place")
         }
+        "flint_and_steel" => ("fire", Wear, "ignite"),
+        "fire_charge" => ("fire", Consume, "ignite"),
         _ if face != 1 => return None,
+        "brewing_stand" => ("brewing_stand", Consume, "place"),
+        "redstone" => ("redstone_wire", Consume, "place"),
+        "repeater" => ("unpowered_repeater", Consume, "place"),
         "nether_wart" if surface == "soul_sand" => ("nether_wart", Consume, "place"),
         "sweet_berries"
             if matches!(
@@ -413,6 +430,27 @@ fn use_in_air_space(
     face: u8,
     yaw: f32,
 ) -> Option<Use> {
+    if held == "sugar_cane" && face == 1 {
+        let [x, y, z] = target;
+        let base = [x, y - 1, z];
+        if surface == "reeds"
+            || (matches!(
+                surface,
+                "dirt" | "grass_block" | "coarse_dirt" | "podzol" | "sand" | "red_sand" | "mud"
+            ) && crate::bedrock::fluids::adjacent(base)[2..]
+                .iter()
+                .any(|&p| states::name(game.terrain.get(p)) == Some("water")))
+        {
+            return Some(Use::new(
+                target,
+                AIR,
+                first("reeds")?,
+                Cost::Consume,
+                "place",
+            ));
+        }
+        return None;
+    }
     if held == "sponge" {
         return absorb(game, target);
     }
@@ -492,7 +530,16 @@ impl Slot {
             }
         }
         if action.is_none() && (!occupied || pouring) && previous == AIR {
-            if matches!(held, "cow_spawn_egg" | "pig_spawn_egg" | "sheep_spawn_egg") {
+            if matches!(
+                held,
+                "cow_spawn_egg"
+                    | "pig_spawn_egg"
+                    | "sheep_spawn_egg"
+                    | "chicken_spawn_egg"
+                    | "zombie_spawn_egg"
+                    | "husk_spawn_egg"
+                    | "spider_spawn_egg"
+            ) {
                 if game.allow_block(self, target, old, true) && game.spawn_egg(held, target) {
                     if self.mode == GameMode::Survival {
                         Arc::make_mut(&mut self.inventory).consume_held();

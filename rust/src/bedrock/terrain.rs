@@ -178,7 +178,7 @@ impl Terrain {
         let coord = coords(pos);
         let mut containers = self.containers.lock().unwrap();
         let chunk = containers.entry(coord).or_default();
-        let value = if contents.empty() {
+        let value = if contents.empty() && contents.1.idle() {
             chunk.remove(&pos);
             if chunk.is_empty() {
                 containers.remove(&coord);
@@ -249,6 +249,18 @@ impl Terrain {
         }
     }
 
+    // Keep the inventory attached while switching lit states or bottle bits.
+    pub(super) fn machine_state(
+        &self,
+        pos: Pos,
+        old: i32,
+        new: i32,
+        items: &Arc<Contents>,
+    ) -> bool {
+        Container::machine(old).is_some()
+            && Container::machine(old) == Container::machine(new)
+            && self.edit(&[(pos, old, new)], Some((items, items)))
+    }
     fn edit(
         &self,
         edits: &[(Pos, i32, i32)],
@@ -272,6 +284,9 @@ impl Terrain {
             self.set_container(edits[0].0, after.clone());
         }
         for &(pos, expected, new) in edits {
+            if storage.is_none() && Container::machine(expected).is_some() {
+                self.set_container(pos, EMPTY.clone());
+            }
             let coord = coords(pos);
             let sy = pos[1] >> 4;
             let chunk = chunks.entry(coord).or_default();
@@ -302,7 +317,18 @@ impl Terrain {
             let mut ticks = self.ticking.lock().unwrap();
             ticks.track(pos, new);
             for p in super::fluids::adjacent(pos) {
-                ticks.wake_liquid(p, lookup(chunks.get(&coords(p)), p));
+                ticks.wake(p, lookup(chunks.get(&coords(p)), p));
+                if ticks.feeds_support(pos, p, expected, new) {
+                    for other in super::fluids::adjacent(p) {
+                        let id = lookup(chunks.get(&coords(other)), other);
+                        if matches!(
+                            super::states::name(id),
+                            Some("redstone_torch" | "unlit_redstone_torch")
+                        ) {
+                            ticks.wake(other, id);
+                        }
+                    }
+                }
             }
         }
         true

@@ -35,6 +35,11 @@ Sumber adaptasi tetap [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/P
 | `BlockTnt`, `entity/item/EntityTnt` dan `level/Explosion` | [Ledakan](src/bedrock/actors/explosions.rs) memakai 1.352 sinar, kekuatan 4, sumbu pendek untuk reaksi berantai dan tiga titik sampel per target. `tools/registries.py` menghasilkan `resistance.zlib` dari `blastResistance` di BedrockData yang sudah dinormalisasi. |
 | `BlockButton.place`, `BlockLever.place` dan `LeverDirection.forFacings` | [Orientasi tombol dan tuas](src/bedrock/states.rs) mengikuti sisi yang diketuk dan sumbu pandang pemain. |
 | `BlockUndyedShulkerBox.toItem` dan `BlockUndyedShulkerBox.place` | [Shulker](src/bedrock/inventory/containers.rs) membawa daftar `Items` beserta posisi tiap item. Server menyimpan isi dari inventory yang sudah divalidasi. |
+| `registry/FuelRegistry`, `BlockEntityFurnace`, `BlockEntityBrewingStand` dan `BlockEntityHopper` | [Mesin](src/bedrock/inventory/containers/machines.rs) memakai durasi bahan bakar yang diekstrak oleh `pnx_blocks.py`. Resep ramuan menggunakan metadata BedrockData. Resep peleburan dipetakan di Rust. |
+| `BlockRedstoneWire`, `BlockRedstoneRepeater`, `BlockRedstoneTorch`, `TorchFacingDirection` dan `BlockCopperBulb` | [Rangkaian](src/bedrock/simulation/automation.rs) mengantrekan pembaruan lokal dan memeriksa ulang state sebelum menulis. |
+| `BlockFire`, `BlockFallable`, `BlockCactus` dan `BlockReeds` | [Fisika](src/bedrock/simulation/physics.rs) menggunakan perpindahan per sel dan data flammability BedrockData. |
+| `ItemBow`, `EntityEgg`, `EntitySnowball` dan `EntityEnderPearl` | [Proyektil](src/bedrock/actors/projectiles.rs) memeriksa lintasan dengan interval maksimum 1/8 blok. Tembakan tidak dipulihkan dari disk. |
+| `EntityChicken`, `EntityZombie`, `EntityHusk`, `EntitySpider`, `NearestTargetEntitySensor` dan `MeleeAttackExecutor` | [Mob](src/bedrock/mobs.rs) berbagi navigasi. [Target dan serangan](src/bedrock/mobs/hostile.rs) memeriksa mode, jarak dan penghalang. |
 | `BlockCrops`, `BlockFarmland`, `BlockSweetBerryBush`, `BlockNetherWart`, `BlockButton` dan `Oxidizable` | [Simulasi](src/bedrock/simulation.rs) memproses maksimal 64 pembaruan per tick. Tanaman, kelembapan dan oksidasi aktif di sekitar pemain dalam jarak horizontal 64 blok per sumbu. Tombol lepas setelah 20 atau 30 tick. Jadwal dibentuk kembali dari state chunk saat restart. |
 | `BlockStairs`, `BlockSlab`, `BlockLog`, `BlockDoor`, `BlockFenceGate` dan `BlockTrapdoor` | [State protokol](src/bedrock/states.rs) membedakan state di dunia dari item yang kembali ke inventory. Pintu memakai dua posisi. Pengupasan mempertahankan sumbu kayu. |
 
@@ -48,9 +53,9 @@ python3 rust/tools/registries.py /path/to/BedrockData
 ### Batas implementasi
 
 - Tes menyapu 1.206 state blok inventory. Sebanyak 1.204 punya aturan penggalian Survival. Bedrock dan end portal frame dikecualikan. Angka ini mengukur kemampuan menggali. Perilaku khusus setiap kelas Java masih perlu diperluas. Blok Education dan varian wool atau concrete tanpa kelas PNX memakai pendekatan berdasarkan bahan. Drop standar mengembalikan item asal kecuali ada aturan khusus.
-- Resep crafting memakai satu hasil konkret tanpa sisa wadah, NBT khusus atau varian metadata. ID 760 resep lama tetap. Furnace, brewing, smithing, enchanting, hopper dan mesin lain memerlukan transaksi jendela serta penyimpanan tambahan.
-- Oksidasi menggunakan perbandingan tetangga hingga jarak Manhattan empat. Interval acak, cahaya tanaman dan laju pertumbuhan masih pendekatan. Belum ada waterlogging, penyebaran api, gravitasi blok umum, rangkaian redstone, bentuk tabrakan lengkap atau sudut tangga otomatis.
-- Belum ada simulasi proyektil umum, kendaraan selain perahu biasa dan rakit, portal lintas dimensi, seluruh mob untuk spawn egg, editor sign, metadata khusus semua item atau seluruh efek enchantment. Hanya blok yang didukung yang dapat diaktifkan. Lihat [petunjuk uji](README.md) dan uji tampilan di klien Bedrock.
+- Resep crafting memakai satu hasil konkret tanpa sisa wadah, NBT khusus atau varian metadata. ID 760 resep lama tetap. Furnace dan brewing memakai transaksi terpisah. Smithing, enchanting dan mesin lain masih memerlukan implementasi.
+- Oksidasi menggunakan perbandingan tetangga hingga jarak Manhattan empat. Interval acak, cahaya tanaman dan laju pertumbuhan masih pendekatan. Belum ada waterlogging, entitas falling block, piston, comparator, bentuk tabrakan lengkap atau sudut tangga otomatis.
+- Belum ada crossbow, trident, kendaraan selain perahu biasa dan rakit, portal lintas dimensi, seluruh mob untuk spawn egg, editor sign, metadata khusus semua item atau seluruh efek enchantment. Hanya blok yang didukung yang dapat diaktifkan. Lihat [petunjuk uji](README.md) dan uji tampilan di klien Bedrock.
 
 # Acuan prototipe hewan
 

@@ -177,11 +177,40 @@ impl Fluid {
 impl Slot {
     pub(super) fn tick_liquid(&mut self, world: &Terrain) {
         if !self.active || self.dead || !self.finite() {
+            self.submerged_ticks = 0;
             return;
+        }
+        let eyes = self.eye_pose().position;
+        let head = eyes.map(|v| v.floor() as i32);
+        let water = world.get(head);
+        if liquid(water) == Some(Water)
+            && eyes[1] < surface(head[1], water)
+            && self.effects.level(13) == 0.
+        {
+            self.submerged_ticks += 1;
+            if self.submerged_ticks >= 320 {
+                self.hurt(2., Cause::Other);
+                self.submerged_ticks = 300;
+            }
+        } else {
+            self.submerged_ticks = 0;
         }
         let feet = self.pose.feet();
         let pos = feet.map(|v| v.floor() as i32);
         let id = world.get(pos);
+        match states::name(id) {
+            Some("fire" | "soul_fire") if self.effects.level(12) == 0. => {
+                self.ignite(8);
+                self.hurt(1., Cause::FireTick);
+            }
+            Some("cactus") => {
+                self.hurt(1., Cause::Other);
+            }
+            Some("sweet_berry_bush") if states::number(id, "growth").is_some_and(|n| n >= 2) => {
+                self.hurt(1., Cause::Other);
+            }
+            _ => {}
+        }
         if feet[1] >= surface(pos[1], id) {
             return;
         }

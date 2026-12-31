@@ -12,6 +12,7 @@ pub(crate) enum Kind {
     Shears,
     CarrotStick,
     Igniter,
+    Bow,
     None,
 }
 #[derive(Clone, Copy)]
@@ -113,6 +114,14 @@ impl Item {
     pub(super) fn tool(self) -> Option<Tool> {
         if self.block != 0 {
             return None;
+        }
+        if self.equipment_name() == Some("minecraft:bow") {
+            return Some(Tool {
+                kind: Kind::Bow,
+                durability: 385,
+                attack: 1,
+                speed: 1,
+            });
         }
         if self.equipment_name() == Some("minecraft:flint_and_steel") {
             return Some(Tool {
