@@ -1679,7 +1679,11 @@ async fn last_death_follows_the_world_and_survives_logout_on_death_screen() -> R
         assert_death_marker(&alice.tick(), 1, first)?;
         assert_death_marker(&bob.tick(), 1, first)?;
         let mut late = spawn_player(&game, "Late", "c3", 3).await?;
-        assert_death_marker(&late.tick(), 1, first)?;
+        // Peers sends at most two skin additions per tick, including the viewer.
+        // Alice can be third in the player map regardless of join order.
+        let mut visible = late.tick();
+        visible.extend(late.tick());
+        assert_death_marker(&visible, 1, first)?;
         game.targeted(None, "tp", "Alice 5.75 8.5 -3.25");
         assert_eq!(game.targeted(None, "kill", "Alice"), "Killed Alice");
         assert_death_marker(&alice.tick(), 1, Some([5, 8, -4]))?;
