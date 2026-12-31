@@ -411,7 +411,7 @@ mod tests {
             .contains("permission"));
         assert!(!dir.0.join("ops.txt").exists());
         game.targeted(None, "op", "ALIce");
-        let abilities = player::abilities(1, &GameMode::Survival, true);
+        let abilities = player::abilities(1, &GameMode::Survival, true, false);
         let packets = alice.tick();
         assert!(packets.iter().any(|p| p.0 == abilities.0));
         assert!(packets
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(saved.mode, GameMode::Creative);
         game.targeted(None, "whitelist", "off");
         game.targeted(Some("Alice"), "deop", "alice");
-        let abilities = player::abilities(1, &GameMode::Survival, false);
+        let abilities = player::abilities(1, &GameMode::Survival, false, false);
         let packets = alice.tick();
         assert!(packets.iter().any(|p| p.0 == abilities.0));
         assert!(packets

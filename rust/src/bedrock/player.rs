@@ -9,6 +9,8 @@ pub(super) struct Flags {
     burning: bool,
     sneaking: bool,
     sprinting: bool,
+    swimming: bool,
+    gliding: bool,
 }
 
 impl super::Slot {
@@ -19,6 +21,8 @@ impl super::Slot {
             burning: self.vitals.fire_ticks > 0,
             sneaking: self.movement.sneaking,
             sprinting: self.movement.sprinting,
+            swimming: self.movement.swimming,
+            gliding: self.movement.gliding,
         }
     }
 }
@@ -41,6 +45,12 @@ pub(super) fn metadata(actor: u32, waiting: bool, state: Flags) -> Packet {
     }
     if state.sprinting {
         flags |= 1 << 3;
+    }
+    if state.gliding {
+        flags |= 1 << 32;
+    }
+    if state.swimming {
+        flags |= 1 << 57;
     }
     if state.eating {
         flags |= 1 << 4;
@@ -118,12 +128,18 @@ pub(super) fn attributes(actor: u32, v: super::Vitals, xp: Experience) -> Packet
     p
 }
 
-pub(super) fn abilities(actor: u32, mode: &GameMode, op: bool) -> Packet {
+pub(super) fn abilities(actor: u32, mode: &GameMode, op: bool, creative_flight: bool) -> Packet {
     let mut p = Packet::new(0xbb);
-    write_abilities(&mut p, actor, mode, op);
+    write_abilities(&mut p, actor, mode, op, creative_flight);
     p
 }
-pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: bool) {
+pub(super) fn write_abilities(
+    p: &mut Packet,
+    actor: u32,
+    mode: &GameMode,
+    op: bool,
+    creative_flight: bool,
+) {
     let spectator = *mode == GameMode::Spectator;
     p.raw(&i64::from(actor).to_le_bytes());
     p.raw(&[1 + op as u8, op as u8, 1 + spectator as u8]);
@@ -146,7 +162,13 @@ pub(super) fn write_abilities(p: &mut Packet, actor: u32, mode: &GameMode, op: b
         enabled |= OPERATOR | TELEPORT;
     }
     if spectator || *mode == GameMode::Creative {
-        enabled |= INVULNERABLE | ALLOW_FLIGHT | INFINITE;
+        enabled |= INVULNERABLE | INFINITE;
+    }
+    if *mode == GameMode::Creative {
+        enabled |= ALLOW_FLIGHT;
+        if creative_flight {
+            enabled |= FLYING;
+        }
     }
     p.raw(&ALL.to_le_bytes());
     p.raw(&enabled.to_le_bytes());
@@ -164,19 +186,24 @@ pub(super) fn initial(
     actor: u32,
     mode: &GameMode,
     op: bool,
+    creative_flight: bool,
     xp: Experience,
     vitals: super::Vitals,
 ) -> [Packet; 3] {
     [
         attributes(actor, vitals, xp),
-        abilities(actor, mode, op),
+        abilities(actor, mode, op, creative_flight),
         adventure_settings(),
     ]
 }
-pub fn mode_change(actor: u32, mode: &GameMode, op: bool) -> [Packet; 3] {
+pub fn mode_change(actor: u32, mode: &GameMode, op: bool, creative_flight: bool) -> [Packet; 3] {
     let mut packet = Packet::new(0x3e);
     packet.int(super::world::mode(mode));
-    [packet, abilities(actor, mode, op), adventure_settings()]
+    [
+        packet,
+        abilities(actor, mode, op, creative_flight),
+        adventure_settings(),
+    ]
 }
 fn adventure_settings() -> Packet {
     let mut adventure = Packet::new(0xbc);
@@ -190,14 +217,14 @@ mod tests {
     use crate::bedrock::wire::Reader;
     #[test]
     fn spectator_can_fly_but_cannot_build() {
-        let p = abilities(5, &GameMode::Spectator, false);
+        let p = abilities(5, &GameMode::Spectator, false, false);
         let mut r = Reader(&p.0);
         assert_eq!(r.uint().unwrap(), 0xbb);
         assert_eq!(r.take(8).unwrap(), 5i64.to_le_bytes());
         assert_eq!(r.take(3).unwrap(), [1, 0, 2]);
         r.take(6).unwrap();
         let mask = u32::from_le_bytes(r.take(4).unwrap().try_into().unwrap());
-        assert_eq!(mask & 255, 0);
+        assert_eq!(mask & (255 | (1 << 10)), 0);
         assert_ne!(mask & (1 << 9), 0);
         assert_ne!(mask & (1 << 17), 0);
         assert_eq!(r.0.len(), 34);

@@ -7,6 +7,7 @@ mod combat;
 mod commands;
 pub mod connection;
 mod effects;
+mod emote;
 mod encryption;
 mod food;
 mod vitals;
@@ -118,6 +119,7 @@ struct Slot {
     fall_distance: f32,
     movement: movement::Movement,
     swings: u64,
+    emote: emote::Emote,
     eating: Option<food::Eating>,
     inventory: Arc<Inventory>,
     inventory_dirty: bool,
@@ -265,6 +267,7 @@ impl Game {
                 fall_distance: 0.,
                 movement: Default::default(),
                 swings: 0,
+                emote: Default::default(),
                 eating: None,
                 inventory: Arc::default(),
                 inventory_dirty: false,
@@ -313,6 +316,7 @@ pub struct Session<'a> {
     sent_totems: u64,
     sent_flags: player::Flags,
     sent_operator: bool,
+    sent_flight: bool,
     sent_spawn: Option<Pos>,
     sent_teleport: u64,
     awaiting_move: bool,
@@ -373,6 +377,7 @@ impl<'a> Session<'a> {
             sent_totems: 0,
             sent_flags: Default::default(),
             sent_operator: false,
+            sent_flight: false,
             sent_spawn: None,
             sent_teleport: 0,
             awaiting_move: false,
@@ -507,12 +512,14 @@ impl<'a> Session<'a> {
             self.sent_xp = slot.xp;
             self.sent_vitals = slot.vitals;
             self.sent_flags = slot.flags();
+            self.sent_flight = slot.movement.creative_flight;
             (slot.inventory.clone(), slot.effects.clone())
         };
         let mut packets = Vec::from(player::initial(
             self.actor,
             &self.sent_mode,
             self.sent_operator,
+            self.sent_flight,
             self.sent_xp,
             self.sent_vitals,
         ));
@@ -608,12 +615,16 @@ impl<'a> Session<'a> {
                     slot.inventory.sync(self.actor, &mut output);
                 }
                 let op = self.operator();
+                let flight = slot.movement.creative_flight;
+                if slot.mode == self.sent_mode
+                    && (op != self.sent_operator || flight != self.sent_flight)
+                {
+                    output.push(player::abilities(self.actor, &slot.mode, op, flight));
+                }
+                self.sent_flight = flight;
                 if op != self.sent_operator {
                     self.sent_operator = op;
                     output.push(catalog::available(op));
-                    if slot.mode == self.sent_mode {
-                        output.push(player::abilities(self.actor, &slot.mode, op));
-                    }
                     output.push(chat::raw(if op {
                         "You are now an operator"
                     } else {
@@ -622,7 +633,7 @@ impl<'a> Session<'a> {
                 }
                 if slot.mode != self.sent_mode {
                     self.sent_mode = slot.mode;
-                    output.extend(player::mode_change(self.actor, &slot.mode, op));
+                    output.extend(player::mode_change(self.actor, &slot.mode, op, flight));
                     output.push(Inventory::creative_catalog());
                     output.push(chat::raw(&format!(
                         "Your game mode has been updated to {:?}",
@@ -768,11 +779,21 @@ impl<'a> Session<'a> {
                 }
                 0x3e if self.playing() => {
                     let requested = r.int()?;
-                    let current = self.mode();
+                    let (current, flight) = {
+                        let slots = self.game.players.lock().unwrap();
+                        let slot = &slots[&self.player.as_ref().unwrap().uuid];
+                        (slot.mode, slot.movement.creative_flight)
+                    };
                     if requested != world::mode(&current) {
-                        output.extend(player::mode_change(self.actor, &current, self.operator()));
+                        output.extend(player::mode_change(
+                            self.actor,
+                            &current,
+                            self.operator(),
+                            flight,
+                        ));
                     }
                 }
+                0x8a if self.playing() => self.emote(&mut r)?,
                 0x90 if self.playing() => self.input(&mut r, &mut output)?,
                 0x21 if self.playing() => {
                     let action = r.byte()?;

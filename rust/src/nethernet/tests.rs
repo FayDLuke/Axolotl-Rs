@@ -2474,3 +2474,110 @@ async fn movement_sneak_places_on_workbench_but_empty_hand_opens() -> Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn movement_flight_permissions_and_mode_changes() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mask = |packets: Vec<Packet>| {
+        let p = packets
+            .iter()
+            .find(|p| p.0.starts_with(&[0xbb, 1]))
+            .unwrap();
+        u32::from_le_bytes(p.0[19..23].try_into().unwrap()) >> 9 & 3
+    };
+    a.tick();
+    a.receive(&movement_input(&[42], 0.5)?).await?;
+    assert_eq!(mask(a.initial()), 0);
+    game.gamemode(None, "c Alice");
+    assert_eq!(mask(a.tick()), 2);
+    a.receive(&movement_input(&[], 0.5)?).await?;
+    a.receive(&movement_input(&[42], 0.5)?).await?;
+    assert_eq!(mask(a.tick()), 3);
+    let mut invalid = Packet::new(0x3e);
+    invalid.int(0);
+    assert_eq!(mask(a.receive(&wire::encode(&[invalid])?).await?), 3);
+    a.receive(&movement_input(&[43], 0.5)?).await?;
+    assert_eq!(mask(a.tick()), 2);
+    game.gamemode(None, "v Alice");
+    assert_eq!(mask(a.tick()), 1);
+    game.gamemode(None, "c Alice");
+    assert_eq!(mask(a.tick()), 3);
+    game.gamemode(None, "a Alice");
+    assert_eq!(mask(a.tick()), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn movement_swim_glide_metadata() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    for (flags, expected) in [
+        (vec![29], 1u64 << 57),
+        (vec![30, 32], 1 << 32),
+        (vec![33], 0),
+    ] {
+        a.receive(&movement_input(&flags, 0.5)?).await?;
+        for packets in [a.tick(), b.tick()] {
+            assert_eq!(
+                entity_flags(&packets, 1)?.unwrap() & ((1 << 57) | (1 << 32)),
+                expected
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn emotes_use_sender_identity_visibility_and_six_tick_cooldown() -> Result<()> {
+    let game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    let emote = |id: &str| {
+        let mut p = Packet::new(0x8a);
+        p.uint(2);
+        p.string(id);
+        p.uint(1000);
+        p.string("spoof");
+        p.string("untrusted");
+        p.raw(&[255]);
+        wire::encode(&[p])
+    };
+    let events = |packets: Vec<Packet>| {
+        packets
+            .into_iter()
+            .filter(|p| p.0.starts_with(&[0x8a, 1]))
+            .map(|p| p.0)
+            .collect::<Vec<_>>()
+    };
+    let mut expected = Packet::new(0x8a);
+    expected.uint(1);
+    expected.string("wave");
+    expected.raw(&[0, 0, 0, 3]);
+    let wave = emote("wave")?;
+    assert!(a.receive(&wave).await?.is_empty());
+    assert!(events(a.tick()).is_empty());
+    assert_eq!(events(b.tick()), [expected.0.clone()]);
+    for _ in 0..5 {
+        game.tick_entities();
+    }
+    a.receive(&emote("other")?).await?;
+    assert!(events(b.tick()).is_empty());
+    game.tick_entities();
+    a.receive(&wave).await?;
+    assert_eq!(events(b.tick()), [expected.0]);
+    game.gamemode(None, "v Alice");
+    for _ in 0..6 {
+        game.tick_entities();
+    }
+    a.receive(&wave).await?;
+    assert!(events(b.tick()).is_empty());
+    game.gamemode(None, "c Alice");
+    assert!(events(b.tick()).is_empty());
+    Ok(())
+}

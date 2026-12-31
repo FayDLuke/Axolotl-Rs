@@ -136,7 +136,7 @@ fn spawn(slot: &Slot, op: bool) -> Packet {
     p.raw(&[1, 4, 4, 4]); // one name tag, string metadata with matching inner type
     p.string(&slot.player.name);
     p.raw(&[0, 0]); // integer and float properties
-    player::write_abilities(&mut p, slot.actor, mode, op);
+    player::write_abilities(&mut p, slot.actor, mode, op, slot.movement.creative_flight);
     p.raw(&[0, 0, 0]); // links, passenger data, device ID
     p.raw(&(-1i32).to_le_bytes());
     p
@@ -153,6 +153,7 @@ struct Visible {
     mode: GameMode,
     teleport_id: u64,
     totems: u64,
+    emote: u64,
 }
 #[derive(Default)]
 pub struct Peers {
@@ -250,6 +251,7 @@ impl Peers {
                     mode: slot.mode,
                     teleport_id: slot.teleport_id,
                     totems: slot.damage.totems,
+                    emote: slot.emote.revision,
                 },
             ) {
                 None => {
@@ -267,7 +269,11 @@ impl Peers {
                     mode,
                     teleport_id,
                     totems,
+                    emote,
                 }) => {
+                    if emote != slot.emote.revision && slot.emote.cooldown > 0 {
+                        output.push(slot.emote.packet(actor));
+                    }
                     if totems != slot.damage.totems {
                         player::totem(actor, slot.pose, output);
                     }

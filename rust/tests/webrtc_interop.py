@@ -233,6 +233,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_constrained_pack_spawn_and_gameplay(self):
         await self.run_server(with_pack=True)
 
+    async def test_creative_flight(self):
+        await self.run_server(False, scenario="flight")
+
     async def test_survival_mining(self):
         await self.run_server(False, scenario="mining")
 
@@ -468,6 +471,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "flight":
+            async with asyncio.timeout(6):
+                await self.creative_flight(reliable, rx, actor)
         if scenario == "milk":
             async with asyncio.timeout(7):
                 await self.drink_milk(proc, reliable, rx)
@@ -544,6 +550,21 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def creative_flight(self, reliable, rx, actor):
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+        for flag, flying in [(42, True), (43, False)]:
+            send(reliable, uint(0x90) + pose + bytes([1, flag * 2]) + bytes(57))
+            while True:
+                abilities = [body for pid, body in packets(await batch(rx)) if pid == 0xbb]
+                if abilities:
+                    owner, _, _, layers, base, defined, enabled = struct.unpack_from(
+                        "<qBBBHII", abilities[0])
+                    self.assertEqual((owner, layers, base), (actor, 1, 1))
+                    self.assertTrue(defined & 1 << 9)
+                    self.assertTrue(enabled & 1 << 10)
+                    self.assertEqual(bool(enabled & 1 << 9), flying)
+                    break
 
     async def movement(self, reliable, rx, actor):
         pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)

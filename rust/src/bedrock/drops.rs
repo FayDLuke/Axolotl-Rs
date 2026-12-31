@@ -286,6 +286,7 @@ impl Game {
         let mut players = self.players.lock().unwrap();
         for slot in players.values_mut() {
             slot.xp_cooldown = slot.xp_cooldown.saturating_sub(1);
+            slot.emote.cooldown = slot.emote.cooldown.saturating_sub(1);
             slot.tick_vitals(difficulty);
             if slot.active && !slot.dead && slot.vitals.health <= 0.0 && self.die(slot).is_err() {
                 // Keep a live player and their inventory intact if the entity pool is full.

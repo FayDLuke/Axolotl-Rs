@@ -96,6 +96,7 @@ impl Session<'_> {
                 self.actor,
                 &slot.mode,
                 self.operator(),
+                slot.movement.creative_flight,
                 slot.xp,
                 slot.vitals,
             ));

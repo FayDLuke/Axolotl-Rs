@@ -3,6 +3,7 @@ use super::{
     wire::{Packet, Reader},
     Game,
 };
+use crate::config::GameMode;
 
 use anyhow::{ensure, Result};
 
@@ -59,7 +60,7 @@ impl Game {
             return "You do not have permission to use this command".into();
         }
         let mut parts = args.trim().splitn(2, char::is_whitespace);
-        let Some(mode) = crate::config::GameMode::parse(parts.next().unwrap_or_default()) else {
+        let Some(mode) = GameMode::parse(parts.next().unwrap_or_default()) else {
             return "Usage: /gamemode <mode> [player]".into();
         };
         let Some(name) = parts.next().map(|s| s.trim().trim_matches('"')).or(sender) else {
@@ -75,6 +76,9 @@ impl Game {
         if target.mode == mode {
             return format!("{} is already in {mode:?} mode", target.player.name);
         }
+        // Spectators remain airborne when they switch to Creative.
+        target.movement.creative_flight =
+            mode == GameMode::Creative && target.mode == GameMode::Spectator;
         target.mode = mode;
         target.fall_distance = 0.;
         target.cancel_mining();

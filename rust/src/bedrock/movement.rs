@@ -38,6 +38,9 @@ pub(super) struct Movement {
     last: InputFlags,
     pub sprinting: bool,
     pub sneaking: bool,
+    pub swimming: bool,
+    pub gliding: bool,
+    pub creative_flight: bool,
     pub sneak_pressed: bool,
     origin: Option<[f32; 2]>,
 }
@@ -52,6 +55,15 @@ impl Slot {
         self.movement.last = flags;
         self.movement.sneak_pressed = flags.has(8);
         self.movement.sneaking = flags.toggle(27, 28, self.movement.sneaking);
+        self.movement.swimming = flags.toggle(29, 30, self.movement.swimming);
+        self.movement.gliding = flags.toggle(32, 33, self.movement.gliding);
+        if self.mode == super::GameMode::Creative {
+            let flight = flags.toggle(42, 43, self.movement.creative_flight);
+            if flight != self.movement.creative_flight {
+                self.movement.creative_flight = flight;
+                self.fall_distance = 0.;
+            }
+        }
         let sprint = flags.toggle(25, 26, self.movement.sprinting)
             && (!self.finite() || self.vitals.food_level > 6);
         self.set_sprinting(sprint);
