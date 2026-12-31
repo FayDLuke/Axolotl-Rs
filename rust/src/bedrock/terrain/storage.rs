@@ -26,9 +26,9 @@ use std::{
 // Private record stored in the same WriteBatch as its chunk.
 const CONTAINERS: &[u8] = b"AxolotlContainers1";
 #[derive(serde::Serialize, serde::Deserialize)]
-struct StoredBox {
+struct StoredBox<B> {
     pos: Pos,
-    items: Vec<SavedStack>,
+    items: Vec<SavedStack<B>>,
 }
 
 const VERSION: u8 = 42;
@@ -158,7 +158,8 @@ impl Storage {
             );
             match &key[8..] {
                 CONTAINERS => {
-                    let records: Vec<StoredBox> = serde_json::from_slice(&data)?;
+                    let records: Vec<StoredBox<serde_json::Value>> = serde_json::from_slice(&data)
+                        .with_context(|| format!("invalid container record in chunk {coords:?}"))?;
                     pending.push((coords, records));
                 }
                 [0x2c] => ensure!(data == [VERSION], "unsupported chunk version"),
@@ -193,7 +194,13 @@ impl Storage {
                     kind != Container::Ender,
                     "ender items belong in player profiles"
                 );
-                let content = Contents::load(items, kind)?;
+                let stacks = items
+                    .into_iter()
+                    .map(SavedStack::into_nbt)
+                    .collect::<Result<Vec<_>>>()
+                    .with_context(|| format!("invalid container item at {pos:?}"))?;
+                let content = Contents::load(stacks, kind)
+                    .with_context(|| format!("invalid container contents at {pos:?}"))?;
                 ensure!(
                     containers
                         .entry(coord)

@@ -64,7 +64,7 @@ impl Item {
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-pub(crate) struct SavedStack {
+pub(crate) struct SavedStack<B = Value> {
     #[serde(default, skip_serializing_if = "no_slot")]
     slot: i8,
     count: i8,
@@ -73,12 +73,43 @@ pub(crate) struct SavedStack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creative_extra: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    block: Option<Value>,
+    block: Option<B>,
     #[serde(rename = "tag", skip_serializing_if = "Option::is_none")]
     tag: Option<super::enchant::Tag>,
     #[serde(rename = "PMMPDataVersion")]
     version: i64,
 }
+// AxolotlContainers1 was written as JSON. JSON integers lose NBT tag widths
+// (Byte, Int and Long), so fastnbt::Value cannot deserialize this field.
+// Match the entire saved compound against the trusted protocol catalog, then
+// recover the original typed tags. Player profiles use native NBT throughout.
+impl SavedStack<serde_json::Value> {
+    pub(in crate::bedrock) fn into_nbt(self) -> Result<SavedStack> {
+        let block = if let Some(raw) = self.block {
+            let mut found = None;
+            for (_, def) in STATES.iter().filter(|(_, def)| def.name == self.name) {
+                if serde_json::to_value(&def.block)? == raw {
+                    found = Some(def.block.clone());
+                    break;
+                }
+            }
+            Some(found.with_context(|| format!("unsupported saved block {}", self.name))?)
+        } else {
+            None
+        };
+        Ok(SavedStack {
+            slot: self.slot,
+            count: self.count,
+            name: self.name,
+            damage: self.damage,
+            creative_extra: self.creative_extra,
+            block,
+            tag: self.tag,
+            version: self.version,
+        })
+    }
+}
+
 fn no_slot(slot: &i8) -> bool {
     *slot == 0
 }
@@ -194,6 +225,28 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn json_block_compounds_match_the_complete_registry_state() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.apply_command(super::super::Change::Give(
+            Item::by_name("oak_log").unwrap(),
+            1,
+        ))
+        .unwrap();
+        let mut raw = serde_json::to_value(&inv.save()?.1[0])?;
+        assert_eq!(raw["Block"]["version"], 18168865);
+        for key in ["version", "states", "name", "PMMPDataVersion"] {
+            let mut invalid = raw.clone();
+            invalid["Block"][key] = serde_json::json!(999);
+            let saved: SavedStack<serde_json::Value> = serde_json::from_value(invalid)?;
+            assert!(saved.into_nbt().is_err());
+        }
+        raw["Name"] = serde_json::json!("minecraft:stone");
+        let saved: SavedStack<serde_json::Value> = serde_json::from_value(raw)?;
+        assert!(saved.into_nbt().is_err());
+        Ok(())
+    }
+
     #[test]
     fn rejects_unknown_potion_and_non_potion_metadata() -> Result<()> {
         for (name, damage) in [
