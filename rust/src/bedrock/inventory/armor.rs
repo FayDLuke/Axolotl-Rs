@@ -144,7 +144,10 @@ impl Inventory {
                 continue;
             }
             total += factor(s.item.level("protection"), 0.75);
-            if cause == Cause::FireTick {
+            if cause == Cause::Explosion {
+                total += factor(s.item.level("blast_protection"), 1.5);
+            }
+            if matches!(cause, Cause::FireTick | Cause::Lava) {
                 total += factor(s.item.level("fire_protection"), 1.25);
             }
             if cause == Cause::Fall {

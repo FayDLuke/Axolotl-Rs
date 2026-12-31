@@ -33,6 +33,7 @@ impl Animal {
             self.seat.rider = None;
             return;
         }
+        player.movement.boat_seat = None;
         player.movement.vehicle = Some(id);
         player.fall_distance = 0.;
         player.eating = None;
@@ -118,12 +119,13 @@ impl Slot {
 }
 
 impl Session<'_> {
-    pub(in crate::bedrock) fn leave_pig(&self, target: u64) {
+    pub(in crate::bedrock) fn leave_vehicle(&self, target: u64) {
         let mut players = self.game.players.lock().unwrap();
         let p = players
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         if p.movement.vehicle.map(u64::from) == Some(target) {
+            p.movement.boat_seat = None;
             p.movement.vehicle = None;
         }
     }

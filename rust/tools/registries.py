@@ -415,6 +415,8 @@ def persisted_states(save_ids):
     items = bytearray()
     index = -1
     variants = {}
+    properties = json.loads(read("block_properties_table.json"))
+    resistance = bytearray()
     # Store canonical runtime IDs for interactions. Do not add alternate
     # in-world states to the Creative item palette or player profiles.
     interactive = set("""wheat carrots potatoes beetroot sweet_berry_bush nether_wart
@@ -431,6 +433,9 @@ def persisted_states(save_ids):
         index += 1
         name = Nbt(fields[b"name"], True).text()
         key = name.decode().removeprefix("minecraft:")
+        # The property table uses Bedrock blast resistance (stone = 6).
+        strength = properties.get(name.decode(), {}).get("blastResistance", 3600000)
+        resistance.extend(struct.pack("<f", strength))
         active = key in interactive or key.endswith(("_log", "_wood", "_hyphae", "_slab", "_stairs",
                 "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake"))
         if not active and index not in save_ids and key not in {"air", "bedrock", "dirt", "grass_block"}:
@@ -457,6 +462,7 @@ def persisted_states(save_ids):
                           + entry(10, b"Block", block) + b"\0")
     root = b"\x0a\0\0" + entry(9, b"Items", b"\x0a" + struct.pack(">i", len(save_ids)) + items) + b"\0"
     (OUTPUT / "item_states.zlib").write_bytes(zlib.compress(root, 9))
+    (OUTPUT / "resistance.zlib").write_bytes(zlib.compress(resistance, 9))
     (OUTPUT / "variants.zlib").write_bytes(zlib.compress(json.dumps(variants).encode(), 9))
     return zlib.compress(result, 9)
 

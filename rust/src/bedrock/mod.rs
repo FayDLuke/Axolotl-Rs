@@ -1,5 +1,6 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod access;
+mod actors;
 mod auth;
 mod block_use;
 mod catalog;
@@ -11,6 +12,7 @@ mod effects;
 mod emote;
 mod encryption;
 mod events;
+mod fluids;
 mod food;
 mod forms;
 mod vitals;
@@ -151,6 +153,7 @@ pub struct Game {
     open_lids: Mutex<HashMap<Pos, inventory::containers::Container>>,
     drops: drops::Drops,
     animals: mobs::Animals,
+    actors: actors::Actors,
     profiles: Option<profiles::Store>,
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
@@ -171,6 +174,10 @@ impl Game {
         };
         self.terrain
             .attach(std::path::Path::new("worlds"), &self.settings.world)?;
+        self.actors.attach(
+            &std::path::Path::new("worlds").join(&self.settings.world),
+            &self.next_actor,
+        )?;
         self.animals.attach(
             &std::path::Path::new("worlds").join(&self.settings.world),
             &self.next_actor,
@@ -184,6 +191,7 @@ impl Game {
         let _span = self.timings.measure("save");
         let chunks = self.terrain.save();
         self.animals.save()?;
+        self.actors.save()?;
         if let Some(store) = &self.profiles {
             store.save(self)?;
         }
@@ -209,6 +217,7 @@ impl Game {
             terrain,
             drops: Default::default(),
             animals: Default::default(),
+            actors: Default::default(),
             profiles: None,
             open_lids: Default::default(),
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
@@ -322,6 +331,7 @@ pub struct Session<'a> {
     peers: Peers,
     items: drops::Visible,
     animals: mobs::Visible,
+    actors: actors::Visible,
     animal_prompt: mobs::Prompt,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
@@ -397,6 +407,7 @@ impl<'a> Session<'a> {
             peers: Default::default(),
             items: Default::default(),
             animals: Default::default(),
+            actors: Default::default(),
             animal_prompt: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
@@ -721,6 +732,8 @@ impl<'a> Session<'a> {
             );
             self.animals
                 .update(&self.game.animals, &self.view, &mut output);
+            self.actors
+                .update(&self.game.actors, &self.view, &mut output);
         } else {
             output.extend(self.view.tick(terrain));
         }
@@ -911,11 +924,11 @@ impl<'a> Session<'a> {
                     if action == 4 {
                         self.animal_prompt.target = u32::try_from(target)
                             .ok()
-                            .filter(|&id| self.animals.contains(id))
+                            .filter(|&id| self.animals.contains(id) || self.actors.contains(id))
                             .unwrap_or(0);
                     }
                     if action == 3 {
-                        self.leave_pig(target);
+                        self.leave_vehicle(target);
                     }
                     // InteractPacket::ACTION_OPEN_INVENTORY targets the local actor.
                     if action == 6 && target == u64::from(self.actor) {

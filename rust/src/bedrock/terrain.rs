@@ -41,7 +41,7 @@ pub(super) struct BlockChange {
 impl BlockChange {
     pub fn append(self, out: &mut Vec<Packet>) {
         out.push(block_update(self.pos, self.after));
-        if self.after == AIR {
+        if self.after == AIR && super::fluids::liquid(self.before).is_none() {
             // LevelEvent::PARTICLE_DESTROY plays both the material sound
             // and the debris effect. A separate break sound would double it.
             out.push(super::world_event::level_event(
@@ -299,7 +299,11 @@ impl Terrain {
                 before: expected,
                 after: new,
             });
-            self.ticking.lock().unwrap().track(pos, new);
+            let mut ticks = self.ticking.lock().unwrap();
+            ticks.track(pos, new);
+            for p in super::fluids::adjacent(pos) {
+                ticks.wake_liquid(p, lookup(chunks.get(&coords(p)), p));
+            }
         }
         true
     }

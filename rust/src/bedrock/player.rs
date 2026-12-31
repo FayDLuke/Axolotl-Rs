@@ -5,6 +5,7 @@ use crate::config::GameMode;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Flags {
     riding: bool,
+    boat_seat: Option<(u8, bool)>,
     invisible: bool,
     eating: bool,
     burning: bool,
@@ -18,6 +19,7 @@ impl super::Slot {
     pub(super) fn flags(&self) -> Flags {
         Flags {
             riding: self.movement.vehicle.is_some(),
+            boat_seat: self.movement.boat_seat,
             invisible: self.effects.invisible(),
             eating: self.eating.is_some(),
             burning: self.vitals.fire_ticks > 0,
@@ -81,8 +83,13 @@ pub(super) fn metadata(
     p.ulong(flags << 1); // signed VarLong, all flags here have positive values
     if state.riding {
         p.raw(&[56, 8, 8]);
-        p.float(0.);
-        p.float(super::mobs::RIDER_OFFSET);
+        if let Some((seat, raft)) = state.boat_seat {
+            p.float(-0.6 * f32::from(seat));
+            p.float(1.22 + if raft { 0.1 } else { -0.2 });
+        } else {
+            p.float(0.);
+            p.float(super::mobs::RIDER_OFFSET);
+        }
         p.float(0.);
     }
     if include_death {

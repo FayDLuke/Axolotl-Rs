@@ -76,11 +76,37 @@ pub(super) fn item(id: i32) -> Option<(Item, &'static str)> {
     Some((item, name))
 }
 
+fn quadrant(yaw: f32) -> usize {
+    ((yaw / 90. + 0.5).floor() as i32).rem_euclid(4) as usize
+}
+
+pub(super) fn door_hinge(world: &super::Terrain, [x, y, z]: super::Pos, id: i32, yaw: f32) -> i32 {
+    let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][quadrant(yaw)];
+    let left = world.get([x + dx, y, z + dz]);
+    let right = world.get([x - dx, y, z - dz]);
+    let solid = |block| {
+        block != super::world::AIR
+            && super::fluids::liquid(block).is_none()
+            && get(block, "door_hinge_bit").is_none()
+    };
+    let hinged = name(left) == name(id) || (solid(right) && !solid(left));
+    set(id, "door_hinge_bit", u8::from(hinged)).unwrap_or(id)
+}
+
 // The face selects the pillar axis. Horizontal stair direction is derived
 // from the server's yaw, not a client-supplied runtime ID.
 pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
     let upper = face == 0 || (face > 1 && hit_y > 0.5);
-    let quarter = ((yaw / 90.).round() as i32).rem_euclid(4) as usize;
+    let quarter = quadrant(yaw);
+    if get(id, "door_hinge_bit").is_some() {
+        // Bedrock encodes a north-facing door as east (CommonProperties::doorProperties).
+        return set(
+            id,
+            "minecraft:cardinal_direction",
+            ["west", "north", "east", "south"][quarter],
+        )
+        .unwrap_or(id);
+    }
     if get(id, "button_pressed_bit").is_some() {
         return set(id, "facing_direction", face).unwrap_or(id);
     }
@@ -98,6 +124,10 @@ pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
         return set(id, "lever_direction", direction).unwrap_or(id);
     }
     let mut result = id;
+    if name(id).is_some_and(|n| n.ends_with("trapdoor")) {
+        // PNX BlockTrapdoor places opposite to the player, in E/W/S/N order.
+        result = set(id, "direction", [3, 0, 2, 1][quarter]).unwrap_or(id);
+    }
     for (key, val) in [
         ("pillar_axis", ["y", "z", "x"][usize::from(face / 2)]),
         (

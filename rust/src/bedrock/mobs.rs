@@ -363,6 +363,15 @@ impl Game {
         ))
     }
 
+    pub(super) fn blast_animals(&self, damage: impl Fn(Point, f32) -> f32) {
+        for a in self.animals.actors.lock().unwrap().values_mut() {
+            let amount = damage(a.position, a.height());
+            if amount > 0. {
+                a.damage(self, amount, 0);
+            }
+        }
+    }
+
     pub(super) fn tick_animals(&self, players: &mut HashMap<uuid::Uuid, Slot>) {
         let mut animals = self.animals.actors.lock().unwrap();
         self.spawn_herd(&mut animals, players);
@@ -401,7 +410,10 @@ impl Game {
 
 impl Session<'_> {
     pub(super) fn use_animal(&mut self, actor: u32, slot: i32, item: i16) {
-        if self.edits >= 32 || self.awaiting_move || !self.animals.contains(actor) {
+        if self.edits >= 32
+            || self.awaiting_move
+            || !(self.animals.contains(actor) || self.actors.contains(actor))
+        {
             return;
         }
         self.edits += 1;
@@ -418,7 +430,11 @@ impl Session<'_> {
         {
             return;
         }
-        self.animal_action(actor, player, None);
+        if self.actors.contains(actor) {
+            self.game.boat_action(actor, player, false);
+        } else {
+            self.animal_action(actor, player, None);
+        }
     }
 
     pub(super) fn animal_action(&self, actor: u32, player: &mut Slot, attack: Option<f32>) {

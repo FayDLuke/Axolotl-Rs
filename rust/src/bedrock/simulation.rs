@@ -55,9 +55,22 @@ impl Ticks {
     pub(in crate::bedrock) fn scheduled(&self, pos: Pos) -> bool {
         self.deadlines.contains_key(&pos)
     }
+    pub(super) fn wake_liquid(&mut self, pos: Pos, id: i32) {
+        if !self.deadlines.contains_key(&pos) {
+            if let Some(fluid) = super::fluids::liquid(id) {
+                let deadline = self.clock + u64::from(fluid.delay());
+                self.queue.insert((deadline, pos), id);
+                self.deadlines.insert(pos, deadline);
+            }
+        }
+    }
     pub(super) fn track(&mut self, pos: Pos, id: i32) {
         if let Some(deadline) = self.deadlines.remove(&pos) {
             self.queue.remove(&(deadline, pos));
+        }
+        if super::fluids::liquid(id).is_some() {
+            self.wake_liquid(pos, id);
+            return;
         }
         let Some(name) = label(id) else {
             return;
@@ -95,7 +108,9 @@ impl Ticks {
             let ((_, pos), id) = self.queue.pop_first().unwrap();
             self.deadlines.remove(&pos);
             result.push((pos, id));
-            self.track(pos, id);
+            if super::fluids::liquid(id).is_none() {
+                self.track(pos, id);
+            }
         }
         result
     }
@@ -173,6 +188,10 @@ impl Game {
             .collect();
         for (pos, id) in due {
             if self.terrain.get(pos) != id {
+                continue;
+            }
+            if let Some(fluid) = super::fluids::liquid(id) {
+                fluid.tick(self, pos, id);
                 continue;
             }
             if number(id, "button_pressed_bit") == Some(1) {

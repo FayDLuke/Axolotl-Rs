@@ -243,6 +243,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_breeding(self):
         await self.run_server(False, scenario="breeding")
 
+    async def test_vanilla_interactions(self):
+        await self.run_server(False, scenario="vanilla")
+
     async def test_riding(self):
         await self.run_server(False, scenario="riding")
 
@@ -519,6 +522,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "breeding":
             async with asyncio.timeout(18):
                 await self.breed_cows(proc, reliable, rx, actor)
+        if scenario == "vanilla":
+            async with asyncio.timeout(22):
+                await self.vanilla_interactions(proc, reliable, rx, actor)
         if scenario == "riding":
             async with asyncio.timeout(8):
                 await self.ride_pig(proc, reliable, rx, actor)
@@ -650,6 +656,76 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 send(reliable, bytes([0x1e, 0, 0, 3, 0]) + uint(cows[fed]) + bytes(3) + wheat + bytes(24))
                 fed += 1
                 wheat = None
+
+    async def vanilla_interactions(self, proc, reliable, rx, actor):
+        async def receive(pid, prefix=b""):
+            while True:
+                for code, body in packets(await batch(rx)):
+                    if code == pid and body.startswith(prefix):
+                        return body
+
+        async def equip(name, item):
+            proc.stdin.write(f"clear Interop\ngive Interop {name} 1\n".encode())
+            await proc.stdin.drain()
+            hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item, 1))
+            return hand[len(uint(actor)):-3]
+
+        def click(x, y, z, wrapper, block):
+            header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 2*x, 2*y, 2*z, 1, 0, 0])
+            hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+            send(reliable, header + wrapper + hit + uint(block) + bytes([1, 0]))
+
+        for x, name, item, expected, sound in [
+                (2, "wooden_door", 362, 8110, "wooden_door"),
+                (3, "trapdoor", 96, 1606, "wooden_trapdoor")]:
+            held = await equip(name, item)
+            click(x, 3, 0, held, 17307)
+            update = await receive(0x15, bytes([2*x, 8, 0]))
+            self.assertEqual(read_uint(BytesIO(update[3:])), expected)
+            for action in ("open", "close"):
+                click(x, 4, 0, held, expected)
+                await receive(0x56, blob(f"{action}.{sound}".encode()))
+
+        held = await equip("water_bucket", 365)
+        click(0, 3, 3, held, 17307)
+        await receive(0x15, bytes([0, 8, 6]) + uint(14898))
+        await receive(0x15, bytes([0, 8, 8]) + uint(14899))
+        held = await equip("oak_boat", 378)
+        click(0, 4, 3, held, 14898)
+        spawn = BytesIO(await receive(0x0d))
+        read_uint(spawn)
+        boat = read_uint(spawn)
+        self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:boat")
+        start = struct.unpack("<3f", spawn.read(12))
+        send(reliable, bytes([0x21, 4]) + uint(boat) + bytes(1))
+        prompt = uint(actor) + bytes([1, 100, 4, 4]) + blob(b"action.interact.ride.boat")
+        await receive(0x27, prompt)
+        send(reliable, bytes([0x1e, 0, 0, 3, 0]) + uint(boat) + bytes(3) + held + bytes(24))
+        link = uint(boat * 2) + uint(actor * 2)
+        await receive(0x29, link + bytes([1]))
+        # Both mobile paddles. A forged position must not teleport the boat.
+        pose = struct.pack("<8f", 0, 0, 30, 5.62, 20, 0, 0, 0)
+        send(reliable, uint(0x90) + pose + bytes([2, 92, 94]) + bytes(57))
+        move = await receive(0x12, uint(boat))
+        x, y, z = struct.unpack_from("<3f", move, len(uint(boat)) + 1)
+        self.assertAlmostEqual(x, start[0])
+        self.assertTrue(start[2] < z < start[2] + 1)
+        send(reliable, bytes([0x21, 3]) + uint(boat) + bytes(1))
+        await receive(0x29, link + bytes([0]))
+
+        held = await equip("tnt", 46)
+        click(7, 3, 0, held, 17307)
+        block = read_uint(BytesIO((await receive(0x15, bytes([14, 8, 0])))[3:]))
+        click(7, 4, 0, await equip("flint_and_steel", 301), block)
+        spawn = BytesIO(await receive(0x0d))
+        read_uint(spawn)
+        read_uint(spawn)
+        self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:tnt")
+        # The first viewer snapshot may follow the first simulation tick.
+        metadata = spawn.read()
+        fuse = read_uint(BytesIO(metadata.split(bytes([55, 2, 2]), 1)[1])) >> 1
+        self.assertTrue(75 <= fuse <= 80)
+        await receive(0x7b, blob(b"explode"))
 
     async def ride_pig(self, proc, reliable, rx, actor):
         proc.stdin.write(b"give Interop saddle 1\nsummon pig 0.5 4 2.5\n")
@@ -925,10 +1001,15 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 actions = bytes([1, 1, 52, x * 2, 8, 0, 2])
                 send(reliable, uint(0x90) + pose + bytes(27) + actions + bytes(30))
                 await receive(0x15, bytes([x * 2, 8, 0]) + uint(19888))
+                # Stand at the drop origin so random item motion cannot carry
+                # the box out of reach. Step back before placing it again.
+                pickup = struct.pack("<8f", 0, 0, x + 0.5, 5.62, 0.5, 0, 0, 0)
+                send(reliable, uint(0x90) + pickup + bytes(58))
                 hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item_id, 1))
                 packed = hand[len(uint(actor)):-3]
                 self.assertIn(b"Items\x0a\x01\0\0\0", packed)
                 self.assertIn(b"minecraft:diamond", packed)
+                send(reliable, uint(0x90) + pose + bytes(58))
                 click(3, packed, 17307)
                 self.assertEqual((await receive(0x32, bytes(4)))[4:8], bytes(4))
                 click(4, empty, block)

@@ -20,6 +20,8 @@ pub(super) enum Reason {
     Fall,
     LongFall,
     Fire,
+    Lava,
+    Explosion,
     Magic,
 }
 
@@ -28,6 +30,8 @@ impl Reason {
         match cause {
             Cause::Fall if damage > 2. => Self::LongFall,
             Cause::Fall => Self::Fall,
+            Cause::Lava => Self::Lava,
+            Cause::Explosion => Self::Explosion,
             Cause::FireTick => Self::Fire,
             Cause::Magic => Self::Magic,
             Cause::Void => Self::Void,
@@ -42,6 +46,8 @@ impl Reason {
             Self::Void => "death.attack.outOfWorld",
             Self::Fall => "death.attack.fall",
             Self::LongFall => "death.fell.accident.generic",
+            Self::Lava => "death.attack.lava",
+            Self::Explosion => "death.attack.explosion",
             Self::Fire => "death.attack.inFire",
             Self::Magic => "death.attack.magic",
         }
