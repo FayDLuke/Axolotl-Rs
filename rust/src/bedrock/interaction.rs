@@ -47,6 +47,7 @@ struct Placement {
     air: bool,
     pos: Pos,
     face: u8,
+    hit_y: f32,
     slot: i32,
     item: i16,
     meta: u32,
@@ -78,7 +79,9 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
     let slot = r.int()?;
     let main = r.byte()? == 0;
     let (item, meta) = wrapper(r)?;
-    floats(r, 6)?;
+    floats(r, 4)?;
+    let hit_y = r.float()?;
+    r.float()?;
     r.uint()?;
     r.flag()?;
     r.byte()?;
@@ -87,6 +90,7 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
             air: action == 1,
             pos,
             face,
+            hit_y,
             slot,
             item,
             meta,
@@ -178,6 +182,7 @@ impl Session<'_> {
             air,
             pos,
             face,
+            hit_y,
             slot,
             item,
             meta,
@@ -213,10 +218,24 @@ impl Session<'_> {
                 && s.mode != GameMode::Spectator
                 && s.pose.intersects(target, s.movement.height())
         });
+        let above = [target[0], target[1] + 1, target[2]];
+        let door_blocked = players.values().any(|s| {
+            s.active
+                && !s.dead
+                && s.mode != GameMode::Spectator
+                && s.pose.intersects(above, s.movement.height())
+        });
         let player = players
             .get_mut(&self.player.as_ref().unwrap().uuid)
             .unwrap();
         let hand = player.inventory.hand();
+        let occupied = occupied
+            || (door_blocked
+                && hand
+                    .stack
+                    .item
+                    .identifier()
+                    .is_some_and(|name| name.ends_with("_door")));
         let valid_hand = !player.dead
             && player.mode != GameMode::Spectator
             && hand.stack.item.id == item
@@ -251,13 +270,16 @@ impl Session<'_> {
         }
         if valid_hand
             && u32::from(hand.stack.item.meta) == meta
-            && player.use_on_block(self.game, pos, out)
+            && (player.use_on_block(self.game, pos, out)
+                || player.activate(self.game, pos, target, face, occupied, out))
         {
             drop(players);
             self.flush_changes(out);
             return;
         }
-        let block = hand.placement(slot, item);
+        let block = hand
+            .placement(slot, item)
+            .map(|id| super::states::orient(id, face, hit_y, player.pose.rotation[1]));
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied

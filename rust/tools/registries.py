@@ -304,10 +304,8 @@ def creative(save_ids):
                 if pair[1]:
                     save_ids[pair[1]] = pair[2]
                 entries.append(uint(len(entries)) + stack(pair) + uint(len(groups) - 1))
-    # Keep the existing recipe subset. Generic ingredients with metadata or
-    # NBT need recipe-specific matching before enabling more recipes.
+    # Keep existing network recipe IDs stable, append newly supported recipes.
     recipe_blocks = {n for n in save_ids.values() if block_ids[n] in mapped}
-    recipes(recipe_blocks | equipment, lookup, save_ids)
     sizes = json.loads((OUTPUT / "pnx_stacks.json").read_text())
     def limit(name):
         if name.endswith("_shulker_box"):
@@ -316,6 +314,7 @@ def creative(save_ids):
             return 1
         return sizes.get(name, 64)
 
+    recipes(recipe_blocks | equipment, lookup, save_ids, items, limit)
     vanilla = {k: [v["runtime_id"], limit(k)] for k, v in items.items()}
     (OUTPUT / "vanilla.json").write_text("{\n" + ",\n".join(
         f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(vanilla.items())) + "\n}\n")
@@ -323,9 +322,15 @@ def creative(save_ids):
     return uint(len(groups)) + b"".join(groups) + uint(len(entries)) + b"".join(entries)
 
 
-def recipes(supported, lookup, save_ids):
+def recipes(supported, lookup, save_ids, items, limit):
     """Personal grid and workbench recipes with a single concrete output."""
-    found = []
+    found, extra = [], []
+    item_tags = json.loads(read("item_tags.json"))
+    # The current crafting transaction supports one output and no residue.
+    excluded = {"minecraft:" + key for key in (
+        "air", "unknown", "water_bucket", "milk_bucket", "lava_bucket", "honey_bottle",
+        "potion", "splash_potion", "lingering_potion", "suspicious_stew", "firework_rocket",
+        "firework_star", "written_book", "filled_map", "shield", "banner", "bed")}
     tags = {"minecraft:planks", "minecraft:coals", "minecraft:stone_tool_materials"}
     for kind in ("shaped", "shapeless"):
         for recipe in json.loads(read(f"recipes/{kind}_crafting.json")):
@@ -337,7 +342,11 @@ def recipes(supported, lookup, save_ids):
             if "meta" in result or "nbt" in result:
                 continue
             output = lookup(result)
-            if not output or output[2] not in supported or (output[1] and save_ids.get(output[1]) != output[2]):
+            if (not output or output[2] in excluded or result.get("count", 1) > limit(output[2])
+                    or (output[1] and save_ids.get(output[1]) != output[2])):
+                continue
+            old = output[2] in supported
+            if not output[1] and output[2] in save_ids.values():
                 continue
             width = 0
             inputs = recipe["input"]
@@ -356,16 +365,29 @@ def recipes(supported, lookup, save_ids):
                     continue
                 if isinstance(entry, str):
                     entry = {"name":entry}
-                if entry.get("tag") in tags:
+                if entry.get("tag") in item_tags and not set(item_tags[entry["tag"]]) & excluded:
+                    old &= entry["tag"] in tags
                     names.append("#" + entry["tag"])
-                elif (entry.get("name") in supported and entry.get("meta", 32767) in (0,32767)
-                      and not (entry.keys() - {"name","meta"})):
+                elif (entry.get("name") in items and entry["name"] not in excluded
+                      and entry.get("meta", 32767) in (0, 32767)
+                      and not (entry.keys() - {"name", "meta", "block_states"})):
+                    # Only collapse a block-state descriptor when it names the
+                    # unique item state already available from this catalog.
+                    if "block_states" in entry:
+                        state = lookup(entry)
+                        if not state or save_ids.get(state[1]) != entry["name"]:
+                            break
+                    old &= entry["name"] in supported and "block_states" not in entry
                     names.append(entry["name"])
                 else:
                     break
             else:
                 if any(names):
-                    found.append([width, names, output[2], output[1], result.get("count",1)])
+                    (found if old else extra).append([width, names, output[2], output[1], result.get("count",1)])
+    found.extend(extra)
+    used = {name[1:] for _, inputs, *_ in found for name in inputs if name.startswith("#")}
+    (OUTPUT / "recipe_tags.json").write_text(json.dumps(
+        {k: item_tags[k] for k in sorted(used)}, indent=2) + "\n")
     print(f"Crafting recipes: {len(found)}")
     (OUTPUT / "recipes.json").write_text("[\n" + ",\n".join(map(json.dumps,found)) + "\n]\n",encoding="utf8")
 
@@ -392,17 +414,37 @@ def persisted_states(save_ids):
     result = bytearray()
     items = bytearray()
     index = -1
+    variants = {}
+    # Store canonical runtime IDs for interactions. Do not add alternate
+    # in-world states to the Creative item palette or player profiles.
+    interactive = set("""wheat carrots potatoes beetroot sweet_berry_bush nether_wart
+        melon_stem pumpkin_stem cocoa torchflower_crop cake composter farmland water lava
+        powder_snow cauldron snow_layer pumpkin carved_pumpkin campfire soul_campfire
+        lever candle fence_gate trapdoor wooden_door respawn_anchor sea_pickle
+        redstone_ore lit_redstone_ore deepslate_redstone_ore lit_deepslate_redstone_ore
+        bamboo_block stripped_bamboo_block crimson_stem warped_stem stripped_crimson_stem
+        stripped_warped_stem bone_block hay_block quartz_pillar basalt polished_basalt
+        torch soul_torch redstone_torch copper_torch ladder vine sponge wet_sponge
+        reeds cactus cave_vines cave_vines_head_with_berries""".split())
     while nbt.tell() < len(data):
         fields = nbt.root()
         index += 1
         name = Nbt(fields[b"name"], True).text()
-        if index not in save_ids and name not in {b"minecraft:air", b"minecraft:bedrock",
-                                                  b"minecraft:dirt", b"minecraft:grass_block"}:
+        key = name.decode().removeprefix("minecraft:")
+        active = key in interactive or key.endswith(("_log", "_wood", "_hyphae", "_slab", "_stairs",
+                "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake"))
+        if not active and index not in save_ids and key not in {"air", "bedrock", "dirt", "grass_block"}:
             continue
-        props = Nbt(fields[b"states"], True).compound()
+        props = list(Nbt(fields[b"states"], True).compound())
+        if active:
+            values = {k.decode(): (Nbt(v, True).text().decode() if t == 8 else
+                      str(Nbt(v, True).number() if t == 3 else v[0])) for t, k, v in props}
+            variants[index] = (key, values)
         # Chunk palettes use little-endian NBT. Player .dat files use big endian.
         for endian in ("<", ">"):
-            states = b"".join(state(*prop) for prop in props) + b"\0"
+            # Preserve the existing player inventory codec. Its item compounds
+            # have an empty states map, while chunk palettes carry properties.
+            states = b"".join(state(*prop) for prop in props if endian == "<") + b"\0"
             block = (entry(8, b"name", text(name))
                      + entry(3, b"version", struct.pack(endian + "i", 0x01153c21))
                      + entry(10, b"states", states)
@@ -415,6 +457,7 @@ def persisted_states(save_ids):
                           + entry(10, b"Block", block) + b"\0")
     root = b"\x0a\0\0" + entry(9, b"Items", b"\x0a" + struct.pack(">i", len(save_ids)) + items) + b"\0"
     (OUTPUT / "item_states.zlib").write_bytes(zlib.compress(root, 9))
+    (OUTPUT / "variants.zlib").write_bytes(zlib.compress(json.dumps(variants).encode(), 9))
     return zlib.compress(result, 9)
 
 

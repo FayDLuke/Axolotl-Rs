@@ -1,4 +1,5 @@
 //! Clicked-block interactions adapted from PowerNukkitX. See POWERNUKKITX.md.
+mod active;
 use super::{
     inventory::{Change, Item, Kind},
     wire::Packet,
@@ -17,11 +18,11 @@ pub(super) fn is_wood(name: &str) -> bool {
         || matches!(base, "crimson_stem" | "warped_stem" | "bamboo_block")
 }
 
-const STAGES: [&str; 4] = ["", "exposed_", "weathered_", "oxidized_"];
+pub(super) const STAGES: [&str; 4] = ["", "exposed_", "weathered_", "oxidized_"];
 
 // Only handle families whose state can be replaced without losing facing,
 // half-block selection, or a container inventory.
-fn copper(name: &str) -> Option<(bool, usize, &str)> {
+pub(super) fn copper(name: &str) -> Option<(bool, usize, &str)> {
     if name == "copper_block" {
         return Some((false, 0, "copper"));
     }
@@ -33,7 +34,17 @@ fn copper(name: &str) -> Option<(bool, usize, &str)> {
         .find_map(|(i, prefix)| base.strip_prefix(prefix).map(|rest| (i, rest)))?;
     matches!(
         family,
-        "copper" | "cut_copper" | "chiseled_copper" | "copper_grate" | "copper_bulb"
+        "copper"
+            | "cut_copper"
+            | "chiseled_copper"
+            | "copper_grate"
+            | "copper_bulb"
+            | "cut_copper_stairs"
+            | "cut_copper_slab"
+            | "copper_bars"
+            | "copper_lantern"
+            | "copper_chain"
+            | "copper_trapdoor"
     )
     .then_some((base != name, stage, family))
 }
@@ -101,6 +112,9 @@ impl Slot {
         else {
             return false;
         };
+        let new = super::states::name(new)
+            .and_then(|name| super::states::counterpart(old, name))
+            .unwrap_or(new);
         let [x, y, z] = pos;
         let survival = self.mode == GameMode::Survival;
         // Reserve space for the glass bottle before committing either change.

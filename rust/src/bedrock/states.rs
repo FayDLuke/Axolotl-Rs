@@ -1,0 +1,111 @@
+//! Canonical protocol states for blocks that change after placement. Only the
+//! corresponding inventory item is returned to a player, never a raw state ID.
+use super::inventory::Item;
+use flate2::read::ZlibDecoder;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::LazyLock,
+};
+
+type Props = BTreeMap<String, String>;
+struct Palette {
+    entries: BTreeMap<i32, (String, Props)>,
+    ids: HashMap<String, Vec<i32>>,
+}
+static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
+    let reader = ZlibDecoder::new(&include_bytes!("../../protocol/2259/variants.zlib")[..]);
+    let entries: BTreeMap<i32, (String, Props)> = serde_json::from_reader(reader).unwrap();
+    let mut ids = HashMap::<String, Vec<i32>>::new();
+    for (&id, (name, _)) in &entries {
+        ids.entry(name.clone()).or_default().push(id);
+    }
+    Palette { entries, ids }
+});
+
+pub(super) fn name(id: i32) -> Option<&'static str> {
+    Some(PALETTE.entries.get(&id)?.0.as_str())
+}
+pub(super) fn first(name: &str) -> Option<i32> {
+    PALETTE.ids.get(name)?.first().copied()
+}
+pub(super) fn get(id: i32, key: &str) -> Option<&'static str> {
+    Some(PALETTE.entries.get(&id)?.1.get(key)?.as_str())
+}
+pub(super) fn number(id: i32, key: &str) -> Option<u8> {
+    get(id, key)?.parse().ok()
+}
+pub(super) fn set(id: i32, key: &str, value: impl ToString) -> Option<i32> {
+    let (name, props) = PALETTE.entries.get(&id)?;
+    let mut wanted = props.clone();
+    *wanted.get_mut(key)? = value.to_string();
+    PALETTE
+        .ids
+        .get(name)?
+        .iter()
+        .copied()
+        .find(|id| PALETTE.entries[id].1 == wanted)
+}
+pub(super) fn counterpart(id: i32, family: &str) -> Option<i32> {
+    let props = &PALETTE.entries.get(&id)?.1;
+    PALETTE
+        .ids
+        .get(family)?
+        .iter()
+        .copied()
+        .find(|new| PALETTE.entries[new].1 == *props)
+}
+pub(super) fn item(id: i32) -> Option<(Item, &'static str)> {
+    let name = name(id)?;
+    let item = match name {
+        "wheat" => Item::by_name("wheat_seeds"),
+        "carrots" => Item::by_name("carrot"),
+        "potatoes" => Item::by_name("potato"),
+        "beetroot" => Item::by_name("beetroot_seeds"),
+        "sweet_berry_bush" => Item::by_name("sweet_berries"),
+        "melon_stem" => Item::by_name("melon_seeds"),
+        "pumpkin_stem" => Item::by_name("pumpkin_seeds"),
+        "cocoa" => Item::by_name("cocoa_beans"),
+        "torchflower_crop" => Item::by_name("torchflower_seeds"),
+        "reeds" => Item::by_name("sugar_cane"),
+        "water" | "lava" | "powder_snow" => None,
+        _ if name.contains("double_") && name.ends_with("_slab") => {
+            Item::by_name(&name.replace("double_", ""))
+        }
+        _ => Item::by_name(name),
+    }?;
+    Some((item, name))
+}
+
+// The face selects the pillar axis. Horizontal stair direction is derived
+// from the server's yaw, not a client-supplied runtime ID.
+pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
+    let upper = face == 0 || (face > 1 && hit_y > 0.5);
+    let quarter = ((yaw / 90.).round() as i32).rem_euclid(4) as usize;
+    let mut result = id;
+    for (key, val) in [
+        ("pillar_axis", ["y", "z", "x"][usize::from(face / 2)]),
+        (
+            "minecraft:vertical_half",
+            if upper { "top" } else { "bottom" },
+        ),
+        ("upside_down_bit", if upper { "1" } else { "0" }),
+        ("weirdo_direction", ["2", "1", "3", "0"][quarter]),
+        (
+            "minecraft:cardinal_direction",
+            ["south", "west", "north", "east"][quarter],
+        ),
+    ] {
+        if get(result, key).is_some() {
+            result = set(result, key, val).unwrap_or(result);
+        }
+    }
+    result
+}
+
+pub(super) fn door_partner([x, y, z]: super::Pos, id: i32) -> Option<(super::Pos, i32)> {
+    let upper = number(id, "upper_block_bit")?;
+    Some((
+        [x, if upper == 1 { y - 1 } else { y + 1 }, z],
+        set(id, "upper_block_bit", 1 - upper)?,
+    ))
+}

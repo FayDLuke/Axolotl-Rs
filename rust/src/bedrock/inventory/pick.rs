@@ -11,9 +11,7 @@ impl Inventory {
     fn pick(&mut self, item: Item, finite: bool, actor: u32, out: &mut Vec<Packet>) -> Result<()> {
         // The cursor, armour, offhand and crafting grid aren't main inventory.
         let main = &self.slots[..MAIN];
-        let existing = main
-            .iter()
-            .position(|s| s.count > 0 && s.item.block == item.block);
+        let existing = main.iter().position(|s| s.count > 0 && s.item == item);
         let held = usize::from(self.selected);
         let destination = match existing {
             Some(i) => i,

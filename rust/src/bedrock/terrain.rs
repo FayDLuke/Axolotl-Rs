@@ -60,6 +60,7 @@ pub struct Terrain {
     dirty: Mutex<HashSet<Coords>>,
     storage: Mutex<Option<Storage>>,
     containers: Mutex<HashMap<Coords, Containers>>,
+    pub(super) ticking: Mutex<super::simulation::Ticks>,
 }
 impl Default for Terrain {
     fn default() -> Self {
@@ -69,6 +70,7 @@ impl Default for Terrain {
             dirty: Mutex::default(),
             storage: Mutex::default(),
             containers: Mutex::default(),
+            ticking: Mutex::default(),
             updates: broadcast::channel(2048).0,
         }
     }
@@ -190,43 +192,81 @@ impl Terrain {
         value
     }
 
+    pub(super) fn dependent(&self, pos: Pos, id: i32) -> Option<(Pos, i32)> {
+        if let Some(pair) = super::states::door_partner(pos, id) {
+            return (self.get(pair.0) == pair.1).then_some(pair);
+        }
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let block = self.get(above);
+        // Roots and stems need their support. Both cells are checked again
+        // under the same chunk lock when the break is committed.
+        matches!(
+            super::states::name(block)?,
+            "wheat"
+                | "carrots"
+                | "potatoes"
+                | "beetroot"
+                | "nether_wart"
+                | "sweet_berry_bush"
+                | "pumpkin_stem"
+                | "melon_stem"
+                | "torchflower_crop"
+        )
+        .then_some((above, block))
+    }
+    pub(super) fn remove_block(&self, pos: Pos, id: i32) -> bool {
+        if let Some((other, expected)) = self.dependent(pos, id) {
+            return self.change_all(&[(pos, id, AIR), (other, expected, AIR)]);
+        }
+        self.change(pos, id, AIR)
+    }
     pub fn change(&self, pos: Pos, expected: i32, new: i32) -> bool {
-        if !(-64..320).contains(&pos[1]) || new == expected {
-            return false;
-        }
+        self.change_all(&[(pos, expected, new)])
+    }
+
+    // Validate all affected positions before writing either half of a door.
+    pub(super) fn change_all(&self, edits: &[(Pos, i32, i32)]) -> bool {
         let mut chunks = self.chunks.lock().unwrap();
-        let coord = coords(pos);
-        // Until portable shulker NBT and spilling inventories are supported,
-        // never destroy or replace a block that still owns items.
-        if lookup(chunks.get(&coord), pos) != expected || !self.container(pos).empty() {
-            return false;
-        }
-        let sy = pos[1] >> 4;
-        let chunk = chunks.entry(coord).or_default();
-        let sub = Arc::make_mut(chunk.entry(sy).or_default());
-        let key = index(pos);
-        let found = sub.binary_search_by_key(&key, |e| e.0);
-        if new == generated(pos[1]) {
-            // The precondition checked above means the old value was an edit.
-            sub.remove(found.expect("existing edit"));
-            if sub.is_empty() {
-                chunk.remove(&sy);
-            }
-            if chunk.is_empty() {
-                chunks.remove(&coord);
-            }
-        } else {
-            match found {
-                Ok(i) => sub[i].1 = new,
-                Err(i) => sub.insert(i, (key, new)),
+        for (i, &(pos, expected, new)) in edits.iter().enumerate() {
+            if !(-64..320).contains(&pos[1])
+                || new == expected
+                || edits[..i].iter().any(|e| e.0 == pos)
+                || lookup(chunks.get(&coords(pos)), pos) != expected
+                || !self.container(pos).empty()
+            {
+                return false;
             }
         }
-        self.dirty.lock().unwrap().insert(coord);
-        let _ = self.updates.send(BlockChange {
-            pos,
-            before: expected,
-            after: new,
-        });
+        for &(pos, expected, new) in edits {
+            let coord = coords(pos);
+            let sy = pos[1] >> 4;
+            let chunk = chunks.entry(coord).or_default();
+            let sub = Arc::make_mut(chunk.entry(sy).or_default());
+            let key = index(pos);
+            let found = sub.binary_search_by_key(&key, |e| e.0);
+            if new == generated(pos[1]) {
+                // The precondition checked above means the old value was an edit.
+                sub.remove(found.expect("existing edit"));
+                if sub.is_empty() {
+                    chunk.remove(&sy);
+                }
+                if chunk.is_empty() {
+                    chunks.remove(&coord);
+                }
+            } else {
+                match found {
+                    Ok(i) => sub[i].1 = new,
+                    Err(i) => sub.insert(i, (key, new)),
+                }
+            }
+            self.dirty.lock().unwrap().insert(coord);
+            let _ = self.updates.send(BlockChange {
+                pos,
+                before: expected,
+                after: new,
+            });
+            self.ticking.lock().unwrap().track(pos, new);
+        }
         true
     }
     pub fn update(&self, pos: Pos) -> Packet {

@@ -304,6 +304,22 @@ impl Terrain {
     pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
         let mut storage = Storage::open(root, name, self.environment.get_mut().unwrap())?;
         *self.chunks.get_mut().unwrap() = storage.restore(self.containers.get_mut().unwrap())?;
+        let ticks = self.ticking.get_mut().unwrap();
+        for (&(cx, cz), sections) in self.chunks.get_mut().unwrap().iter() {
+            for (&sy, entries) in sections {
+                for &(key, id) in entries.iter() {
+                    let k = i32::from(key);
+                    ticks.track(
+                        [
+                            cx * 16 + (k >> 8),
+                            sy * 16 + (k & 15),
+                            cz * 16 + ((k >> 4) & 15),
+                        ],
+                        id,
+                    );
+                }
+            }
+        }
         *self.storage.get_mut().unwrap() = Some(storage);
         Ok(())
     }
@@ -394,6 +410,46 @@ mod tests {
         terrain.attach(path, "world")?;
         assert_eq!(terrain.chunk(-1, 1).0, initial);
         assert_eq!(terrain.get([3, 319, -1]), GRASS_BLOCK);
+        Ok(())
+    }
+    #[test]
+    fn interactive_states_and_schedules_survive_restart() -> Result<()> {
+        use crate::bedrock::states::{first, orient, set};
+        let root = Root::new()?;
+        let cases = [
+            (
+                [-3, 4, 21],
+                set(first("wheat").unwrap(), "growth", 6).unwrap(),
+            ),
+            (
+                [2, 5, 9],
+                set(first("composter").unwrap(), "composter_fill_level", 8).unwrap(),
+            ),
+            ([3, 4, 9], orient(first("oak_log").unwrap(), 4, 0., 0.)),
+            (
+                [4, 4, 9],
+                set(first("cauldron").unwrap(), "fill_level", 4).unwrap(),
+            ),
+            (
+                [-17, 18, -30],
+                set(first("stone_button").unwrap(), "button_pressed_bit", 1).unwrap(),
+            ),
+        ];
+        {
+            let mut terrain = Terrain::default();
+            terrain.attach(&root.0, "test")?;
+            for (pos, id) in cases {
+                assert!(terrain.change(pos, AIR, id));
+            }
+            terrain.save()?;
+        }
+        let mut terrain = Terrain::default();
+        terrain.attach(&root.0, "test")?;
+        for (pos, id) in cases {
+            assert_eq!(terrain.get(pos), id);
+        }
+        assert!(terrain.ticking.lock().unwrap().scheduled(cases[0].0));
+        assert!(terrain.ticking.lock().unwrap().scheduled(cases[4].0));
         Ok(())
     }
     #[test]

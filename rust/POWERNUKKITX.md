@@ -20,7 +20,31 @@ python3 rust/tools/registries.py /path/to/BedrockData
 | `block/BlockLog.java`, `BlockDirt`, `BlockGrassBlock`, `BlockGrassPath` dan `BlockCoarseDirt` | Pengupasan, pengolahan tanah dan botol air |
 | `block/BlockCopperBase.java`, `Waxable` dan `Oxidizable` | Wax, pelepasan wax dan pengikisan satu tingkat oksidasi |
 
-Server memakai state Creative yang tersedia di protokol 2259. Arah log mengikuti state bawaan. Transformasi tembaga mencakup blok biasa, cut, chiseled, grate dan bulb. Oksidasi otomatis, redstone pada bulb, hidrasi farmland, pertumbuhan tanaman dan bentuk tabrakan khusus belum disimulasikan. Durasi penambangan memakai perhitungan tick Rust yang sudah ada. Server membuat satu orb untuk total XP sebuah blok dan menolak penggalian jika ruang entitas tidak cukup.
+## Cakupan katalog dan simulasi
+
+Sumber adaptasi tetap [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/src/main/java/org/powernukkitx/block) (LGPL-3.0). Kredit untuk para penulis Nukkit dan PowerNukkitX pada kelas terkait. Protokol, resep dan nama state berasal dari [BedrockData f02aa5b](https://github.com/axolotl-pm/BedrockData/tree/f02aa5bd4d07417e04e51f51ab0f21a7b6785263) (CC0). Runtime hanya memerlukan binary Rust.
+
+| Acuan | Implementasi Rust |
+|---|---|
+| `registry/BlockRegistry.java`, `BlockID`, `BlockDefinition`, kelas induk dan builder | [Generator](tools/pnx_blocks.py) membaca 1.242 definisi. Kolom tabel berisi hardness dalam satuan 0,01, jenis alat, tier minimum, izin panen dengan tangan dan dukungan Silk Touch. Definisi mencakup state internal yang tidak bisa dipasang langsung. |
+| `BlockGravel`, `BlockClay`, `BlockWeb`, `BlockSnow`, `BlockLeaves`, `BlockMelonBlock`, `BlockGlowstone`, `BlockSeaLantern`, `BlockBookshelf`, `BlockAmethystCluster` dan kelas tanaman | [Aturan hasil tambang](src/bedrock/mining/catalog.rs) mengatur jenis dan jumlah drop, alat, shears dan enchantment. Peluang baru diundi saat penggalian selesai. |
+| `BlockComposter.registerDefaults`, `BlockCauldron`, `BlockSponge`, `BlockConcretePowder`, `BlockCake`, `BlockPumpkin`, `BlockCandle`, `BlockCampfire` dan `item/ItemSpawnEgg` | [Aktivasi](src/bedrock/block_use/active.rs) mencakup 114 aturan peluang kompos, pengisian wadah, interaksi alat dan tiga telur hewan. Perubahan banyak posisi divalidasi sebelum ditulis. |
+| `BlockCrops`, `BlockFarmland`, `BlockSweetBerryBush`, `BlockNetherWart`, `BlockButton` dan `Oxidizable` | [Simulasi](src/bedrock/simulation.rs) memproses maksimal 64 pembaruan per tick. Tanaman, kelembapan dan oksidasi aktif di sekitar pemain dalam jarak horizontal 64 blok per sumbu. Tombol lepas setelah 20 atau 30 tick. Jadwal dibentuk kembali dari state chunk saat restart. |
+| `BlockStairs`, `BlockSlab`, `BlockLog`, `BlockDoor`, `BlockFenceGate` dan `BlockTrapdoor` | [State protokol](src/bedrock/states.rs) membedakan state di dunia dari item yang kembali ke inventory. Pintu memakai dua posisi. Pengupasan mempertahankan sumbu kayu. |
+
+Regenerasi dengan kedua checkout pada revisi di atas
+
+```sh
+python3 rust/tools/pnx_blocks.py /path/to/PowerNukkitX
+python3 rust/tools/registries.py /path/to/BedrockData
+```
+
+### Batas implementasi
+
+- Tes menyapu 1.206 state blok inventory. Sebanyak 1.204 punya aturan penggalian Survival. Bedrock dan end portal frame dikecualikan. Angka ini mengukur kemampuan menggali. Perilaku khusus setiap kelas Java masih perlu diperluas. Blok Education dan varian wool atau concrete tanpa kelas PNX memakai pendekatan berdasarkan bahan. Drop standar mengembalikan item asal kecuali ada aturan khusus.
+- Resep crafting memakai satu hasil konkret tanpa sisa wadah, NBT khusus atau varian metadata. ID 760 resep lama tetap. Furnace, brewing, smithing, enchanting, hopper dan mesin lain memerlukan transaksi jendela serta penyimpanan tambahan.
+- Oksidasi menggunakan perbandingan tetangga hingga jarak Manhattan empat. Interval acak, cahaya tanaman dan laju pertumbuhan masih pendekatan. Belum ada simulasi aliran air atau lava, kerusakan cairan, penyebaran api, gravitasi, rangkaian redstone, bentuk tabrakan lengkap atau sudut tangga otomatis.
+- Belum ada simulasi proyektil umum, kendaraan, portal lintas dimensi, seluruh mob untuk spawn egg, editor sign, metadata khusus semua item atau seluruh efek enchantment. Hanya blok yang didukung yang dapat diaktifkan. Lihat [petunjuk uji](README.md) dan uji tampilan di klien Bedrock.
 
 # Acuan prototipe hewan
 

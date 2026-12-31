@@ -42,7 +42,9 @@ impl Item {
     }
 
     pub(crate) fn by_block(block: i32) -> Option<(Self, &'static str)> {
-        let (item, def) = STATES.iter().find(|(_, def)| def.id == block)?;
+        let Some((item, def)) = STATES.iter().find(|(_, def)| def.id == block) else {
+            return crate::bedrock::states::item(block);
+        };
         Some((*item, def.name.strip_prefix("minecraft:")?))
     }
     pub(crate) fn by_name(name: &str) -> Option<Self> {

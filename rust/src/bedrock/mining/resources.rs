@@ -26,6 +26,7 @@ fn pickaxe(item: Item) -> Option<Tier> {
 #[derive(Clone, Copy)]
 pub(super) enum Yield {
     Single,
+    Special,
     Obsidian,
     Raw(u8),
     Coal,
@@ -42,6 +43,7 @@ impl Yield {
         let f = fortune.min(3);
         let bonus = |n: u8| n.max(1);
         match self {
+            Self::Special => unreachable!("handled by catalog::drops"),
             Self::Single => (1, 0),
             Self::Obsidian => (8, 0),
             Self::Raw(n) => (random(1, n) + random(0, n * f), 0),

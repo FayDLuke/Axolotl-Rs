@@ -124,23 +124,21 @@ pub(super) fn predictions(r: &mut Reader<'_>, results: bool) -> Result<()> {
     Ok(())
 }
 
+static TAGS: LazyLock<std::collections::HashMap<&str, Vec<&str>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../protocol/2259/recipe_tags.json")).unwrap()
+});
+
 fn matches(input: &str, item: Item) -> bool {
-    match input {
-        "" => item.id == 0,
-        "#minecraft:planks" => {
-            Item::by_block(item.block as i32).is_some_and(|(_, name)| name.ends_with("_planks"))
-        }
-        "#minecraft:stone_tool_materials" => {
-            Item::by_block(item.block as i32).is_some_and(|(_, name)| {
-                matches!(name, "cobblestone" | "blackstone" | "cobbled_deepslate")
-            })
-        }
-        "#minecraft:coals" => matches!(
-            item.equipment_name(),
-            Some("minecraft:coal" | "minecraft:charcoal")
-        ),
-        name => Item::by_name(name).is_some_and(|i| i.id == item.id),
+    if input.is_empty() {
+        return item.id == 0;
     }
+    let Some(name) = item.vanilla_name() else {
+        return false;
+    };
+    if let Some(tag) = input.strip_prefix('#') {
+        return TAGS.get(tag).is_some_and(|names| names.contains(&name));
+    }
+    name == input
 }
 
 impl Recipe {
@@ -575,7 +573,7 @@ mod tests {
     }
     #[test]
     fn registry_matches_every_recipe() -> Result<()> {
-        assert_eq!(RECIPES.len(), 760);
+        assert_eq!(RECIPES.len(), 2259);
         for r in RECIPES.iter() {
             for name in &r.inputs {
                 assert!(
@@ -626,6 +624,8 @@ mod tests {
                 assert_eq!(count, [recipe.count, 0]);
             }
         }
+        // The wire groups shaped recipes first, while IDs remain stable across catalog additions.
+        ids.sort_unstable();
         assert_eq!(ids, (1..=RECIPES.len() as u32).collect::<Vec<_>>());
         assert_eq!(r.take(9)?, [0; 9]);
         assert!(r.flag()?);
