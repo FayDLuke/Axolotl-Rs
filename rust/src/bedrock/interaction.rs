@@ -235,7 +235,11 @@ impl Session<'_> {
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied
             && terrain.get(pos) != AIR
-            && block.is_some_and(|block| terrain.change(target, AIR, block))
+            && terrain.get(target) == AIR
+            && block.is_some_and(|block| {
+                self.game.allow_block(player, target, block, true)
+                    && terrain.change(target, AIR, block)
+            })
         {
             if player.mode == GameMode::Survival {
                 let inventory = std::sync::Arc::make_mut(&mut player.inventory);

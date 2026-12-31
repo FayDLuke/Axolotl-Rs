@@ -2827,32 +2827,37 @@ async fn forms_are_scoped_to_session_and_plugin_and_consumed_once() -> Result<()
     let (sender, mut events) = mpsc::unbounded_channel();
     for owner in [0, 1] {
         let tx = sender.clone();
-        game.listeners.push(Arc::new(move |ctx| match &ctx.event {
-            Event::Join | Event::Quit => {
-                tx.send((owner, ctx.name.clone(), matches!(ctx.event, Event::Join)))
-                    .unwrap();
-                vec![]
-            }
-            Event::Chat { message, cancelled } => {
-                assert_eq!(*cancelled, owner == 1);
-                assert_eq!(message, if owner == 0 { "!form" } else { "updated" });
-                vec![
-                    Action::SetChat("updated".into()),
-                    Action::CancelChat,
-                    Action::SendForm {
-                        tag: format!("tag{owner}"),
-                        form: json!({"type":"custom_form","title":"Test","content":[]}),
-                    },
-                ]
-            }
-            Event::FormResponse { tag, data } => {
-                assert_eq!(tag, &format!("tag{owner}"));
-                vec![
-                    Action::Message(format!("{}:{owner}:{data}", ctx.name)),
-                    Action::CloseForms,
-                ]
-            }
-        }));
+        game.listeners.push(crate::plugins::Listener::test(
+            axolotl_sdk::Priority::Normal,
+            true,
+            move |ctx| match &ctx.event {
+                Event::Join | Event::Quit => {
+                    tx.send((owner, ctx.name.clone(), matches!(ctx.event, Event::Join)))
+                        .unwrap();
+                    vec![]
+                }
+                Event::Chat { message, cancelled } => {
+                    assert_eq!(*cancelled, owner == 1);
+                    assert_eq!(message, if owner == 0 { "!form" } else { "updated" });
+                    vec![
+                        Action::SetChat("updated".into()),
+                        Action::CancelChat,
+                        Action::SendForm {
+                            tag: format!("tag{owner}"),
+                            form: json!({"type":"custom_form","title":"Test","content":[]}),
+                        },
+                    ]
+                }
+                Event::FormResponse { tag, data } => {
+                    assert_eq!(tag, &format!("tag{owner}"));
+                    vec![
+                        Action::Message(format!("{}:{owner}:{data}", ctx.name)),
+                        Action::CloseForms,
+                    ]
+                }
+                _ => vec![],
+            },
+        ));
     }
     let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
     let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
@@ -2894,14 +2899,18 @@ async fn forms_are_scoped_to_session_and_plugin_and_consumed_once() -> Result<()
 async fn form_response_requires_valid_bounded_flat_json() -> Result<()> {
     use axolotl_sdk::{json, Action, Event};
     let mut game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
-    game.listeners.push(Arc::new(|ctx| match &ctx.event {
-        Event::Join => vec![Action::SendForm {
-            tag: "modal".into(),
-            form: json!({"type":"modal"}),
-        }],
-        Event::FormResponse { data, .. } => vec![Action::Message(data.to_string())],
-        _ => vec![],
-    }));
+    game.listeners.push(crate::plugins::Listener::test(
+        axolotl_sdk::Priority::Normal,
+        true,
+        |ctx| match &ctx.event {
+            Event::Join => vec![Action::SendForm {
+                tag: "modal".into(),
+                form: json!({"type":"modal"}),
+            }],
+            Event::FormResponse { data, .. } => vec![Action::Message(data.to_string())],
+            _ => vec![],
+        },
+    ));
     let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
     assert!(a
         .receive(&form_response(77, Some("{"), None)?)
@@ -2918,5 +2927,132 @@ async fn form_response_requires_valid_bounded_flat_json() -> Result<()> {
     }
     let reply = a.receive(&form_response(0, Some("false"), None)?).await?;
     assert_eq!(reply[0].0, crate::bedrock::chat::raw("false").0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_priority_order_and_cancelled_events() -> Result<()> {
+    use crate::plugins::{order_listeners, Listener};
+    use axolotl_sdk::{Action, Event, Priority};
+    let mut game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let (sender, mut rx) = mpsc::unbounded_channel();
+    for (priority, listen, number) in [
+        (Priority::Monitor, true, 4),
+        (Priority::High, true, 3),
+        (Priority::Normal, false, 2),
+        (Priority::Lowest, false, 0),
+        (Priority::Lowest, true, 1),
+    ] {
+        let tx = sender.clone();
+        game.listeners
+            .push(Listener::test(priority, listen, move |event| {
+                if let Event::Chat { message, cancelled } = &event.event {
+                    tx.send((number, *cancelled)).unwrap();
+                    match number {
+                        0 => vec![Action::CancelChat],
+                        3 if message == "allow" => vec![
+                            Action::SetCancelled(false),
+                            Action::SetChat("changed".into()),
+                        ],
+                        4 => vec![
+                            Action::SetCancelled(!cancelled),
+                            Action::SetChat("wrong".into()),
+                        ],
+                        _ => vec![],
+                    }
+                } else {
+                    vec![]
+                }
+            }));
+    }
+    order_listeners(&mut game.listeners);
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    a.tick();
+    for (line, blocked) in [("cancel", true), ("allow", false)] {
+        a.receive(&plugin_chat(line)?).await?;
+        for value in [(0, false), (1, true), (3, true), (4, blocked)] {
+            assert_eq!(rx.try_recv()?, value);
+        }
+        assert!(rx.try_recv().is_err());
+        let chat: Vec<_> = a.tick().into_iter().filter(|p| p.0[0] == 9).collect();
+        if blocked {
+            assert!(chat.is_empty());
+        } else {
+            assert_eq!(chat[0].0, crate::bedrock::chat::raw("<Alice> changed").0);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_veto_preserves_survival_inventory_and_delayed_break() -> Result<()> {
+    use crate::plugins::Listener;
+    use axolotl_sdk::{json, Action, Event, Priority};
+    let mut game = crate::bedrock::Game::new(&Settings::parse("xbox-auth=off").unwrap())?;
+    let (sender, mut rx) = mpsc::unbounded_channel();
+    game.listeners.push(Listener::test(
+        Priority::Normal,
+        false,
+        move |event| match &event.event {
+            Event::BlockPlace { block, .. } | Event::BlockBreak { block, .. } => {
+                assert_eq!(event.name, "Alice");
+                sender.send((block.position, block.name.clone())).unwrap();
+                vec![
+                    Action::SetCancelled(true),
+                    Action::SendForm {
+                        tag: "veto".into(),
+                        form: json!({"type":"modal"}),
+                    },
+                ]
+            }
+            Event::FormResponse { tag, .. } => vec![Action::Message(tag.clone())],
+            _ => vec![],
+        },
+    ));
+    let mut a = spawn_player(&game, "Alice", "a1", 1).await?;
+    let mut b = spawn_player(&game, "Bob", "b2", 2).await?;
+    a.tick();
+    b.tick();
+    game.targeted(None, "give", "Alice dirt 3");
+    let inventory = a.tick();
+    let hand = &inventory.iter().find(|p| p.0[0] == 0x1f).unwrap().0;
+    let placement = wire::encode(&[place_block(&hand[2..hand.len() - 3], 3)])?;
+    let denied = a.receive(&placement).await?;
+    assert_eq!(rx.try_recv()?, ([3, 4, 0], Some("minecraft:dirt".into())));
+    assert_eq!(denied[0].0[0], 0x15);
+    assert_eq!(&denied[1].0[7..9], &[3, 0]);
+    assert!(a.tick().iter().any(|p| p.0.starts_with(&[0x64, 0])));
+    assert_eq!(
+        a.receive(&form_response(0, None, Some(0))?).await?[0].0,
+        crate::bedrock::chat::raw("veto").0
+    );
+    let pos = [3, 3, 0];
+    a.receive(&mining_input(&[(0, pos)])?).await?;
+    for _ in 0..15 {
+        game.tick_entities();
+    }
+    let finish = mining_input(&[(27, pos), (26, pos)])?;
+    assert!(a.receive(&finish).await?.is_empty());
+    assert!(rx.try_recv().is_err());
+    for _ in 0..3 {
+        game.tick_entities();
+    }
+    let denied = a.tick();
+    assert_eq!(rx.try_recv()?, (pos, Some("minecraft:grass_block".into())));
+    let update = denied.iter().find(|p| p.0[0] == 0x15).unwrap();
+    assert_eq!(
+        wire::Reader(&update.0[4..]).uint()?,
+        crate::bedrock::world::GRASS_BLOCK as u32
+    );
+    assert!(!denied.iter().any(|p| p.0[0] == 0x0f));
+    assert!(level_data(&denied, 2001)?.is_empty());
+    assert!(denied.iter().any(|p| p.0.starts_with(&[0x64, 1])));
+    assert!(!b
+        .tick()
+        .iter()
+        .any(|p| matches!(p.0[0], 0x15 | 0x0f | 0x64)));
+    assert!(game
+        .targeted(None, "clear", "Alice dirt 0")
+        .contains("Found 3"));
     Ok(())
 }

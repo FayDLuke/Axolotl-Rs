@@ -9,6 +9,7 @@ pub mod connection;
 mod effects;
 mod emote;
 mod encryption;
+mod events;
 mod food;
 mod forms;
 mod vitals;
@@ -578,7 +579,16 @@ impl<'a> Session<'a> {
             .sync(*terrain.environment.lock().unwrap(), &mut output);
         self.flush_changes(&mut output);
         if self.playing() {
-            self.inbox.lock().unwrap().drain(&mut output);
+            {
+                let mut inbox = self.inbox.lock().unwrap();
+                inbox.drain(&mut output);
+                for _ in 0..16 {
+                    let Some((owner, action)) = inbox.feedback.pop_front() else {
+                        break;
+                    };
+                    self.forms.feedback(owner, action, &mut output);
+                }
+            }
             let slots: Vec<_> = {
                 let mut players = self.game.players.lock().unwrap();
                 let slots = players.values().filter(|s| s.active).cloned().collect();

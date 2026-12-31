@@ -11,10 +11,46 @@ pub struct PlayerEvent {
     pub event: Event,
 }
 
+/// Numeric values and dispatch order follow EventPriority in Axolotl-PM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Priority {
+    Lowest = 5,
+    Low = 4,
+    Normal = 3,
+    High = 2,
+    Highest = 1,
+    Monitor = 0,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ListenerOptions {
+    pub priority: u8,
+    pub handle_cancelled: u8,
+}
+pub type OptionsHook = extern "C" fn() -> ListenerOptions;
+
 #[derive(Debug, Serialize, Deserialize)]
+pub struct Block {
+    pub position: [i32; 3],
+    pub runtime_id: i32,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Event {
     Join,
     Quit,
+    BlockPlace {
+        block: Block,
+        cancelled: bool,
+    },
+    BlockBreak {
+        block: Block,
+        cancelled: bool,
+    },
     Chat {
         message: String,
         cancelled: bool,
@@ -27,12 +63,28 @@ pub enum Event {
     },
 }
 
+impl Event {
+    pub fn cancelled(&self) -> bool {
+        match self {
+            Self::Chat { cancelled, .. }
+            | Self::BlockPlace { cancelled, .. }
+            | Self::BlockBreak { cancelled, .. } => *cancelled,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub enum Action {
     Message(String),
-    SendForm { tag: String, form: Value },
+    SendForm {
+        tag: String,
+        form: Value,
+    },
     CloseForms,
     CancelChat,
+    /// Cancel or restore a chat, block placement or block break.
+    SetCancelled(bool),
     SetChat(String),
 }
 
@@ -81,6 +133,18 @@ pub unsafe fn dispatch_player(
 /// Export a handler taking PlayerEvent and returning Vec<Action>.
 #[macro_export]
 macro_rules! player_plugin {
+    ($handler:path, $priority:expr, $cancelled:expr) => {
+        $crate::player_plugin!($handler);
+        #[unsafe(no_mangle)]
+        pub extern "C" fn axolotl_player_options_v1() -> $crate::ListenerOptions {
+            const PRIORITY: $crate::Priority = $priority;
+            const CANCELLED: bool = $cancelled;
+            $crate::ListenerOptions {
+                priority: PRIORITY as u8,
+                handle_cancelled: CANCELLED as u8,
+            }
+        }
+    };
     ($handler:path) => {
         /// # Safety
         /// Caller supplies distinct, valid input and output buffers.

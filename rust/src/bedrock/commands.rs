@@ -7,6 +7,7 @@ use std::{collections::VecDeque, sync::atomic::Ordering};
 pub(super) struct Inbox {
     pub(super) replace: Option<tokio::sync::watch::Sender<()>>,
     messages: VecDeque<Packet>,
+    pub(super) feedback: VecDeque<(usize, axolotl_sdk::Action)>,
     closing: bool,
     last: Option<Packet>,
 }

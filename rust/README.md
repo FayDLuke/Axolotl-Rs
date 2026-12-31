@@ -203,6 +203,18 @@ Sesudah spawn, ketik `!menu` di chat. Plugin membatalkan pesan chat, lalu membuk
 - `Message` mengirim pesan pribadi ke pemain. `SendForm` membawa tag dan objek JSON Bedrock. `CloseForms` meminta klien menutup semua form. Respons bertanda batal atau sibuk menghasilkan `null`. Batas respons 10 KiB dengan maksimal satu lapisan array atau objek. Plugin memvalidasi isi respons sesuai form miliknya.
 - Host membatasi sesi hingga 64 form tertunda dan keluaran tiap callback hingga 64 KiB JSON. SDK mengabaikan hasil jika handler panic atau hasilnya terlalu besar. Callback berjalan sinkron dan bisa dipanggil serentak dari beberapa sesi. Hindari operasi lambat dan lindungi data bersama.
 
+### Prioritas dan pembatalan event
+
+`player_plugin!(handle, Priority::High, false)` mendaftarkan satu prioritas untuk listener pemain dalam library. Parameter terakhir mengatur apakah callback menerima event yang sudah dibatalkan. Bentuk pendek memakai `Normal` dan `false`. Urutannya `Lowest`, `Low`, `Normal`, `High`, `Highest`, lalu `Monitor`. Jika prioritas sama, urutan mengikuti argumen `--plugin`. Server mengabaikan perubahan pesan dan status pembatalan dari `Monitor`.
+
+`Event::BlockBreak` dan `Event::BlockPlace` membawa koordinat, ID runtime blok, nama jika tersedia, dan status pembatalan. Gunakan `Action::SetCancelled(true)` untuk membatalkan atau `false` untuk memulihkan aksi yang sudah dibatalkan listener sebelumnya. Pembatalan mencegah perubahan blok, drop, pemakaian item serta keausan alat. Server mengoreksi prediksi klien. Callback blok berjalan saat server mengunci data pemain. Selesaikan segera agar pemain lain tidak ikut menunggu. Pesan dan form dari callback blok dikirim pada tick sesi berikutnya.
+
+[Contoh protect](examples/protect/src/lib.rs) melindungi area X dan Z dari −4 hingga 4. Hanya aktif bila plugin dimuat. Untuk mencobanya di server lokal, jalankan
+
+~~~sh
+./target/release/axolotl-rs --config rust/loopback.properties --plugin target/release/libprotect.so
+~~~
+
 ### Bridge PHAR
 
 Contoh PHAR memakai PHP CLI 8.2+ dengan ekstensi Phar dan yaml. Perintah pertama hanya untuk membuat contoh PHAR dari source jika belum ada. Gunakan QuerySlots.phar bawaan jika tersedia dalam paket.

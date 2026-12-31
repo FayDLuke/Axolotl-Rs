@@ -168,7 +168,9 @@ impl Slot {
         }
     }
     fn finish_mining(&mut self, game: &Game, m: Mining) -> bool {
-        if !game.harvest(m.pos, m.original, m.product) {
+        if !game.allow_block(self, m.pos, m.original, false)
+            || !game.harvest(m.pos, m.original, m.product)
+        {
             return false;
         }
         self.swings = self.swings.wrapping_add(1);
@@ -272,7 +274,11 @@ impl Session<'_> {
             return;
         }
         let changed = match slot.mode {
-            GameMode::Creative => terrain.change(pos, block, world::AIR),
+            GameMode::Creative => {
+                block != world::AIR
+                    && self.game.allow_block(slot, pos, block, false)
+                    && terrain.change(pos, block, world::AIR)
+            }
             GameMode::Survival => {
                 let Some(m) = slot.mining.filter(|m| m.pos == pos) else {
                     out.push(terrain.update(pos));

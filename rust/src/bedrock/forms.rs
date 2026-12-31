@@ -16,7 +16,7 @@ pub(super) struct Forms {
     pending: HashMap<u32, (usize, String)>,
 }
 
-fn event(player: &Player, actor: u32, event: Event) -> PlayerEvent {
+pub(super) fn event(player: &Player, actor: u32, event: Event) -> PlayerEvent {
     PlayerEvent {
         name: player.name.clone(),
         uuid: player.uuid.to_string(),
@@ -49,7 +49,7 @@ impl Forms {
         }
         let mut context = event(player, actor, input);
         for (owner, listen) in game.listeners.iter().enumerate() {
-            let actions = listen(&context);
+            let actions = listen.call(&context);
             if !matches!(context.event, Event::Quit) {
                 self.apply(owner, actions, &mut context.event, out);
             }
@@ -66,9 +66,9 @@ impl Forms {
     ) {
         for action in actions {
             match action {
-                Action::CancelChat => {
+                Action::CancelChat | Action::SetCancelled(_) => {
                     if let Event::Chat { cancelled, .. } = event {
-                        *cancelled = true;
+                        *cancelled = !matches!(action, Action::SetCancelled(false));
                     }
                 }
                 Action::SetChat(line) => {
@@ -76,23 +76,31 @@ impl Forms {
                         *message = line;
                     }
                 }
-                Action::Message(text) => out.push(chat::raw(&text)),
-                Action::CloseForms => out.push(Packet::new(0x136)),
-                Action::SendForm { tag, form } => {
-                    if !form.is_object() || self.pending.len() >= 64 {
-                        continue;
-                    }
-                    let Some(next) = self.next.checked_add(1) else {
-                        continue;
-                    };
-                    let mut packet = Packet::new(0x64);
-                    packet.uint(self.next);
-                    packet.string(&form.to_string());
-                    self.pending.insert(self.next, (owner, tag));
-                    self.next = next;
-                    out.push(packet);
-                }
+                other => self.feedback(owner, other, out),
             }
+        }
+    }
+
+    pub(super) fn feedback(&mut self, owner: usize, action: Action, out: &mut Vec<Packet>) {
+        match action {
+            Action::Message(text) => out.push(chat::raw(&text)),
+            Action::CloseForms => out.push(Packet::new(0x136)),
+            Action::SendForm { tag, form } => {
+                if !form.is_object() || self.pending.len() >= 64 {
+                    return;
+                }
+                let Some(next) = self.next.checked_add(1) else {
+                    return;
+                };
+                let mut packet = Packet::new(0x64);
+                packet.uint(self.next);
+                packet.string(&form.to_string());
+                self.pending.insert(self.next, (owner, tag));
+                self.next = next;
+                out.push(packet);
+            }
+
+            _ => {}
         }
     }
 
@@ -138,7 +146,7 @@ impl Forms {
         };
         let (owner, tag) = self.pending.remove(&id).unwrap();
         let mut context = event(player, actor, Event::FormResponse { tag, data: value });
-        let actions = game.listeners[owner](&context);
+        let actions = game.listeners[owner].call(&context);
         self.apply(owner, actions, &mut context.event, out);
         Ok(())
     }

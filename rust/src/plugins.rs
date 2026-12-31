@@ -1,5 +1,8 @@
 use crate::{config::Settings, network::QueryInfo};
-use axolotl_sdk::{Action, Counts, PlayerEvent, PlayerHook, QueryHook, MAX_PLAYER_OUTPUT};
+use axolotl_sdk::{
+    Action, Counts, ListenerOptions, OptionsHook, PlayerEvent, PlayerHook, Priority, QueryHook,
+    MAX_PLAYER_OUTPUT,
+};
 use libloading::Library;
 use std::sync::Arc;
 use std::{
@@ -98,9 +101,51 @@ fn clean(value: &str) -> String {
     value.replace([';', ':'], "").replace(' ', "_")
 }
 
-pub(crate) type Listener = Arc<dyn Fn(&PlayerEvent) -> Vec<Action> + Send + Sync>;
+type Callback = Arc<dyn Fn(&PlayerEvent) -> Vec<Action> + Send + Sync>;
 
-fn listener(library: Arc<Library>, callback: PlayerHook) -> Listener {
+#[derive(Clone)]
+pub(crate) struct Listener {
+    options: ListenerOptions,
+    callback: Callback,
+}
+
+impl Listener {
+    pub(crate) fn call(&self, event: &PlayerEvent) -> Vec<Action> {
+        if self.options.handle_cancelled == 0 && event.event.cancelled() {
+            return Vec::new();
+        }
+        let mut actions = (self.callback)(event);
+        if self.options.priority == Priority::Monitor as u8 {
+            actions.retain(|a| {
+                !matches!(
+                    a,
+                    Action::SetCancelled(_) | Action::SetChat(_) | Action::CancelChat
+                )
+            });
+        }
+        actions
+    }
+    #[cfg(test)]
+    pub(crate) fn test(
+        priority: Priority,
+        handle_cancelled: bool,
+        f: impl Fn(&PlayerEvent) -> Vec<Action> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            options: ListenerOptions {
+                priority: priority as u8,
+                handle_cancelled: handle_cancelled as u8,
+            },
+            callback: Arc::new(f),
+        }
+    }
+}
+
+pub(crate) fn order_listeners(listeners: &mut [Listener]) {
+    listeners.sort_by_key(|l| std::cmp::Reverse(l.options.priority));
+}
+
+fn listener(library: Arc<Library>, callback: PlayerHook) -> Callback {
     Arc::new(move |event| {
         // Sessions can outlive the main plugin list at shutdown.
         let _keep_loaded = &library;
@@ -156,11 +201,23 @@ impl Plugins {
                         .ok()
                         .map(|s| *s)
                 };
+                let options = unsafe { library.get::<OptionsHook>(b"axolotl_player_options_v1") }
+                    .map(|f| f())
+                    .unwrap_or(ListenerOptions {
+                        priority: Priority::Normal as u8,
+                        handle_cancelled: 0,
+                    });
+                if options.priority > Priority::Lowest as u8 || options.handle_cancelled > 1 {
+                    return Err("invalid SDK listener options".into());
+                }
                 let player = unsafe {
                     library
                         .get::<PlayerHook>(b"axolotl_player_v1")
                         .ok()
-                        .map(|s| listener(library.clone(), *s))
+                        .map(|s| Listener {
+                            options,
+                            callback: listener(library.clone(), *s),
+                        })
                 };
                 if query.is_none() && player.is_none() {
                     return Err("native plugin has no supported SDK v1 hooks".into());
@@ -185,13 +242,16 @@ impl Plugins {
         Ok(())
     }
     pub fn listeners(&self) -> Vec<Listener> {
-        self.0
+        let mut ordered: Vec<_> = self
+            .0
             .iter()
             .filter_map(|(_, hook)| match hook {
                 Hook::Native { player, .. } => player.clone(),
                 Hook::Php(_) => None,
             })
-            .collect()
+            .collect();
+        order_listeners(&mut ordered);
+        ordered
     }
     pub fn regenerate(&mut self, s: &Settings, players: usize) -> (QueryInfo, Vec<String>) {
         let mut q = QueryInfo::new(s);

@@ -237,6 +237,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_creative_flight(self):
         await self.run_server(False, scenario="flight")
 
+    async def test_block_protection(self):
+        await self.run_server(False, scenario="protect")
+
     async def test_forms_plugin(self):
         await self.run_server(False, scenario="forms")
 
@@ -303,8 +306,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     z.writestr("data.bin", os.urandom(260 * 1024))
                 pack = pack_id.encode(), archive.read_bytes()
             args = [SERVER]
-            if scenario == "forms":
-                lib = {"win32": "forms.dll", "darwin": "libforms.dylib"}.get(sys.platform, "libforms.so")
+            if scenario in ("forms", "protect"):
+                lib = {"win32": f"{scenario}.dll", "darwin": f"lib{scenario}.dylib"}.get(
+                    sys.platform, f"lib{scenario}.so")
                 args.extend(["--plugin", SERVER.with_name(lib)])
             proc = await asyncio.create_subprocess_exec(
                 *args, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -489,6 +493,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             self.assertLess(max(b - a for a, b in zip(relay.waves, relay.waves[1:])), 4.5)
         else:
             self.assertEqual(relay.dropped[relay.server], 1 if pack else 3)
+        if scenario == "protect":
+            async with asyncio.timeout(6):
+                await self.protected_break(reliable, rx)
         if scenario == "forms":
             self.assertTrue(greeted)
             async with asyncio.timeout(6):
@@ -579,6 +586,24 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x7b:
                     self.assertFalse(body.startswith(blob(b"burp")))
         self.assertGreaterEqual(bites, 8)
+
+    async def protected_break(self, reliable, rx):
+        for x, protected in [(3, True), (5, False)]:
+            send(reliable, bytes([0x24, 1, 52, x * 2, 6, 0, 0, 0, 0, 2]))
+            updated = feedback = False
+            while not (updated and feedback):
+                for pid, body in packets(await batch(rx)):
+                    if pid == 0x15:
+                        block = 17307 if protected else 19888
+                        self.assertEqual(body, bytes([x * 2, 6, 0]) + uint(block) + bytes([3, 0]))
+                        updated = True
+                    elif pid == 9:
+                        self.assertTrue(protected)
+                        self.assertEqual(body, bytes(3) + blob(b"Protected area") + bytes(3))
+                        feedback = True
+                    elif pid == 0x19 and body.startswith(uint(2001 * 2)):
+                        self.assertFalse(protected)
+                        feedback = True
 
     async def forms_plugin(self, reliable, rx):
         async def next_event(expected):
