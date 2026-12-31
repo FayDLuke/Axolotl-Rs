@@ -249,6 +249,14 @@ impl Session<'_> {
                 return;
             }
         }
+        if valid_hand
+            && u32::from(hand.stack.item.meta) == meta
+            && player.use_on_block(self.game, pos, out)
+        {
+            drop(players);
+            self.flush_changes(out);
+            return;
+        }
         let block = hand.placement(slot, item);
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)

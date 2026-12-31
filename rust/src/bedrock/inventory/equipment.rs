@@ -116,6 +116,9 @@ impl Item {
             .get(&self.id)
             .map_or_else(|| self.vanilla_limit(), |f| f.2)
     }
+    pub(in crate::bedrock) fn tool_kind(self) -> Option<Kind> {
+        self.tool().map(|tool| tool.kind)
+    }
     pub(crate) fn attack_points(self) -> f32 {
         f32::from(self.tool().map_or(1, |t| t.attack))
     }
