@@ -276,6 +276,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_breeding(self):
         await self.run_server(False, scenario="breeding")
 
+    async def test_chest_raft(self):
+        await self.run_server(False, scenario="chest_raft")
+
     async def test_vanilla_interactions(self):
         await self.run_server(False, scenario="vanilla")
 
@@ -562,6 +565,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "breeding":
             async with asyncio.timeout(18):
                 await self.breed_cows(proc, reliable, rx, actor)
+        if scenario == "chest_raft":
+            async with asyncio.timeout(15):
+                await self.chest_raft(proc, reliable, rx, actor)
         if scenario == "vanilla":
             async with asyncio.timeout(22):
                 await self.vanilla_interactions(proc, reliable, rx, actor)
@@ -703,7 +709,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 fed += 1
                 wheat = None
 
-    async def vanilla_interactions(self, proc, reliable, rx, actor):
+    def boat_controls(self, proc, reliable, rx, actor):
         async def receive(pid, prefix=b""):
             while True:
                 for code, body in packets(await batch(rx)):
@@ -720,6 +726,65 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 2*x, 2*y, 2*z, 1, 0, 0])
             hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
             send(reliable, header + wrapper + hit + uint(block) + bytes([1, 0]))
+
+        return receive, equip, click
+
+    async def chest_raft(self, proc, reliable, rx, actor):
+        receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
+
+        held = await equip("water_bucket", 365)
+        click(0, 3, 3, held, 17307)
+        await receive(0x15, bytes([0, 8, 6]) + uint(14898))
+        held = await equip("bamboo_chest_raft", 669)
+        click(0, 4, 3, held, 14898)
+        spawn = BytesIO(await receive(0x0d))
+        read_uint(spawn)
+        boat = read_uint(spawn)
+        self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:chest_boat")
+        start = struct.unpack("<3f", spawn.read(12))
+        self.assert_buoyancy(spawn, chest=True)
+        # Open from shore while sneaking, deposit into the last slot.
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+        send(reliable, uint(0x90) + pose + bytes([2, 16, 54]) + bytes(57))
+        send(reliable, bytes([0x21, 4]) + uint(boat) + bytes(1))
+        await receive(0x27, uint(actor) + bytes([1, 100, 4, 4]) + blob(b"action.interact.opencontainer"))
+        use = bytes([0x1e, 0, 0, 3, 0]) + uint(boat) + bytes(3)
+        send(reliable, use + held + bytes(24))
+        await receive(0x31, bytes([2, 27]))
+        diamond = await equip("diamond", 306)
+        stack_id = read_uint(BytesIO(diamond[6:])) >> 1
+        action = bytes([1, 1, 1, 12, 0, 0]) + struct.pack("<i", stack_id)
+        action += bytes([7, 0, 26]) + bytes(4)
+        send(reliable, uint(0x93) + bytes([1, 1, 1]) + action + bytes(5))
+        self.assertEqual((await receive(0x94))[:3], bytes([1, 0, 1]))
+        send(reliable, bytes([0x2f, 2, 0, 0]))
+        await receive(0x2f, bytes([2, 0, 0]))
+        send(reliable, uint(0x90) + pose + bytes([1, 56]) + bytes(57))
+        send(reliable, use + bytes(8 + 24))
+        link = uint(boat * 2) + uint(actor * 2)
+        await receive(0x29, link + bytes([1]))
+        # Even an idle controller gets fresh authority at the waterline.
+        for _ in range(2):
+            move = await receive(0x12, uint(boat))
+            actual = struct.unpack_from("<3f", move, len(uint(boat)) + 1)
+            self.assertAlmostEqual(actual[1], start[1], places=4)
+        send(reliable, bytes([0x21, 6]) + uint(actor) + bytes(1))
+        items = await receive(0x31, bytes([3, 27]))
+        self.assertIn(struct.pack("<hH", 306, 1), items)
+
+    def assert_buoyancy(self, spawn, chest=False):
+        data = spawn.read()
+        key = bytes([119, 0, 0, 1, 121, 4, 4])
+        self.assertIn(key, data)
+        stream = BytesIO(data.split(key, 1)[1])
+        payload = json.loads(stream.read(read_uint(stream)))
+        self.assertEqual(payload["liquid_blocks"], ["minecraft:water", "minecraft:flowing_water"])
+        self.assertGreaterEqual(payload["base_buoyancy"], 1)
+        if chest:
+            self.assertIn(bytes([44, 0, 0, 34, 45, 2, 2, 54]), stream.read())
+
+    async def vanilla_interactions(self, proc, reliable, rx, actor):
+        receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
 
         for x, name, item, expected, sound in [
                 (2, "wooden_door", 362, 8110, "wooden_door"),
@@ -743,6 +808,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         boat = read_uint(spawn)
         self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:boat")
         start = struct.unpack("<3f", spawn.read(12))
+        self.assert_buoyancy(spawn)
         send(reliable, bytes([0x21, 4]) + uint(boat) + bytes(1))
         prompt = uint(actor) + bytes([1, 100, 4, 4]) + blob(b"action.interact.ride.boat")
         await receive(0x27, prompt)
@@ -755,6 +821,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         move = await receive(0x12, uint(boat))
         x, y, z = struct.unpack_from("<3f", move, len(uint(boat)) + 1)
         self.assertAlmostEqual(x, start[0])
+        self.assertAlmostEqual(y, start[1], places=4)
         self.assertTrue(start[2] < z < start[2] + 1)
         send(reliable, bytes([0x21, 3]) + uint(boat) + bytes(1))
         await receive(0x29, link + bytes([0]))

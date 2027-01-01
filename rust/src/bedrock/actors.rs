@@ -28,6 +28,8 @@ use uuid::Uuid;
 type Point = [f32; 3];
 type Players = HashMap<Uuid, Slot>;
 const LIMIT: usize = 128;
+// Includes equipment tags, block states and filled shulkers in 27-slot boats.
+const MAX_ACTOR_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Actors {
@@ -57,7 +59,10 @@ impl Actors {
         let path = dir.join("axolotl-vehicles-tnt.json");
         if path.try_exists()? || path.is_symlink() {
             let meta = path.symlink_metadata()?;
-            ensure!(meta.is_file() && meta.len() <= 65536, "invalid actor file");
+            ensure!(
+                meta.is_file() && meta.len() <= MAX_ACTOR_BYTES,
+                "invalid actor file"
+            );
             let actors: Vec<Actor> = serde_json::from_slice(&std::fs::read(&path)?)?;
             ensure!(actors.len() <= LIMIT, "too many actors");
             for actor in actors {
@@ -98,6 +103,10 @@ impl Actors {
                 .filter(|a| !matches!(a.kind, Body::Shot(_)))
                 .collect::<Vec<_>>(),
         )?;
+        ensure!(
+            bytes.len() as u64 <= MAX_ACTOR_BYTES,
+            "actor file too large"
+        );
         super::atomic_write(path, &bytes, path.try_exists()?)
     }
 }

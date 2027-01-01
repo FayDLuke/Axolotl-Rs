@@ -6,6 +6,7 @@ use crate::config::GameMode;
 use anyhow::{ensure, Context, Result};
 use std::sync::{Arc, LazyLock};
 
+mod boats;
 pub(in crate::bedrock) mod chests;
 mod machines;
 pub(in crate::bedrock) use machines::Progress;
@@ -70,6 +71,24 @@ pub(in crate::bedrock) struct Contents([Stack; CAPACITY], pub(in crate::bedrock)
 pub(in crate::bedrock) static EMPTY: LazyLock<Arc<Contents>> = LazyLock::new(Arc::default);
 
 impl Contents {
+    pub(in crate::bedrock) fn loot(&self) -> impl Iterator<Item = Stack> + '_ {
+        self.0
+            .iter()
+            .filter(|s| s.count != 0)
+            .cloned()
+            .map(Stack::into_drop)
+    }
+    fn from_slots(slots: &[Stack], progress: Progress) -> Arc<Self> {
+        Arc::new(Self(
+            std::array::from_fn(|i| Stack {
+                item: slots[i].item,
+                count: slots[i].count,
+                packed: slots[i].packed.clone(),
+                ..Stack::default()
+            }),
+            progress,
+        ))
+    }
     // Bedrock's item preview uses zero-based slots and little-endian NBT.
     // Only authoritative storage is used when the box is placed again.
     pub(super) fn write_items(&self, extra: &mut Vec<u8>) {
@@ -187,6 +206,15 @@ impl Inventory {
         } else {
             None
         };
+        self.show_contents(source, other, kind, out)
+    }
+    fn show_contents(
+        &mut self,
+        source: Arc<Contents>,
+        other: Option<Arc<Contents>>,
+        kind: Container,
+        out: &mut Vec<Packet>,
+    ) -> Result<()> {
         if other == self.second
             && self
                 .viewed
@@ -231,19 +259,8 @@ impl Inventory {
         let Some(old) = &self.viewed else { return 0 };
         let slots = &self.slots[PERSONAL..];
         if let (Some(Window::Double(a, b)), Some(second)) = (self.open, &self.second) {
-            let build = |part: &[Stack]| {
-                Arc::new(Contents(
-                    std::array::from_fn(|i| Stack {
-                        item: part[i].item,
-                        count: part[i].count,
-                        packed: part[i].packed.clone(),
-                        ..Stack::default()
-                    }),
-                    Progress::default(),
-                ))
-            };
-            let first = build(slots);
-            let last = build(&slots[CAPACITY..]);
+            let first = Contents::from_slots(slots, Progress::default());
+            let last = Contents::from_slots(&slots[CAPACITY..], Progress::default());
             if first.0 != old.0 || last.0 != second.0 {
                 let [first, last] = terrain.publish_pair([a, b], [first, last]);
                 self.viewed = Some(first);
@@ -273,15 +290,7 @@ impl Inventory {
         } else {
             0
         };
-        let next = Arc::new(Contents(
-            std::array::from_fn(|i| Stack {
-                item: slots[i].item,
-                count: slots[i].count,
-                packed: slots[i].packed.clone(),
-                ..Stack::default()
-            }),
-            progress,
-        ));
+        let next = Contents::from_slots(slots, progress);
         if kind == Container::Ender {
             self.ender = next.clone();
             self.viewed = Some(next);

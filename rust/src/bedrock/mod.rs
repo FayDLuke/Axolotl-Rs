@@ -639,6 +639,7 @@ impl<'a> Session<'a> {
                 let mut players = self.game.players.lock().unwrap();
                 if let Some(me) = players.get_mut(&self.player.as_ref().unwrap().uuid) {
                     me.sync_container(terrain, &mut output);
+                    me.sync_boat(self.game, Some(&mut output));
                 }
                 let slots = players.values().filter(|s| s.active).cloned().collect();
                 let me = players
@@ -935,9 +936,30 @@ impl<'a> Session<'a> {
                     if action == 3 {
                         self.leave_vehicle(target);
                     }
-                    // InteractPacket::ACTION_OPEN_INVENTORY targets the local actor.
-                    if action == 6 && target == u64::from(self.actor) {
-                        self.edit_inventory(|inv, _| inv.open_main(self.actor, &mut output))?;
+                    // Controllers may target either the ridden vehicle or the local player.
+                    if action == 6 {
+                        let mut players = self.game.players.lock().unwrap();
+                        let me = players
+                            .get_mut(&self.player.as_ref().unwrap().uuid)
+                            .unwrap();
+                        let local = target == u64::from(self.actor);
+                        let boat = if local {
+                            me.movement.vehicle
+                        } else {
+                            u32::try_from(target).ok().filter(|&id| {
+                                self.actors.contains(id)
+                                    && (me.movement.vehicle == Some(id)
+                                        || me.movement.sneak_pressed)
+                            })
+                        };
+                        let opened = if let Some(id) = boat {
+                            me.open_boat(self.game, id, &mut output)?
+                        } else {
+                            false
+                        };
+                        if local && !opened {
+                            Arc::make_mut(&mut me.inventory).open_main(self.actor, &mut output)?;
+                        }
                     }
                 }
                 0x2f if self.playing() => {

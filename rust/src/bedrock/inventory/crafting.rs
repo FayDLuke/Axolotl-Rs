@@ -408,6 +408,10 @@ impl Inventory {
         let mut packet = Packet::new(0x2e);
         packet.raw(&[self.window, next.kind()]);
         match next {
+            Window::Boat(id) => {
+                packet.raw(&[0, 0, 0]);
+                packet.ulong(u64::from(id) << 1);
+            }
             Window::Main => {
                 packet.raw(&[0, 0, 0]);
                 packet.ulong(u64::from(actor) << 1); // signed actor unique ID

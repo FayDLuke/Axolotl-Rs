@@ -56,9 +56,8 @@ impl Prompt {
             })
             .and_then(|a| a.action(player))
             .map_or("", Action::label);
-        let label = if label.is_empty() && self.target != 0 && game.boat_prompt(self.target, player)
-        {
-            "action.interact.ride.boat"
+        let label = if label.is_empty() && self.target != 0 {
+            game.boat_prompt(self.target, player)
         } else {
             label
         };

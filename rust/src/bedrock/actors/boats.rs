@@ -1,6 +1,10 @@
 //! ItemBoat and EntityBoat. Only the first seat steers. Never accept
 //! predicted vehicle positions, velocity, or ownership from the client.
 use super::*;
+use crate::bedrock::inventory::containers::{Container, Contents};
+use crate::bedrock::inventory::SavedStack;
+const DRAFT: f32 = 0.25;
+const HALF_WIDTH: f32 = 0.64;
 
 const WOODS: [&str; 11] = [
     "oak_boat",
@@ -15,16 +19,67 @@ const WOODS: [&str; 11] = [
     "pale_oak_boat",
     "poplar_boat",
 ];
-pub(super) fn variant(name: &str) -> Option<u8> {
-    if name == "boat" {
-        return Some(0);
+const CHEST_WOODS: [&str; 11] = [
+    "oak_chest_boat",
+    "spruce_chest_boat",
+    "birch_chest_boat",
+    "jungle_chest_boat",
+    "acacia_chest_boat",
+    "dark_oak_chest_boat",
+    "mangrove_chest_boat",
+    "bamboo_chest_raft",
+    "cherry_chest_boat",
+    "pale_oak_chest_boat",
+    "poplar_chest_boat",
+];
+pub(super) fn variant(name: &str) -> Option<(u8, bool)> {
+    let name = match name {
+        "boat" => "oak_boat",
+        "chest_boat" => "oak_chest_boat",
+        other => other,
+    };
+    for (chest, woods) in [(false, &WOODS), (true, &CHEST_WOODS)] {
+        if let Some(i) = woods.iter().position(|&n| n == name) {
+            return Some((i as u8, chest));
+        }
     }
-    WOODS.iter().position(|&s| s == name).map(|i| i as u8)
+    None
+}
+
+// Missing cargo denotes a legacy, two-seat boat. An empty list denotes a
+// one-seat chest boat. Recover typed NBT from the same catalog as block storage.
+mod cargo {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(
+        value: &Option<Arc<Contents>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let items = value
+            .as_ref()
+            .unwrap()
+            .save()
+            .map_err(serde::ser::Error::custom)?;
+        items.serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Arc<Contents>>, D::Error> {
+        let saved = Vec::<SavedStack<serde_json::Value>>::deserialize(d)?;
+        saved
+            .into_iter()
+            .map(SavedStack::into_nbt)
+            .collect::<Result<_>>()
+            .and_then(|v| Contents::load(v, Container::Chest))
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Boat {
     pub variant: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "cargo")]
+    pub cargo: Option<Arc<Contents>>,
     #[serde(skip)]
     pub riders: Vec<(Uuid, u32)>,
     #[serde(skip)]
@@ -35,23 +90,33 @@ pub(super) struct Boat {
     submerged: u8,
 }
 
-fn water(world: &Terrain, pos: Point) -> Option<f32> {
-    let [x, y, z] = cell(pos);
-    for h in [y + 1, y, y - 1] {
-        let id = world.get([x, h, z]);
-        if fluids::liquid(id) == Some(Fluid::Water) {
-            return Some(fluids::surface(h, id));
+// Use the highest surface touching the hull, including at chunk boundaries.
+// Looking only under the pilot loses buoyancy over gaps and flowing water.
+fn water(world: &Terrain, [x, y, z]: Point) -> Option<f32> {
+    world.read_blocks(|at| {
+        let mut highest: Option<f32> = None;
+        for i in (x - HALF_WIDTH).floor() as i32..=(x + HALF_WIDTH).floor() as i32 {
+            for k in (z - HALF_WIDTH).floor() as i32..=(z + HALF_WIDTH).floor() as i32 {
+                for h in ((y - 0.5).floor() as i32..=(y + 0.5).floor() as i32).rev() {
+                    let id = at([i, h, k]);
+                    if fluids::liquid(id) == Some(Fluid::Water) {
+                        let level = fluids::surface(h, id);
+                        highest = Some(highest.map_or(level, |v| v.max(level)));
+                        break;
+                    }
+                }
+            }
         }
-    }
-    None
+        highest
+    })
 }
 fn clear(world: &Terrain, [x, y, z]: Point, occupied: bool) -> bool {
     if x.abs() > 30_000_000. || z.abs() > 30_000_000. || y >= 320. {
         return false;
     }
     world.read_blocks(|at| {
-        for dx in [-0.64, 0., 0.64] {
-            for dz in [-0.64, 0., 0.64] {
+        for dx in [-HALF_WIDTH, 0., HALF_WIDTH] {
+            for dz in [-HALF_WIDTH, 0., HALF_WIDTH] {
                 for dy in [0.01, 0.49] {
                     let id = at(cell([x + dx, y + dy, z + dz]));
                     if id != AIR && fluids::liquid(id).is_none() {
@@ -68,11 +133,11 @@ fn clear(world: &Terrain, [x, y, z]: Point, occupied: bool) -> bool {
     })
 }
 impl Game {
-    pub(super) fn place_boat(&self, p: &Slot, target: Pos, variant: u8) -> bool {
+    pub(super) fn place_boat(&self, p: &Slot, target: Pos, (variant, chest): (u8, bool)) -> bool {
         let [x, y, z] = target;
         let mut position = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
         if let Some(level) = water(&self.terrain, position) {
-            position[1] = (level - 0.25).max(y as f32 - 0.5);
+            position[1] = (level - DRAFT).max(y as f32 - 0.5);
         }
         if !clear(&self.terrain, position, false) {
             return false;
@@ -93,6 +158,7 @@ impl Game {
                 yaw: p.pose.rotation[1],
                 kind: Body::Boat(Boat {
                     variant,
+                    cargo: chest.then(Arc::default),
                     ..Default::default()
                 }),
             },
@@ -101,13 +167,39 @@ impl Game {
         true
     }
 
-    pub(in crate::bedrock) fn boat_prompt(&self, id: u32, p: &Slot) -> bool {
+    pub(in crate::bedrock) fn boat_prompt(&self, id: u32, p: &Slot) -> &'static str {
+        let pool = self.actors.pool.lock().unwrap();
+        let Some(a) = pool.get(&id) else { return "" };
+        if p.movement.sneak_pressed && a.cargo(p, &self.terrain).is_some() {
+            "action.interact.opencontainer"
+        } else if a.can_board(p, &self.terrain) {
+            "action.interact.ride.boat"
+        } else {
+            ""
+        }
+    }
+
+    pub(in crate::bedrock) fn boat_contents(&self, id: u32, p: &Slot) -> Option<Arc<Contents>> {
         self.actors
             .pool
             .lock()
             .unwrap()
-            .get(&id)
-            .is_some_and(|a| a.can_board(p, &self.terrain))
+            .get(&id)?
+            .cargo(p, &self.terrain)
+    }
+    // Validation and publishing run under the same players lock that guards
+    // actor ticks, damage, removals and other viewers' stack requests.
+    pub(in crate::bedrock) fn publish_cargo(&self, id: u32, next: Arc<Contents>) {
+        let mut pool = self.actors.pool.lock().unwrap();
+        if let Some(Actor {
+            kind: Body::Boat(b),
+            ..
+        }) = pool.get_mut(&id)
+        {
+            if b.cargo.is_some() {
+                b.cargo = Some(next);
+            }
+        }
     }
 
     pub(in crate::bedrock) fn boat_action(&self, id: u32, p: &mut Slot, attack: bool) {
@@ -122,10 +214,23 @@ impl Game {
             if p.movement.vehicle == Some(id) {
                 return;
             }
-            let Some(item) = Item::by_name(WOODS[b.variant as usize]) else {
+            let woods = if b.cargo.is_some() {
+                &CHEST_WOODS
+            } else {
+                &WOODS
+            };
+            let Some(item) = Item::by_name(woods[b.variant as usize]) else {
                 return;
             };
-            if p.finite() && !self.animal_drops(a.position, &[Stack::loose(item, 1)], 0) {
+            let mut items = Vec::new();
+            if p.finite() {
+                items.push(Stack::loose(item, 1));
+            }
+            if let Some(cargo) = &b.cargo {
+                items.extend(cargo.loot());
+            }
+            // Do not destroy the vehicle if the entire drop cannot fit.
+            if !items.is_empty() && !self.animal_drops(a.position, &items, 0) {
                 return;
             }
             pool.remove(&id);
@@ -141,6 +246,13 @@ impl Game {
 }
 
 impl Actor {
+    fn cargo(&self, p: &Slot, world: &Terrain) -> Option<Arc<Contents>> {
+        let Body::Boat(b) = &self.kind else {
+            return None;
+        };
+        let items = b.cargo.as_ref()?;
+        self.reachable(p, world).then(|| items.clone())
+    }
     fn reachable(&self, p: &Slot, world: &Terrain) -> bool {
         let eye = p.eye_pose();
         if p.dead || p.mode == GameMode::Spectator || !eye.reaches(cell(self.position), 6.) {
@@ -154,7 +266,12 @@ impl Actor {
         })
     }
     fn can_board(&self, p: &Slot, world: &Terrain) -> bool {
-        matches!(&self.kind, Body::Boat(b) if b.riders.len()<2 && !b.riders.contains(&(p.player.uuid,p.actor)))
+        let Body::Boat(boat) = &self.kind else {
+            return false;
+        };
+        let seats = if boat.cargo.is_some() { 1 } else { 2 };
+        boat.riders.len() < seats
+            && !boat.riders.contains(&(p.player.uuid, p.actor))
             && p.movement.vehicle.is_none()
             && !p.movement.sneak_pressed
             && self.reachable(p, world)
@@ -217,7 +334,7 @@ impl Boat {
         self.velocity[0] = self.velocity[0] * drag - yaw.to_radians().sin() * forward * thrust;
         self.velocity[2] = self.velocity[2] * drag + yaw.to_radians().cos() * forward * thrust;
         self.velocity[1] = if let Some(h) = surface.filter(|_| wet) {
-            (h - 0.25 - pos[1]).clamp(-0.08, 0.12)
+            (h - DRAFT - pos[1]).clamp(-0.08, 0.12)
         } else {
             (self.velocity[1] - 0.04).max(-0.5)
         };

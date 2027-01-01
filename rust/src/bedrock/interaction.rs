@@ -352,7 +352,7 @@ impl Session<'_> {
             if hand == 0 {
                 match action {
                     1 => self.attack(actor, selected, item),
-                    0 | 2 => self.use_animal(actor, selected, item),
+                    0 | 2 => self.use_animal(actor, selected, item, out),
                     _ => {}
                 }
             }

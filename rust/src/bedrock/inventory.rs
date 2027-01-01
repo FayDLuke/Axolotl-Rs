@@ -294,6 +294,7 @@ enum Window {
     Station(super::Pos, Station),
     Storage(super::Pos, Container),
     Double(super::Pos, super::Pos),
+    Boat(u32),
 }
 
 impl Window {
@@ -303,7 +304,7 @@ impl Window {
             Self::Workbench(_) => 1,
             Self::Station(_, s) => s.window(),
             Self::Storage(_, kind) => kind.window(),
-            Self::Double(..) => 0,
+            Self::Double(..) | Self::Boat(_) => 0,
         }
     }
 }
@@ -475,7 +476,11 @@ impl Inventory {
     ) -> Result<(Changes, Vec<Stack>, i32)> {
         let mut dropped = Vec::new();
         ensure!(req.id < 0 && req.id & 1 != 0, "invalid stack request ID");
-        let container = self.container().map(|(_, kind)| kind);
+        let container = if matches!(self.open, Some(Window::Boat(_))) {
+            Some(Container::Chest)
+        } else {
+            self.container().map(|(_, kind)| kind)
+        };
         ensure!(
             container.is_none() || self.viewed.is_some(),
             "stale container"

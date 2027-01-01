@@ -539,7 +539,13 @@ impl Game {
 }
 
 impl Session<'_> {
-    pub(super) fn use_animal(&mut self, actor: u32, slot: i32, item: i16) {
+    pub(super) fn use_animal(
+        &mut self,
+        actor: u32,
+        slot: i32,
+        item: i16,
+        out: &mut Vec<super::wire::Packet>,
+    ) {
         if self.edits >= 32
             || self.awaiting_move
             || !(self.animals.contains(actor) || self.actors.contains(actor))
@@ -561,7 +567,13 @@ impl Session<'_> {
             return;
         }
         if self.actors.contains(actor) {
-            self.game.boat_action(actor, player, false);
+            if player.movement.sneak_pressed || player.movement.vehicle == Some(actor) {
+                if player.open_boat(self.game, actor, out).is_err() {
+                    player.inventory_dirty = true;
+                }
+            } else {
+                self.game.boat_action(actor, player, false);
+            }
         } else {
             self.animal_action(actor, player, None);
         }
