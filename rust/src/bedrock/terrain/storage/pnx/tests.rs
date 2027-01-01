@@ -94,6 +94,9 @@ fn pnx_roundtrip() -> Result<()> {
         world.attach_source(&root.0, "snapshot", false, Some(&source))?;
         assert_eq!(world.environment.lock().unwrap().seed, -98765);
         assert_eq!(world.get(pos), stair);
+        for y in [-64, 66, 319] {
+            assert_eq!(world.biome_at([-3, y, 5]), 35);
+        }
         assert_eq!(registry::number(world.get([-3, 66, 5]), "growth"), Some(7));
         let boundary = world.pnx.as_ref().unwrap().barrier;
         assert_eq!(world.get([0, 66, 5]), boundary);

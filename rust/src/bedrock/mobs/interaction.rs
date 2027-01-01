@@ -6,6 +6,8 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 enum Action {
     Feed,
+    ToggleGrowth,
+    Ignite,
     Dye(u8),
     Milk,
     Shear,
@@ -19,7 +21,8 @@ enum Action {
 impl Action {
     fn label(self) -> &'static str {
         match self {
-            Self::Feed => "action.interact.feed",
+            Self::Ignite => "action.interact.creeper",
+            Self::Feed | Self::ToggleGrowth => "action.interact.feed",
             Self::Dye(_) => "action.interact.dye",
             Self::Milk => "action.interact.milk",
             Self::Shear | Self::Unsaddle => "action.interact.shear",
@@ -75,10 +78,16 @@ impl Prompt {
 
 impl Animal {
     fn action(&self, p: &Slot) -> Option<Action> {
+        let held = p.inventory.hand().stack.item.vanilla_name();
         if self.species.hostile() {
-            return None;
+            return (self.species == Species::Creeper
+                && self.fuse == 0
+                && held == Some("minecraft:flint_and_steel"))
+            .then_some(Action::Ignite);
         }
-        let held = p.inventory.hand().stack.item.equipment_name();
+        if self.baby() && held == Some("minecraft:golden_dandelion") {
+            return Some(Action::ToggleGrowth);
+        }
         if self.holder == Some(p.actor) && p.inventory.hand().stack.count == 0 {
             return Some(Action::Release);
         }
@@ -86,7 +95,8 @@ impl Animal {
             return (self.holder.is_none() && self.seat.rider.is_none()).then_some(Action::Lead);
         }
         if self.species.likes(held) {
-            return (self.life.love == 0 && self.life.rest == 0).then_some(Action::Feed);
+            return (!self.traits.paused && self.life.love == 0 && self.life.rest == 0)
+                .then_some(Action::Feed);
         }
         if self.species == Species::Sheep && !self.sheared {
             if let Some(color) = dye(held) {
@@ -175,6 +185,20 @@ impl Animal {
                 }
             }
             Action::Mount => return self.mount(game, player, id),
+            Action::ToggleGrowth => {
+                self.traits.paused = !self.traits.paused;
+                self.life.feeds = self.life.feeds.wrapping_add(1);
+                consume(player);
+                self.sound(game, "eat");
+            }
+            Action::Ignite => {
+                self.traits.ignited = true;
+                self.fuse = 1;
+                game.emit(self.position, super::Kind::Sound("fuse"), -1);
+                if player.finite() {
+                    player.wear_tool(game, false);
+                }
+            }
             Action::Feed => {
                 if !self.feed(&game.terrain) {
                     return;

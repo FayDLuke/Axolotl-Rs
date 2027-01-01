@@ -21,7 +21,7 @@ pub(super) struct Life {
 
 impl Animal {
     pub(super) fn baby(&self) -> bool {
-        self.life.growth != 0
+        self.life.growth != 0 || self.traits.juvenile
     }
 
     pub(super) fn scale(&self) -> f32 {
@@ -33,10 +33,17 @@ impl Animal {
     }
 
     pub(super) fn height(&self) -> f32 {
-        self.species.height() * self.scale()
+        if self.traits.juvenile {
+            0.98
+        } else {
+            self.species.height() * self.scale()
+        }
     }
 
     pub(super) fn feed(&mut self, terrain: &Terrain) -> bool {
+        if self.traits.paused {
+            return false;
+        }
         if self.baby() {
             self.grow(terrain, self.life.growth.div_ceil(10));
             self.life.feeds = self.life.feeds.wrapping_add(1);
@@ -50,7 +57,7 @@ impl Animal {
     }
 
     pub(super) fn grow(&mut self, terrain: &Terrain, ticks: u16) {
-        if self.baby() {
+        if self.life.growth > 0 && !self.traits.paused {
             self.life.growth = self.life.growth.saturating_sub(ticks);
             // Wait for room rather than growing into a wall or low ceiling.
             if !self.baby() && !self.clear(terrain, self.position) {
@@ -95,7 +102,7 @@ pub(super) fn pair(game: &Game, animals: &mut BTreeMap<u32, Animal>) {
     let mut young = Vec::new();
     for (&id, a) in animals.iter_mut() {
         a.life.target = None;
-        if a.dying != 0 || !a.motion.active {
+        if a.dying != 0 || !a.motion.active || a.species.hostile() {
             continue;
         }
         if a.baby() {
@@ -162,6 +169,9 @@ pub(super) fn pair(game: &Game, animals: &mut BTreeMap<u32, Animal>) {
         }
         let mut child = Animal::new(kind, pos);
         child.life.growth = GROW;
+        child.traits.climate = animals[&if roll(2) == 0 { id } else { other }]
+            .traits
+            .climate;
         child.color = inherited(animals[&id].color, animals[&other].color);
         if !child.clear(&game.terrain, pos) {
             continue;

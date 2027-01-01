@@ -531,6 +531,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             initial = packets(await batch(rx))
             self.assertEqual(initial[0][0], pid)
             if pid == 0x0b:
+                if scenario == "animals":
+                    for (code, data), kind in zip(initial[1:], (b"cow", b"pig", b"chicken"), strict=True):
+                        self.assertEqual(code, 0xa5)
+                        self.assertIn(b"minecraft:" + kind, data)
+                        self.assertIn(b"minecraft:climate_variant", data)
+                        self.assertIn(b"minecraft:sound_variant", data)
                 start_game = BytesIO(initial[0][1])
                 read_uint(start_game)  # signed unique ID
                 actor = read_uint(start_game)
@@ -713,7 +719,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         for tag, value in [(38, 0.5), (53, 0.45), (54, 0.65)]:
                             self.assertEqual(stream.read(3), bytes([tag, 3, 3]))
                             self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], value)
-                        self.assertEqual(stream.read(), bytes(4))
+                        self.check_farm_properties(stream, b"minecraft:cow")
                 elif pid == 0x1b:
                     target = read_uint(stream)
                     event = stream.read(1)[0]
@@ -977,6 +983,17 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         hurt = True
             self.assertEqual(hurt, name == "lava")
 
+    def check_farm_properties(self, stream, name):
+        if name == b"minecraft:sheep":
+            self.assertEqual(stream.read(), bytes(4))
+            return
+        self.assertEqual(read_uint(stream), 2)
+        self.assertEqual(read_uint(stream), 0)
+        self.assertEqual(read_uint(stream), 0)  # temperate plains
+        self.assertEqual(read_uint(stream), 1)
+        self.assertIn(read_uint(stream), (0, 2, 4) if name == b"minecraft:pig" else (0, 2))
+        self.assertEqual(stream.read(), bytes(3))
+
     async def passive_animals(self, proc, reliable, rx, actor):
         # Verify AddActor data independently of the Rust world and serializer.
         proc.stdin.write(b"give Interop bucket 1\nsummon cow 0.5 4 2.5\n"
@@ -1011,7 +1028,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     pass
                 if hp == 8:
                     self.assertEqual(stream.read(3), bytes([3, 0, 0]))
-                    self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 15))
+                    self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 12, 15))
                 self.assertEqual(stream.read(3), bytes([38, 3, 3]))
                 self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], 1)
                 self.assertEqual(stream.read(3), bytes([53, 3, 3]))
@@ -1019,7 +1036,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stream.read(3), bytes([54, 3, 3]))
                 height = 0.9 if name == b"minecraft:pig" else 1.3
                 self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], height)
-                self.assertEqual(stream.read(), bytes(4))
+                self.check_farm_properties(stream, name)
 
         def use(target, action, stack):
             header = bytes([0x1e, 0, 0, 3, 0]) + uint(target) + bytes([action * 2, 0, 0])

@@ -27,6 +27,12 @@ impl Snapshot {
     pub(in crate::bedrock::terrain) fn contains(&self, key: Coords) -> bool {
         self.columns.contains_key(&key)
     }
+    pub(in crate::bedrock::terrain) fn biome_at(&self, pos: Pos) -> i32 {
+        self.columns
+            .get(&coords(pos))
+            .map_or(1, |c| c.biome_at(pos))
+    }
+
     pub(in crate::bedrock::terrain) fn get(&self, pos: Pos) -> i32 {
         if !(-64..320).contains(&pos[1]) {
             return AIR;

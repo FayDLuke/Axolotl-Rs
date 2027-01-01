@@ -339,10 +339,13 @@ fn animal_file_round_trip_rejects_corruption_and_skips_dying() -> anyhow::Result
         let mut iter = pool.values_mut();
         let pig = iter.next().unwrap();
         pig.saddled = true;
+        pig.traits.climate = 2;
+        pig.traits.voice = 2;
         pig.life.rest = 300;
         pig.health = 7.;
         pig.fire = 45;
         let sheep = iter.next().unwrap();
+        sheep.traits.paused = true;
         sheep.life.growth = 13000;
         sheep.color = 4;
         iter.next().unwrap().dying = 5;
@@ -356,8 +359,10 @@ fn animal_file_round_trip_rejects_corruption_and_skips_dying() -> anyhow::Result
         let pig = pool.values().next().unwrap();
         assert_eq!(pig.position, [0.5, 4., 2.5]);
         assert!(pig.saddled && pig.seat.rider.is_none());
+        assert_eq!((pig.traits.climate, pig.traits.voice), (2, 2));
         assert_eq!((pig.life.rest, pig.health, pig.fire), (300, 7., 45));
         let sheep = pool.values().last().unwrap();
+        assert!(sheep.traits.paused);
         assert_eq!((sheep.life.growth, sheep.color), (13000, 4));
         pool.clear();
     }
@@ -390,7 +395,10 @@ fn natural_herds_respect_daylight_player_distance_and_toggle() -> anyhow::Result
         game.spawn_herd(&mut animals, &players);
         assert_eq!(!animals.is_empty(), spawn);
     }
-    assert!((2..=4).contains(&animals.len()));
+    assert!((1..=4).contains(&animals.len()));
+    if animals.len() == 1 {
+        assert_eq!(animals.values().next().unwrap().species, Species::Pig);
+    }
     for a in animals.values() {
         let [x, y, z] = a.position;
         assert_eq!(y, 4.);
@@ -703,7 +711,7 @@ fn fences_cannot_be_placed_through_an_animal_above_the_block() -> anyhow::Result
 fn chickens_lay_eggs_and_hatch_as_babies() -> anyhow::Result<()> {
     let g = setup()?;
     g.summon(None, "chicken 1 4 1").unwrap();
-    g.hatch([2.5, 4., 1.5]);
+    g.hatch([2.5, 4., 1.5], 0);
     {
         let mut animals = g.animals.actors.lock().unwrap();
         assert_eq!(animals.len(), 2);
@@ -1092,5 +1100,301 @@ fn chasing_monster_cannot_redirect_a_hit_toward_the_attacker() -> anyhow::Result
     let a = pool.values().next().unwrap();
     assert_eq!(a.motion.steering.hit_id, 1);
     assert!(a.position[2] > 2.75 && a.position[1] > 4.);
+    Ok(())
+}
+
+// BDS measurements captured by tests/mob_probe in a separate test world.
+#[derive(serde::Deserialize)]
+struct Measurement {
+    name: String,
+    baby: bool,
+    hp: f32,
+    width: f32,
+    height: f32,
+    movement: f32,
+}
+
+fn compare_measurements(baby: bool) {
+    let mut seen = std::collections::HashSet::new();
+    let data = include_str!("../../../tests/bedrock_mobs_1_26_70_3.jsonl");
+    for line in data.lines() {
+        let row: Measurement = serde_json::from_str(line).unwrap();
+        if row.baby != baby {
+            continue;
+        }
+        let kind = Species::egg_type(&format!("{}_spawn_egg", row.name)).unwrap();
+        let mut a = Animal::new(kind, [0.5, 4., 0.5]);
+        if baby {
+            if kind.zombie() {
+                a.traits.juvenile = true;
+            } else {
+                a.life.growth = life::GROW;
+            }
+        }
+        assert_eq!(a.baby(), baby);
+        assert!(seen.insert(kind.name()));
+        assert_eq!(
+            (a.health, a.radius() * 2., a.height(), a.movement()),
+            (row.hp, row.width, row.height, row.movement),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(seen.len(), if baby { 7 } else { 12 });
+}
+
+#[test]
+fn bedrock_12670_adult_attributes_and_collision_boxes() {
+    compare_measurements(false);
+}
+
+#[test]
+fn bedrock_12670_child_attributes_and_collision_boxes() {
+    compare_measurements(true);
+}
+
+#[test]
+fn farm_variants_grazing_and_paused_growth() -> anyhow::Result<()> {
+    let g = setup()?;
+    for (zone, colors) in [
+        (0, [0, 15, 8, 7, 12, 6]),
+        (1, [12, 7, 8, 0, 15, 6]),
+        (2, [15, 8, 7, 0, 12, 6]),
+    ] {
+        assert_eq!(
+            [81835, 81836, 86836, 91836, 96836, 99836].map(|n| behavior::wool(zone, n)),
+            colors
+        );
+        let mut hen = Animal::new(Species::Chicken, [0.5, 4., 2.5]);
+        hen.traits.climate = zone;
+        assert_eq!(hen.egg(), ["egg", "brown_egg", "blue_egg"][zone as usize]);
+    }
+    assert!(Species::Chicken.likes(Some("minecraft:pitcher_pod")));
+    g.targeted(None, "give", "Alice golden_dandelion 8");
+    let mut players = g.players.lock().unwrap();
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    for kind in PASSIVE {
+        let mut a = Animal::new(kind, [0.5, 4., 2.5]);
+        a.life.growth = 200;
+        a.interact(&g, p, 1);
+        a.age(&g.terrain);
+        assert!(a.traits.paused);
+        assert_eq!(a.life.growth, 200);
+        a.interact(&g, p, 1);
+        a.age(&g.terrain);
+        assert_eq!(a.life.growth, 199);
+    }
+    let grass = Item::by_name("short_grass").unwrap().block as i32;
+    let mut a = Animal::new(Species::Sheep, [0.5, 4., 2.5]);
+    assert!(g.terrain.change([0, 4, 2], AIR, grass));
+    a.sheared = true;
+    a.motion.grazing = 1;
+    a.step(&g, &players);
+    assert!(!a.sheared);
+    assert_eq!(g.terrain.get([0, 4, 2]), AIR);
+    assert_eq!(g.terrain.get([0, 3, 2]), crate::bedrock::world::GRASS_BLOCK);
+    Ok(())
+}
+
+#[test]
+fn underwater_and_powder_snow_conversions_keep_age_and_gear() -> anyhow::Result<()> {
+    let g = setup()?;
+    pool(&g, "water", 1, 3);
+    let mut a = Animal::new(Species::Husk, [0.5, 1., 0.5]);
+    a.traits.juvenile = true;
+    a.tick_contact(&g);
+    for _ in 0..599 {
+        a.environment(&g);
+    }
+    a.motion.contact = Default::default();
+    a.environment(&g);
+    assert_eq!(a.traits.conversion, 0);
+    a.tick_contact(&g);
+    for target in [Species::Zombie, Species::Drowned] {
+        for _ in 0..899 {
+            a.environment(&g);
+        }
+        assert_ne!(a.species, target);
+        a.environment(&g);
+        assert_eq!(a.species, target);
+        assert!(a.baby());
+        assert_eq!(a.monster_xp(), 12);
+    }
+    let snow = crate::bedrock::states::first("powder_snow").unwrap();
+    assert!(g.terrain.change([3, 4, 0], AIR, snow));
+    a.trident = true;
+    a.position = [3.5, 4., 0.5];
+    for _ in 0..440 {
+        a.environment(&g);
+    }
+    assert_eq!(a.species, Species::Zombie);
+    assert_eq!(a.weapon(), Some("trident"));
+    let mut skeleton = Animal::new(Species::Skeleton, a.position);
+    for _ in 0..399 {
+        skeleton.environment(&g);
+    }
+    assert_eq!(skeleton.species, Species::Skeleton);
+    skeleton.environment(&g);
+    assert_eq!(skeleton.species, Species::Stray);
+    Ok(())
+}
+
+#[test]
+fn both_spiders_climb_solid_walls_and_obey_ceilings() -> anyhow::Result<()> {
+    let g = setup()?;
+    let players = g.players.lock().unwrap();
+    for x in -2..=2 {
+        for y in 4..=6 {
+            assert!(g.terrain.change([x, y, 1], AIR, DIRT));
+        }
+    }
+    for kind in [Species::Spider, Species::CaveSpider] {
+        let mut a = Animal::new(kind, [0.5, 4., 3.5]);
+        a.motion.goal = Some([0.5, 7., 0.5]);
+        a.motion.speed = 0.12;
+        let mut climbed = false;
+        let mut crossed = false;
+        for _ in 0..48 {
+            a.step(&g, &players);
+            climbed |= a.motion.climbing;
+            crossed |= a.position[1] >= 7. && a.position[2] < 2.;
+            assert!(a.clear(&g.terrain, a.position));
+        }
+        assert!(
+            climbed && crossed && a.position[2] < 2.,
+            "{kind:?} {:?}",
+            a.position
+        );
+        let mut blocked = Animal::new(kind, [0.5, 4., 3.5]);
+        blocked.motion.goal = Some([0.5, 7., 0.5]);
+        blocked.motion.speed = 0.12;
+        assert!(g.terrain.change([0, 6, 2], AIR, DIRT));
+        for _ in 0..50 {
+            blocked.step(&g, &players);
+        }
+        assert!(blocked.position[1] + blocked.height() <= 6.);
+        assert!(g.terrain.change([0, 6, 2], DIRT, AIR));
+    }
+    Ok(())
+}
+
+#[test]
+fn forced_creeper_ignition_needs_no_target_and_wears_flint() -> anyhow::Result<()> {
+    let g = setup()?;
+    g.targeted(None, "give", "Alice flint_and_steel");
+    let mut players = g.players.lock().unwrap();
+    let mut a = Animal::new(Species::Creeper, [0.5, 4., 2.5]);
+    let p = players.get_mut(&Uuid::nil()).unwrap();
+    let hand = p.inventory.hand();
+    a.interact(&g, p, 1);
+    assert!(a.traits.ignited);
+    assert_ne!(p.inventory.hand(), hand);
+    p.mode = GameMode::Creative;
+    let env = *g.terrain.environment.lock().unwrap();
+    for _ in 1..29 {
+        assert!(a.hunt(&g, &mut players, env, 1).is_none());
+    }
+    assert!(matches!(
+        a.hunt(&g, &mut players, env, 1),
+        Some(hostile::Attack::Blast(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn bedrock_target_ranges_and_monster_attack_modes() -> anyhow::Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    let mut env = *g.terrain.environment.lock().unwrap();
+    for kind in [Species::Zombie, Species::Husk] {
+        let mut a = Animal::new(kind, [0.5, 4., 35.5]);
+        a.hunt(&g, &mut players, env, 1);
+        assert!(a.motion.target.is_some());
+        a.position[2] += 0.1;
+        a.hunt(&g, &mut players, env, 1);
+        assert!(a.motion.target.is_none());
+    }
+    let mut drowned = Animal::new(Species::Drowned, [0.5, 4., 6.5]);
+    drowned.trident = true;
+    assert!(drowned.hunt(&g, &mut players, env, 1).is_none());
+    assert!(drowned.motion.target.is_none());
+    env.time = 15000;
+    assert!(matches!(
+        drowned.hunt(&g, &mut players, env, 1),
+        Some(hostile::Attack::Shot(..))
+    ));
+    for kind in [Species::Skeleton, Species::Stray] {
+        for (difficulty, delay) in [(1, 60), (2, 60), (3, 40)] {
+            env.difficulty = difficulty;
+            let mut a = Animal::new(kind, [0.5, 4., 6.5]);
+            assert!(a.hunt(&g, &mut players, env, 1).is_some());
+            assert_eq!(a.motion.attack_delay, delay);
+            a.motion.attack_delay = 0;
+            a.motion.contact.submerged = true;
+            assert!(a.hunt(&g, &mut players, env, 1).is_none());
+            assert!(a.motion.speed > 0.);
+        }
+    }
+    let mut a = Animal::new(Species::Creeper, [0.5, 4., 3.1]);
+    for (z, fuse) in [(3.1, 0), (3., 1), (6.5, 2), (6.6, 1)] {
+        a.position[2] = z;
+        a.hunt(&g, &mut players, env, 1);
+        assert_eq!(a.fuse, fuse);
+    }
+    Ok(())
+}
+
+#[test]
+fn light_blocks_dark_spawns_and_distant_natural_monsters_despawn() -> anyhow::Result<()> {
+    let g = setup()?;
+    let players = g.players.lock().unwrap();
+    let torch = crate::bedrock::states::first("torch").unwrap();
+    assert!(g.terrain.change([0, 4, 0], AIR, torch));
+    assert!(spawning::lit(&g.terrain, [0, 4, 6]));
+    assert!(!spawning::lit(&g.terrain, [0, 4, 7]));
+    let mut mob = Animal::new(Species::Zombie, [0.5, 4., 129.5]);
+    assert!(!mob.despawn(&players));
+    mob.traits.natural = true;
+    assert!(mob.despawn(&players));
+    mob.position[2] = 0.5;
+    assert!(!mob.despawn(&players));
+    Ok(())
+}
+
+#[test]
+fn egg_configured_spawners_persist_wait_and_stop_when_broken() -> anyhow::Result<()> {
+    let mut game = setup()?;
+    let dir = std::env::temp_dir().join(format!("mob-spawner-{}", getrandom::u64().unwrap()));
+    std::fs::create_dir(&dir)?;
+    game.animals.attach(&dir, &game.next_actor)?;
+    let pos = [0, 4, 4];
+    let block = Item::by_name("mob_spawner").unwrap().block as i32;
+    assert!(game.terrain.change(pos, AIR, block));
+    assert!(!game.configure_spawner(pos, "cave_spider"));
+    assert!(game.configure_spawner(pos, "cave_spider_spawn_egg"));
+    game.save()?;
+    let mut restored = Animals::default();
+    restored.attach(&dir, &game.next_actor)?;
+    game.animals = restored;
+    let mut players = game.players.lock().unwrap();
+    game.terrain.environment.lock().unwrap().time = 15000;
+    players.get_mut(&Uuid::nil()).unwrap().mode = GameMode::Spectator;
+    game.tick_animals(&mut players);
+    assert_eq!(game.animals.spawners.lock().unwrap()[&pos].delay, 20);
+    players.get_mut(&Uuid::nil()).unwrap().mode = GameMode::Survival;
+    for _ in 0..20 {
+        game.tick_animals(&mut players);
+    }
+    assert!((200..=800).contains(&game.animals.spawners.lock().unwrap()[&pos].delay));
+    assert!(game
+        .animals
+        .actors
+        .lock()
+        .unwrap()
+        .values()
+        .all(|a| a.species == Species::CaveSpider));
+    assert!(game.terrain.change(pos, block, AIR));
+    game.tick_animals(&mut players);
+    assert!(game.animals.spawners.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

@@ -286,34 +286,37 @@ Operator bisa menjalankan perintah berikut di chat. Gunakan area datar dan koson
 |---|---:|---|---|
 | Cow | 10 | `wheat` | Perah dengan `bucket`. Drop 1–3 beef dan 0–2 leather. |
 | Sheep | 8 | `wheat` | Warnai dengan salah satu dari 16 dye. Gunakan `shears` untuk mendapat 1–3 wol sesuai warna. Drop 1–2 mutton dan satu wol jika belum dicukur. |
-| Chicken | 4 | `wheat_seeds`, `beetroot_seeds`, `pumpkin_seeds`, `melon_seeds`, `torchflower_seeds` | Bertelur setiap 5–10 menit aktif. Telur yang dilempar bisa menetas. |
+| Chicken | 4 | `wheat_seeds`, `beetroot_seeds`, `pumpkin_seeds`, `melon_seeds`, `torchflower_seeds`, `pitcher_pod` | Bertelur setiap 5–10 menit aktif. Ayam iklim hangat menghasilkan telur cokelat dan ayam iklim dingin menghasilkan telur biru. Telur yang dilempar bisa menetas. |
 | Pig | 10 | `carrot`, `potato`, `beetroot` | Pasang `saddle` untuk naik. Gunakan `shears` untuk mengambil pelana saat babi tidak ditunggangi. Drop 1–3 porkchop dan pelana jika terpasang. |
 
 **Mencoba perkembangbiakan.** Panggil dua hewan sejenis di tanah terbuka. Beri masing-masing satu makanan, misalnya dengan `/give @s wheat 3` untuk dua sapi. Hati muncul selama maksimal 30 detik. Pasangan dalam jarak 16 blok saling mendekat. Setelah sekitar 10 detik bersama, jika jaraknya maksimal dua blok dan jalurnya bebas, lahir satu anak dan muncul 1–7 XP. Induk perlu menunggu satu menit sebelum bisa diberi makan lagi.
 
-Anak berukuran setengah, mengikuti hewan dewasa sejenis dan tumbuh dalam 20 menit simulasi aktif pada 20 TPS. Satu makanan memangkas 10% sisa waktu. Anak tidak menjatuhkan daging, wol atau XP dan belum bisa diperah, dicukur atau dipasangi pelana. Warna anak domba mengikuti kombinasi warna induk jika ada, misalnya merah dan biru menghasilkan ungu. Jika tidak ada kombinasi, salah satu warna induk dipilih acak.
+Anak berukuran setengah, mengikuti hewan dewasa sejenis dan tumbuh dalam 20 menit simulasi aktif pada 20 TPS. Satu makanan memangkas 10% sisa waktu. Gunakan `golden_dandelion` pada anak untuk menjeda pertumbuhan dan gunakan lagi untuk melanjutkan. Anak tidak menjatuhkan daging, wol atau XP dan belum bisa diperah, dicukur atau dipasangi pelana. Warna anak domba mengikuti kombinasi warna induk jika ada, misalnya merah dan biru menghasilkan ungu. Jika tidak ada kombinasi, salah satu warna induk dipilih acak.
 
-**Interaksi.** Pegang makanan dalam jarak delapan blok untuk memancing hewan. Pakai `lead` untuk menuntun dan tangan kosong untuk melepas. Tali putus jika jarak lebih dari sepuluh blok. Domba yang makan rumput menumbuhkan wolnya kembali, dan anak domba mendapat percepatan pertumbuhan. Untuk menunggang babi, pasang pelana lalu interaksi lagi. Pegang `carrot_on_a_stick` untuk mengarahkan babi dan gunakan item di udara untuk memacu. Turun dengan tombol turun atau jongkok.
+**Interaksi.** Pegang makanan dalam jarak sepuluh blok untuk memancing hewan. Pakai `lead` untuk menuntun dan tangan kosong untuk melepas. Tali putus jika jarak lebih dari sepuluh blok. Domba yang makan rumput menumbuhkan wolnya kembali, dan anak domba mendapat percepatan pertumbuhan. Untuk menunggang babi, pasang pelana lalu interaksi lagi. Pegang `carrot_on_a_stick` untuk mengarahkan babi dan gunakan item di udara untuk memacu. Turun dengan tombol turun atau jongkok.
 
 **Kandang.** Cow, Sheep dan Pig bisa memutari pagar saat mengikuti makanan. Coba buat kandang di permukaan datar dengan satu celah selebar satu blok. Pegang makanan di luar kandang dan sisakan ruang bebas di atas jalur. Hewan juga bisa menghindari jurang dan melewati undakan setinggi satu blok. Pencarian rute punya [batas jarak dan bentuk tabrakan](POWERNUKKITX.md#navigasi-cow-sheep-dan-pig).
 
 **Air dan lava.** Kaki mob masuk ke cairan sesuai tinggi permukaannya. Arus dan hambatan cairan memengaruhi gerak serta dorongan saat dipukul. Hewan bisa mengapung, mencari tepian dan tenggelam jika kepalanya terjebak di bawah air. Air memadamkan api. Mob menghindari lava saat memilih jalan, tetapi masih bisa terdorong masuk, terbakar dan kehilangan HP.
 
-**Mob bermusuhan.** Di luar Peaceful, coba perintah berikut sebagai operator atau gunakan spawn egg. Monster mengejar pemain Survival dan Adventure dalam jarak 16 blok. Uji ledakan Creeper di salinan world atau gunakan `mob-griefing=false` untuk melindungi blok.
+**Mob bermusuhan.** Coba perintah berikut di luar Peaceful. Pakai Survival atau Adventure agar monster bisa memilih pemain sebagai target. Jarak deteksi awal mencapai 35 blok untuk Zombie dan Husk, 20 untuk Drowned dan 16 untuk monster lain. Gunakan salinan world atau `mob-griefing=false` saat menguji Creeper.
 
 | Perintah | Perilaku yang bisa diuji |
 |---|---|
-| `/summon skeleton ~ ~ ~8` | Menembakkan panah jika jalur ke pemain terbuka. |
-| `/summon stray ~ ~ ~8` | Panah memberi Slowness. |
-| `/summon cave_spider ~ ~ ~4` | Gigitan memberi Poison di Normal dan Hard. Seperti Spider, netral pada siang hari sampai diserang. |
-| `/summon creeper ~ ~ ~4` | Memulai hitung mundur 1,5 detik pada jarak tiga blok. Menjauh lebih dari tujuh blok membatalkannya secara bertahap. |
-| `/summon drowned ~ ~ ~4` | Mengikuti kedalaman pemain di air. Sekitar 15% membawa dan melempar trisula. |
+| `/summon zombie ~ ~ ~8` | Terbakar saat terkena sinar matahari. Rendam kepala selama 30 detik untuk memulai perubahan menjadi Drowned yang memakan waktu 15 detik lagi. |
+| `/summon husk ~ ~ ~4` | Kebal matahari. Serangan memberi Hunger selama 30 detik. Jika terendam, berubah menjadi Zombie dengan waktu yang sama. |
+| `/summon skeleton ~ ~ ~8` | Menembak setiap 3 detik, atau 2 detik di Hard. Bertarung jarak dekat saat terendam. Berubah menjadi Stray di powder snow setelah 20 detik. |
+| `/summon stray ~ ~ ~8` | Panah dan pukulan saat terendam memberi Slowness. |
+| `/summon spider ~ ~ ~4` | Coba di tempat gelap. Spider melompat ke arah target dan memanjat saat menabrak dinding. |
+| `/summon cave_spider ~ ~ ~4` | Bisa memanjat. Gigitan memberi Poison selama 7 detik di Normal dan 15 detik di Hard. |
+| `/summon creeper ~ ~ ~4` | Memulai hitung mundur 1,5 detik pada jarak 2,5 blok. Menjauh lebih dari 6 blok membatalkannya secara bertahap. Sumbu yang dinyalakan dengan flint and steel tetap menyala. |
+| `/summon drowned ~ ~ ~4` | Mengikuti pemain di air. Pada siang hari mengabaikan pemain di darat sampai diserang. Peluang membawa trisula 25 dari 400. |
 
-Dengan `spawn-monsters=true`, server mencoba memunculkan Zombie, Spider, Skeleton dan Creeper pada rumput terbuka di malam hari serta Drowned di air sedalam minimal dua blok. Husk, Stray dan Cave Spider masih membutuhkan perintah atau spawn egg. Peaceful menghapus monster. Zombie terbakar di bawah matahari dan Husk memberi Hunger.
+**Spawn dan spawner.** Dengan `spawn-monsters=true`, server mencoba memunculkan monster di malam hari. Pemilihan kelompok memperhitungkan biome, termasuk Husk di gurun, Stray di wilayah beku dan Drowned di perairan sungai atau laut. Peaceful menghapus monster. Gunakan spawn egg pada `mob_spawner` untuk memilih salah satu dari 12 jenis. Spawner aktif jika pemain non-spectator berada dalam 16 blok. Spawner memiliki jadwal terpisah dari spawn alami. Batas saat ini 256 spawner terkonfigurasi per world dan enam mob sejenis di sekitar tiap spawner.
 
 **Dunia dan penyimpanan.** Di `server.properties`, `spawn-animals=true` mengaktifkan percobaan spawn kawanan di rumput terbuka pada siang hari setiap 20 detik simulasi dengan pemain. Jarak minimal dari pemain aktif non-spectator adalah 24 blok. Target populasi sekitar pemain adalah 12. Spawn alami berhenti saat jumlah hewan mencapai 40. Batas keseluruhan 64 termasuk anak dan hasil perintah. `mob-griefing=false` mempertahankan blok rumput saat domba makan. Kedua properti bernilai true secara bawaan.
 
-Gerakan dan pertumbuhan aktif dalam 64 blok pada sumbu X dan Z dari pemain. Hewan mengikuti autosave, `save-all` dan `stop`. Cadangkan seluruh direktori world, termasuk `worlds/<level-name>/axolotl-animals.json`. File tersebut menyimpan posisi, arah, HP, api, waktu tumbuh, waktu kawin, pelana, warna dan status wol. ID jaringan, penunggang, tali dan rute berjalan hanya berlaku selama sesi. Data rusak atau versi yang tidak dikenali menghentikan pemuatan agar data lama tidak tertimpa.
+Gerakan dan pertumbuhan aktif dalam 64 blok pada sumbu X dan Z dari pemain. Hewan mengikuti autosave, `save-all` dan `stop`. Cadangkan seluruh direktori world, termasuk `worlds/<level-name>/axolotl-animals.json`. File tersebut menyimpan posisi, arah, HP, api, waktu tumbuh, waktu kawin, pelana, warna, status wol, varian, perlengkapan monster, kemajuan transformasi dan spawner terkonfigurasi. Versi server lama bisa menolak file yang disimpan versi ini. ID jaringan, penunggang, tali dan rute berjalan hanya berlaku selama sesi. Data rusak atau versi yang tidak dikenali menghentikan pemuatan agar data lama tidak tertimpa.
 
 **Pertarungan.** `pvp=off` tetap mengizinkan serangan terhadap hewan. Hewan dewasa yang baru dipukul pemain bisa menjatuhkan 1–3 XP saat mati. Fire Aspect membakar hewan dan menghasilkan daging matang bila hewan mati saat terbakar. Looting dapat menambah daging dan kulit.
 

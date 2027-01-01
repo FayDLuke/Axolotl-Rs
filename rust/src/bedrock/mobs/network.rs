@@ -4,10 +4,13 @@ use crate::bedrock::{wire::Packet, world::View};
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(in crate::bedrock) struct Visible(HashMap<u32, Snapshot>);
+pub(in crate::bedrock) struct Visible(HashMap<u32, Snapshot>, HashMap<super::Pos, Species>);
 
 #[derive(Clone, Copy)]
 struct Snapshot {
+    species: Species,
+    climbing: bool,
+    armor: u8,
     position: Point,
     rotation: [u8; 3],
     hit_id: u32,
@@ -28,6 +31,9 @@ struct Snapshot {
 impl Animal {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            species: self.species,
+            climbing: self.motion.climbing,
+            armor: self.traits.gear.mask(),
             position: self.position,
             rotation: [
                 self.motion.steering.pitch,
@@ -62,6 +68,8 @@ impl Animal {
         p.raw(&[0, 7, 7]); // FLAGS, duplicated type tag
         let flags = u64::from(self.fire > 0)
             | (u64::from(self.fuse > 0) << 10)
+            | (u64::from(self.species.spider()) << 19)
+            | (u64::from(self.motion.climbing) << 18)
             | (u64::from(self.holder.is_some()) << 30)
             | (1u64 << 35)
             | (1 << 48)
@@ -81,13 +89,29 @@ impl Animal {
         p.raw(&[38, 3, 3]);
         p.float(self.scale());
         p.raw(&[53, 3, 3]);
-        p.float(2. * self.species.radius() * self.scale());
+        p.float(2. * self.radius());
         p.raw(&[54, 3, 3]);
         p.float(self.height());
         if self.species == Species::Creeper {
             p.raw(&[55, 2, 2]);
             p.int(i32::from(self.fuse));
         }
+    }
+
+    fn properties(&self, p: &mut Packet) {
+        if self.species.voices() > 1 {
+            p.uint(2);
+            for (index, value) in [self.traits.climate, self.traits.voice]
+                .into_iter()
+                .enumerate()
+            {
+                p.uint(index as u32);
+                p.int(i32::from(value));
+            }
+        } else {
+            p.uint(0);
+        }
+        p.uint(0);
     }
 
     fn spawn(&self, id: u32) -> Packet {
@@ -109,7 +133,8 @@ impl Animal {
         p.float(self.health);
         p.float(self.species.health());
         self.metadata(&mut p, false);
-        p.raw(&[0; 4]); // property lists, entity links, passenger flag
+        self.properties(&mut p);
+        p.raw(&[0; 2]); // entity links and passenger flag
         p
     }
 
@@ -144,9 +169,22 @@ impl Visible {
         view: &View,
         out: &mut Vec<Packet>,
     ) {
+        {
+            let spawners = pool.spawners.lock().unwrap();
+            self.1
+                .retain(|pos, _| view.contains(*pos) && spawners.contains_key(pos));
+            for s in spawners.values() {
+                if view.contains(s.pos) && self.1.insert(s.pos, s.species) != Some(s.species) {
+                    out.push(s.packet());
+                }
+            }
+        }
         let animals = pool.actors.lock().unwrap();
         self.0.retain(|&id, snapshot| {
-            if animals.get(&id).is_some_and(|a| view.contains(a.block())) {
+            if animals
+                .get(&id)
+                .is_some_and(|a| view.contains(a.block()) && snapshot.species == a.species)
+            {
                 return true;
             }
             if let Some(actor) = snapshot.rider {
@@ -164,22 +202,33 @@ impl Visible {
             let now = a.snapshot();
             let Some(old) = self.0.insert(id, now) else {
                 out.push(a.spawn(id));
-                if a.species.archer() || a.trident {
+                if let Some(name) = a.weapon() {
                     use crate::bedrock::inventory::{Hand, Item, Stack};
                     let weapon = Hand {
                         slot: 0,
-                        stack: Stack::loose(
-                            Item::by_name(if a.trident { "trident" } else { "bow" }).unwrap(),
-                            1,
-                        ),
+                        stack: Stack::loose(Item::by_name(name).unwrap(), 1),
                     };
                     out.push(weapon.equipment(id));
+                }
+                if now.armor != 0 {
+                    out.push(a.traits.gear.packet(id));
+                }
+                if a.traits.shell {
+                    use crate::bedrock::inventory::{Item, Stack};
+                    let mut offhand = Packet::new(0x1f);
+                    offhand.uint(id);
+                    Stack::loose(Item::by_name("nautilus_shell").unwrap(), 1).write(&mut offhand);
+                    offhand.raw(&[0, 0, 119]);
+                    out.push(offhand);
                 }
                 if let Some(actor) = now.rider {
                     out.push(super::riding::link(id, actor, true));
                 }
                 continue;
             };
+            if old.armor != now.armor {
+                out.push(a.traits.gear.packet(id));
+            }
             if old.rider != now.rider {
                 if let Some(actor) = old.rider {
                     out.push(super::riding::link(id, actor, false));
@@ -216,7 +265,8 @@ impl Visible {
             if old.baby && !now.baby {
                 out.push(event(id, 76));
             }
-            if old.holder != now.holder
+            if old.climbing != now.climbing
+                || old.holder != now.holder
                 || (old.fuse != now.fuse && (old.fuse == 0 || now.fuse % 5 == 0))
                 || old.burning != now.burning
                 || old.sheared != now.sheared
@@ -228,7 +278,8 @@ impl Visible {
                 let mut p = Packet::new(0x27);
                 p.uint(id);
                 a.metadata(&mut p, old.holder.is_some());
-                p.raw(&[0; 3]);
+                a.properties(&mut p);
+                p.uint(0);
                 out.push(p);
             }
             if old.position != now.position
@@ -246,4 +297,48 @@ impl Visible {
             }
         }
     }
+}
+
+// Network little-endian NBT. Property indices in AddActor/SetActorData are
+// positional and must agree with SyncActorProperty for each entity type.
+pub(in crate::bedrock) fn property_definitions() -> [Packet; 3] {
+    [Species::Cow, Species::Pig, Species::Chicken].map(|kind| {
+        let voices: &[&str] = match kind {
+            Species::Pig => &["default", "big", "mini"],
+            Species::Chicken => &["default", "picky"],
+            _ => &["default", "moody"],
+        };
+        let mut p = Packet::new(0xa5);
+        p.raw(&[10, 0, 9]);
+        p.string("properties");
+        p.raw(&[10]);
+        p.int(2);
+        for (name, values) in [
+            (
+                "minecraft:climate_variant",
+                &["temperate", "warm", "cold"][..],
+            ),
+            ("minecraft:sound_variant", voices),
+        ] {
+            p.raw(&[8]);
+            p.string("name");
+            p.string(name);
+            p.raw(&[3]);
+            p.string("type");
+            p.int(3);
+            p.raw(&[9]);
+            p.string("enum");
+            p.raw(&[8]);
+            p.int(values.len() as i32);
+            for v in values {
+                p.string(v);
+            }
+            p.raw(&[0]);
+        }
+        p.raw(&[8]);
+        p.string("type");
+        p.string(kind.name());
+        p.raw(&[0]);
+        p
+    })
 }

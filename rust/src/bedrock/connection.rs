@@ -245,9 +245,9 @@ async fn play(
     // transport receipt between batches or before reading RequestChunkRadius.
     let initial = async {
         channel.send(world::BEFORE).await?;
-        channel
-            .send(&wire::encode(&[session.start_game()])?)
-            .await?;
+        let mut start = vec![session.start_game()];
+        start.extend(super::mobs::property_definitions());
+        channel.send(&wire::encode(&start)?).await?;
         channel.send(world::AFTER).await?;
         channel.send(&wire::encode(&session.initial())?).await
     };

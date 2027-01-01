@@ -149,6 +149,19 @@ impl Column {
     pub(super) fn complete(&self) -> bool {
         self.biomes.len() == 24
     }
+    pub(super) fn biome_at(&self, pos: Pos) -> i32 {
+        // A repeated section inherits the most recent explicit palette.
+        let section = ((pos[1].clamp(-64, 319) + 64) >> 4) as usize;
+        self.biomes[..=section]
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .map_or(1, |palette| {
+                palette.get(super::super::super::index(pos) as usize)
+            })
+    }
+
     pub(super) fn get(&self, pos: Pos) -> i32 {
         self.layers.get(&(pos[1] >> 4)).map_or(AIR, |layers| {
             layers[0].get(super::super::super::index(pos) as usize)

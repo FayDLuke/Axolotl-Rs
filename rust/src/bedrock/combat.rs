@@ -192,7 +192,7 @@ impl Game {
 }
 
 impl Slot {
-    fn push_from(&self, from: Pose, level: u8) {
+    pub(super) fn push_from(&self, from: Pose, level: u8) {
         if let Some(packet) = knockback(self.actor, from, self.pose, level) {
             let _ = self.inbox.lock().unwrap().deliver(packet, false);
         }

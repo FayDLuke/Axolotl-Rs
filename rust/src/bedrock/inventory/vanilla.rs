@@ -39,7 +39,7 @@ impl Item {
     pub(super) fn vanilla(name: &str) -> Option<Self> {
         VANILLA.names.get(name).copied()
     }
-    pub(super) fn vanilla_name(self) -> Option<&'static str> {
+    pub(in crate::bedrock) fn vanilla_name(self) -> Option<&'static str> {
         VANILLA.ids.get(&self.id).map(|entry| entry.0)
     }
     pub(super) fn vanilla_limit(self) -> u8 {

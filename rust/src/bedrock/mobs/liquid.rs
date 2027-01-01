@@ -8,14 +8,14 @@ use crate::bedrock::{
 };
 
 pub(super) fn passable(id: i32) -> bool {
-    id == AIR || fluids::liquid(id).is_some()
+    id == AIR || fluids::liquid(id).is_some() || super::spawning::thin(id)
 }
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Contact {
     pub kind: Option<Fluid>,
     surface: f32,
-    submerged: bool,
+    pub(super) submerged: bool,
 }
 
 impl Contact {
@@ -31,7 +31,7 @@ impl Contact {
 impl Animal {
     pub(super) fn contact(&self, terrain: &Terrain) -> Contact {
         let [x, y, z] = self.position;
-        let half = self.species.radius() * self.scale();
+        let half = self.radius();
         let eye = y + self.height() * 0.85;
         let range = |v: f32| (v - half).floor() as i32..=(v + half - 0.0001).floor() as i32;
         let mut contact = Contact::default();
@@ -73,6 +73,15 @@ impl Animal {
     pub(super) fn tick_contact(&mut self, game: &Game) {
         let wet = self.contact(&game.terrain);
         self.motion.contact = wet;
+        if wet.kind.is_none() {
+            let id = game.terrain.get(self.block());
+            if let Some(name @ ("fire" | "soul_fire")) = super::spawning::block(id) {
+                self.fire = 160;
+                if self.cooldown == 0 {
+                    self.damage(game, if name == "fire" { 1. } else { 2. }, 0);
+                }
+            }
+        }
         if wet.submerged && !self.species.undead() {
             self.motion.underwater += 1;
             if self.motion.underwater >= 320 {
@@ -127,7 +136,7 @@ impl Animal {
     // Walking into exposed lava is unsafe even before the feet sink below
     // its surface. Physical knockback can still throw an animal into it.
     pub(super) fn lava_ahead(&self, terrain: &Terrain, [x, y, z]: Point) -> bool {
-        let r = self.species.radius() * self.scale() - 0.0001;
+        let r = self.radius() - 0.0001;
         terrain.read_blocks(|at| {
             [x - r, x + r].into_iter().any(|a| {
                 [z - r, z + r].into_iter().any(|c| {
