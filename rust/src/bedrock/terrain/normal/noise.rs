@@ -5,7 +5,7 @@ pub(super) struct Random {
     a: u64,
     b: u64,
 }
-fn mix(mut x: u64) -> u64 {
+pub(super) fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     x ^ (x >> 31)
@@ -100,7 +100,10 @@ pub(super) struct Normal {
 }
 impl Normal {
     pub fn new(root: &mut Random, n: usize, amps: &[f64]) -> Self {
-        let mut r = Random::new(root.next());
+        Self::seeded(root.next(), n, amps)
+    }
+    pub fn seeded(seed: u64, n: usize, amps: &[f64]) -> Self {
+        let mut r = Random::new(seed);
         let size = (1 << amps.len()) as f64;
         let octaves = std::array::from_fn(|_| {
             let mut out = Vec::new();

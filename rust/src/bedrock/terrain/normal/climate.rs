@@ -62,7 +62,9 @@ impl Biome {
 }
 pub(super) struct Column {
     pub depth: f64,
-    factor: f64,
+    pub factor: f64,
+    pub base_depth: f64,
+    pub erosion: f64,
     pub biome: Biome,
 }
 impl Climate {
@@ -114,6 +116,7 @@ impl Climate {
         let Tables(ids, offset, factor, jagged) = &*TABLES;
         let curve = |nodes: &[Spline]| spline(nodes, &axes, nodes.len() - 1);
         let mut depth = 1. - 0.50375 + curve(offset);
+        let base_depth = depth;
         let peaks = curve(jagged);
         if peaks != 0. {
             let n = self.jagged.sample(1500. * x, 0., 1500. * z);
@@ -156,6 +159,8 @@ impl Climate {
         Column {
             depth,
             factor: curve(factor),
+            base_depth,
+            erosion: e,
             biome: Biome {
                 surface,
                 caves,
@@ -165,6 +170,10 @@ impl Climate {
     }
     // DensitySlopedCheese plus the three signed fields for the simplified
     // cave pass. Interpolate signed values before taking absolute values.
+    pub fn slope(&self, col: &Column, x: f64, y: f64, z: f64) -> f64 {
+        let d = (col.depth - y / 128.) * col.factor;
+        (4. * d).max(d) + self.base.sample(x, y, z)
+    }
     pub fn density(&self, col: &Column, x: f64, y: f64, z: f64) -> [f64; 4] {
         let d = (col.depth - y / 128.) * col.factor;
         let solid = (4. * d).max(d) + self.base.sample(x, y, z);

@@ -92,15 +92,17 @@ Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak menc
 
 Server menghitung SHA-256 saat startup dan membaca potongan saat diminta. Untuk NetherNet, server mengumumkan ukuran potongan hingga 160 KiB dengan memperhitungkan batas jumlah segmen. RakNet memakai 256 KiB. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**Generator world.** World baru memakai port Rust [Normal dari PowerNukkitX](POWERNUKKITX.md#generator-normal). Server mencari lokasi spawn di darat. Terrain memakai biome, relief, sungai, laut, gua, lapisan deepslate, bijih dan pohon. Gua, permukaan dan populasi masih disederhanakan. Struktur dan aquifer lengkap belum tersedia. Tidak perlu Java saat menjalankan server.
+**Generator world.** World baru memakai port Rust [Normal dari PowerNukkitX](POWERNUKKITX.md#generator-normal). Server mencari lokasi spawn di darat. Normal v2 menghitung biome per kolom blok, gua, aquifer air dan lava, urat mineral, vegetasi dan struktur seperti village, mineshaft serta stronghold. Bangunan memakai rancangan prosedural Rust. Tata letak, dekorasi dan isi peti masih berbeda dari PNX. Tidak perlu Java saat menjalankan server.
 
 Untuk mencoba di VPS, hentikan server dan gunakan nama yang belum ada di `worlds/` dalam `server.properties`. Contoh berikut memakai seed tetap untuk pengujian.
 
 ```properties
-level-name=world-pnx
+level-name=world-pnx-v2
 level-type=normal
-level-seed=-879462
+level-seed=1977
 ```
+
+Di world baru dengan seed ini, sumur village ada di X 72, Y 68, Z 24. Salah satu peti rumah ada di X 63, Y 69, Z 4. Peti yang dikosongkan tidak terisi lagi saat restart.
 
 Hapus baris seed untuk seed acak. Untuk membuat world datar baru, pilih `level-type=flat`. World yang sudah ada tetap memakai generator dan seed yang tersimpan. Mengganti `level-name` tidak menghapus world lama. Profil dan inventaris pemain masih dibagi antarworld jika memakai direktori pemain yang sama.
 
@@ -173,7 +175,7 @@ World baru menyimpan `level-seed` dari angka atau teks. Nilai kosong menghasilka
 
 World baru memakai `difficulty` dari `server.properties` (default 2). Gunakan `/difficulty <peaceful|easy|normal|hard>` atau angka 0 sampai 3. Hardcore selalu memakai hard. Waktu dan difficulty tersimpan di `level.dat` pada setiap penyimpanan world. Perintah tidak menulis ulang `server.properties`. Pengaruh difficulty pada mekanik survival belum lengkap.
 
-**Penyimpanan world.** Server membuat world di `worlds/<level-name>/` dan hanya membuka world Axolotl-Rs yang dikenali. Simpan seluruh folder termasuk `level.dat`, penanda tersembunyi dan `db/` saat membuat cadangan. Server menolak metadata yang dimodifikasi dari luar. World flat lama tetap memakai `.axolotl-rs-flat-v1` dan subchunk LevelDB versi 8. World normal memakai `.axolotl-rs-normal-v1` dan menyimpan perubahan blok serta isi kontainer di LevelDB. Server membangun ulang terrain dasar dari seed dan menyimpan maksimal 128 chunk dasar dalam cache. Format normal ini khusus Axolotl-Rs dan belum bisa dipindah langsung ke server PHP atau PNX.
+**Penyimpanan world.** Server membuat world di `worlds/<level-name>/` dan hanya membuka world Axolotl-Rs yang dikenali. Simpan seluruh folder termasuk `level.dat`, penanda tersembunyi dan `db/` saat membuat cadangan. Server menolak metadata yang dimodifikasi dari luar. World flat lama tetap memakai `.axolotl-rs-flat-v1` dan subchunk LevelDB versi 8. World normal baru memakai `.axolotl-rs-normal-v2` dan `AxolotlTerrainVersion=2` di `level.dat`. World normal lama dengan `.axolotl-rs-normal-v1` tetap memakai generator v1, termasuk di chunk baru. Jangan mengganti penanda secara manual. Kedua versi menyimpan perubahan blok dan isi kontainer di LevelDB. Server membangun ulang terrain dasar dari seed dan menyimpan maksimal 128 chunk dasar dalam cache. Format normal ini khusus Axolotl-Rs dan belum bisa dipindah langsung ke server PHP atau PNX.
 
 Gunakan `save-all` untuk menyimpan profil pemain aktif dan chunk yang berubah, `save-off` untuk menjeda autosave, dan `save-on` untuk menyalakannya lagi. Server melakukan autosave tiap 6.000 tick dan menyimpan saat berhenti normal.
 

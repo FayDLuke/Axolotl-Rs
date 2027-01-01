@@ -188,7 +188,7 @@ class NetherNet(unittest.TestCase):
             self.assertEqual(struct.unpack("<II", level[:8]), (10, len(level) - 8))
             self.assertEqual(level[8:11], b"\x0a\x00\x00")
             self.assertIn(b"generatorName\x06\x00normal", level)
-            self.assertTrue((world / ".axolotl-rs-normal-v1").is_file())
+            self.assertTrue((world / ".axolotl-rs-normal-v2").is_file())
             self.assertTrue((world / "db" / "CURRENT").is_file())
         result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\ntime stop\ntime set noon\ntime add 42\ntime query\ndifficulty e\nsetworldspawn -20.5 6 256\nsave-all\nsave-on\nstop\n",
                                 timeout=8, text=True, capture_output=True, check=True)

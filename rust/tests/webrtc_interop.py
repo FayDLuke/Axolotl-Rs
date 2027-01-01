@@ -355,7 +355,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
             mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
-            world = "level-seed=-879462" if scenario == "normal" else "level-type=flat"
+            world = "level-seed=1977" if scenario == "normal" else "level-type=flat"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"{world}\ngamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")

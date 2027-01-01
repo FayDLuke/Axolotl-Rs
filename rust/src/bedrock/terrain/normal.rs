@@ -1,7 +1,14 @@
 //! Seeded normal overworld. The generator version is pinned by the world
 //! marker because only player changes are persisted. See POWERNUKKITX.md.
+mod aquifer;
+mod caves;
 mod climate;
+mod features;
+mod loot;
 mod noise;
+mod overworld;
+mod random;
+mod structures;
 mod surface;
 
 use super::{coords, encode_subchunk, index, Coords, Edits, Packet, Pos, AIR};
@@ -18,6 +25,7 @@ type Field = [f64; 4];
 pub(super) struct Generator {
     seed: u64,
     climate: Climate,
+    current: Option<Box<overworld::Overworld>>,
     cache: Mutex<Cache>,
 }
 #[derive(Default)]
@@ -26,6 +34,7 @@ struct Cache {
     entries: std::collections::HashMap<Coords, (u64, Arc<Chunk>)>,
 }
 pub(super) struct Chunk {
+    loot: Vec<(usize, &'static str)>,
     blocks: Vec<u16>,
     biomes: [Biome; 256],
     ground: [i32; 256],
@@ -35,15 +44,22 @@ fn offset(x: usize, y: i32, z: usize) -> usize {
 }
 impl Generator {
     pub fn new(seed: i64) -> Self {
+        let mut g = Self::legacy(seed);
+        g.current = Some(Box::new(overworld::Overworld::new(g.seed)));
+        g
+    }
+    pub fn legacy(seed: i64) -> Self {
         Self {
             seed: seed as u64,
             climate: Climate::new(seed as u64),
+            current: None,
             cache: Mutex::default(),
         }
     }
     pub fn spawn(&self) -> anyhow::Result<Pos> {
         // Filter ocean candidates cheaply, then check actual blocks after
         // decoration. Never spawn inside a canopy or on the ocean floor.
+        let snow = crate::bedrock::states::first("snow_layer").unwrap() as u16;
         for radius in 0i32..=32 {
             for i in -radius..=radius {
                 for (dx, dz) in [(i, -radius), (i, radius), (-radius, i), (radius, i)] {
@@ -58,7 +74,12 @@ impl Generator {
                             continue;
                         }
                         let (a, b) = (i >> 4, i & 15);
-                        if (y + 1..=y + 3).all(|h| chunk.at(a, h, b) == AIR as u16) {
+                        let y =
+                            y + i32::from(self.current.is_some() && chunk.at(a, y + 1, b) == snow);
+                        if chunk.at(a, y, b) != AIR as u16
+                            && !overworld::liquid(chunk.at(a, y, b))
+                            && (y + 1..=y + 3).all(|h| chunk.at(a, h, b) == AIR as u16)
+                        {
                             return Ok([x - 8 + a as i32, y + 1, z - 8 + b as i32]);
                         }
                     }
@@ -96,6 +117,22 @@ impl Generator {
         chunk
     }
     fn generate(&self, (cx, cz): Coords) -> Chunk {
+        let mut chunk = if let Some(world) = &self.current {
+            world.generate(&self.climate, (cx, cz))
+        } else {
+            self.generate_legacy((cx, cz))
+        };
+        while chunk
+            .blocks
+            .last_chunk::<4096>()
+            .is_some_and(|s| s.iter().all(|&v| v == AIR as u16))
+        {
+            chunk.blocks.truncate(chunk.blocks.len() - 4096);
+        }
+        chunk.blocks.shrink_to_fit();
+        chunk
+    }
+    fn generate_legacy(&self, (cx, cz): Coords) -> Chunk {
         // Shared 4x8x4 lattice corners are sampled in world coordinates,
         // including the far edge of negative chunks.
         let mut grid = Vec::with_capacity(25);
@@ -116,6 +153,7 @@ impl Generator {
             }
         }
         let mut chunk = Chunk {
+            loot: Vec::new(),
             blocks: vec![AIR as u16; HEIGHT * 256],
             biomes: std::array::from_fn(|i| grid[(i >> 6) * 5 + ((i & 15) >> 2)].0),
             ground: [MIN; 256],
@@ -143,14 +181,6 @@ impl Generator {
             }
         }
         chunk.populate(&mut r);
-        while chunk
-            .blocks
-            .last_chunk::<4096>()
-            .is_some_and(|s| s.iter().all(|&v| v == AIR as u16))
-        {
-            chunk.blocks.truncate(chunk.blocks.len() - 4096);
-        }
-        chunk.blocks.shrink_to_fit();
         chunk
     }
 }
@@ -209,6 +239,20 @@ impl Chunk {
 mod tests {
     use super::*;
     use crate::bedrock::{wire::Reader, world::BEDROCK};
+
+    #[test]
+    fn dry_spawn_across_signed_seeds() {
+        for seed in (-14..16).chain([i64::MIN, i64::MAX]) {
+            let g = Generator::new(seed);
+            let [x, y, z] = g.spawn().unwrap();
+            let ground = g.get([x, y - 1, z]);
+            assert!(
+                ground != AIR && !overworld::liquid(ground as u16),
+                "seed {seed}"
+            );
+            assert!((y..y + 3).all(|h| g.get([x, h, z]) == AIR), "seed {seed}");
+        }
+    }
 
     // Decode network palette headers and bit packing independently.
     fn palette(r: &mut Reader, header: u8) -> anyhow::Result<Vec<i32>> {
@@ -276,7 +320,18 @@ mod tests {
         let g = Generator::new(-27);
         let a = g.chunk((-1, 0));
         assert!((0..16).all(|i| a.at(i, MIN, 0) == BEDROCK as u16));
-        assert!(a.ground.iter().min() != a.ground.iter().max());
+        let floors: Vec<_> = (0..256)
+            .map(|i| {
+                (MIN..=a.ground[i])
+                    .rev()
+                    .find(|&y| {
+                        let id = a.at(i / 16, y, i % 16);
+                        id != AIR as u16 && !overworld::liquid(id)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        assert_ne!(floors.iter().min(), floors.iter().max());
         assert_ne!(a.blocks, Generator::new(42).chunk((-1, 0)).blocks);
         g.cache.lock().unwrap().entries.clear();
         g.chunk((0, 0));

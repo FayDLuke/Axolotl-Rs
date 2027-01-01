@@ -89,6 +89,9 @@ impl Contents {
             progress,
         ))
     }
+    pub(in crate::bedrock) fn from_loot(slots: [Stack; CAPACITY]) -> Arc<Self> {
+        Arc::new(Self(slots, Progress::default()))
+    }
     // Bedrock's item preview uses zero-based slots and little-endian NBT.
     // Only authoritative storage is used when the box is placed again.
     pub(super) fn write_items(&self, extra: &mut Vec<u8>) {

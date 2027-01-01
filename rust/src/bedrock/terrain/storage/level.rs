@@ -10,6 +10,7 @@ use std::{
 
 pub(super) const MARKER: &str = ".axolotl-rs-flat-v1";
 
+pub(super) const NORMAL_V2: &str = ".axolotl-rs-normal-v2";
 pub(super) const NORMAL: &str = ".axolotl-rs-normal-v1";
 pub(super) struct Level {
     path: PathBuf,
@@ -30,13 +31,15 @@ impl Level {
         dir: &Path,
         name: &str,
         new: bool,
-        normal: bool,
+        marker: &str,
         env: &mut Environment,
     ) -> Result<Self> {
         let path = dir.join("level.dat");
-        let marker = dir.join(if normal { NORMAL } else { MARKER });
+        let normal = marker != MARKER;
+        let v2 = marker == NORMAL_V2;
+        let marker = dir.join(marker);
         let bytes = if new {
-            level_dat(name, *env, normal)?
+            level_dat(name, *env, normal, v2)?
         } else {
             ensure!(
                 !path.is_symlink() && !marker.is_symlink(),
@@ -49,6 +52,7 @@ impl Level {
 
         // The v1 writer groups all TAG_Int and TAG_Long fields at the front.
         let mut generator = None;
+        let mut version = None;
         let mut r = Reader(&bytes);
         ensure!(
             r.take(4)? == 10i32.to_le_bytes(),
@@ -72,6 +76,9 @@ impl Level {
             let offset = bytes.len() - r.0.len();
             let value = r.take(width)?;
             match key {
+                b"AxolotlTerrainVersion" if width == 4 => {
+                    version = Some(i32::from_le_bytes(value.try_into()?))
+                }
                 b"Generator" if width == 4 => {
                     generator = Some(i32::from_le_bytes(value.try_into()?))
                 }
@@ -96,7 +103,7 @@ impl Level {
             }
         }
         ensure!(
-            generator == Some(if normal { 1 } else { 2 }),
+            generator == Some(if normal { 1 } else { 2 }) && version == v2.then_some(2),
             "world generator marker mismatch"
         );
         let [Some(x), Some(y), Some(z)] = spawn else {
@@ -161,7 +168,7 @@ impl Level {
     }
 }
 
-fn level_dat(name: &str, env: Environment, normal: bool) -> Result<Vec<u8>> {
+fn level_dat(name: &str, env: Environment, normal: bool, v2: bool) -> Result<Vec<u8>> {
     fn string(value: &str) -> Vec<u8> {
         let mut data = (value.len() as u16).to_le_bytes().to_vec();
         data.extend(value.bytes());
@@ -188,6 +195,9 @@ fn level_dat(name: &str, env: Environment, normal: bool) -> Result<Vec<u8>> {
         ("rainTime", 0),
     ] {
         tag(3, k, &v.to_le_bytes());
+    }
+    if v2 {
+        tag(3, "AxolotlTerrainVersion", &2i32.to_le_bytes());
     }
     let now = now()?;
     for (k, v) in [
@@ -253,7 +263,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("axolotl-meta-{}", getrandom::u64().unwrap()));
         fs::create_dir(&dir)?;
         let mut env = Environment::new(12, 2);
-        let mut level = Level::prepare(&dir, "world", true, false, &mut env)?;
+        let mut level = Level::prepare(&dir, "world", true, MARKER, &mut env)?;
         level.create()?;
         let old = level.bytes.clone();
         env.time_command("stop").unwrap();
@@ -266,7 +276,7 @@ mod tests {
         for (bytes, time, difficulty) in [(&old, 12, 2), (&next, 24000, 3)] {
             fs::write(&level.path, bytes)?;
             let mut restored = Environment::new(0, 0);
-            Level::prepare(&dir, "world", false, false, &mut restored)?;
+            Level::prepare(&dir, "world", false, MARKER, &mut restored)?;
             assert_eq!(restored.time, time);
             assert_eq!(restored.difficulty, difficulty);
             restored.tick();
@@ -274,7 +284,7 @@ mod tests {
         }
         fs::write(&level.path, b"external")?;
         assert!(level.save(env).is_err());
-        assert!(Level::prepare(&dir, "world", false, false, &mut env).is_err());
+        assert!(Level::prepare(&dir, "world", false, MARKER, &mut env).is_err());
         assert_eq!(fs::read(&level.path)?, b"external");
         fs::remove_dir_all(dir)?;
         Ok(())

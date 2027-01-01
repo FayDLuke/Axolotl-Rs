@@ -1,0 +1,452 @@
+[
+  {
+    "name": "minecraft:overworld_underground_andesite_lower_feature",
+    "states": [
+      "andesite",
+      "andesite"
+    ],
+    "stone_only": true,
+    "count": 2,
+    "size": 64,
+    "low": 0,
+    "high": 60,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_andesite_upper_feature",
+    "states": [
+      "andesite",
+      "andesite"
+    ],
+    "stone_only": true,
+    "count": 6,
+    "size": 64,
+    "low": 64,
+    "high": 128,
+    "triangle": false,
+    "rare": true,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_coal_ore_lower_feature",
+    "states": [
+      "coal_ore",
+      "deepslate_coal_ore"
+    ],
+    "stone_only": false,
+    "count": 20,
+    "size": 17,
+    "low": 0,
+    "high": 192,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.5
+  },
+  {
+    "name": "minecraft:mountains_underground_coal_ore_feature",
+    "states": [
+      "coal_ore",
+      "deepslate_coal_ore"
+    ],
+    "stone_only": false,
+    "count": 20,
+    "size": 17,
+    "low": 128,
+    "high": 156,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_coal_ore_upper_feature",
+    "states": [
+      "coal_ore",
+      "deepslate_coal_ore"
+    ],
+    "stone_only": false,
+    "count": 30,
+    "size": 17,
+    "low": 136,
+    "high": 320,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:dripstone_caves_copper_ore_feature",
+    "states": [
+      "copper_ore",
+      "deepslate_copper_ore"
+    ],
+    "stone_only": false,
+    "count": 16,
+    "size": 20,
+    "low": -16,
+    "high": 112,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_copper_ore_feature",
+    "states": [
+      "copper_ore",
+      "deepslate_copper_ore"
+    ],
+    "stone_only": false,
+    "count": 16,
+    "size": 10,
+    "low": -16,
+    "high": 112,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_diamond_ore_buried_feature",
+    "states": [
+      "diamond_ore",
+      "deepslate_diamond_ore"
+    ],
+    "stone_only": false,
+    "count": 8,
+    "size": 4,
+    "low": -64,
+    "high": 16,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 1.0
+  },
+  {
+    "name": "minecraft:overworld_underground_diamond_ore_feature",
+    "states": [
+      "diamond_ore",
+      "deepslate_diamond_ore"
+    ],
+    "stone_only": false,
+    "count": 4,
+    "size": 7,
+    "low": -64,
+    "high": 16,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.5
+  },
+  {
+    "name": "minecraft:overworld_underground_diamond_ore_large_feature",
+    "states": [
+      "diamond_ore",
+      "deepslate_diamond_ore"
+    ],
+    "stone_only": false,
+    "count": 9,
+    "size": 12,
+    "low": -64,
+    "high": 16,
+    "triangle": true,
+    "rare": true,
+    "skip_air": 0.7
+  },
+  {
+    "name": "minecraft:overworld_underground_diamond_ore_feature_square",
+    "states": [
+      "diamond_ore",
+      "deepslate_diamond_ore"
+    ],
+    "stone_only": false,
+    "count": 8,
+    "size": 2,
+    "low": -64,
+    "high": -4,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.5
+  },
+  {
+    "name": "minecraft:overworld_underground_diorite_lower_feature",
+    "states": [
+      "diorite",
+      "diorite"
+    ],
+    "stone_only": true,
+    "count": 2,
+    "size": 64,
+    "low": 0,
+    "high": 60,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_diorite_upper_feature",
+    "states": [
+      "diorite",
+      "diorite"
+    ],
+    "stone_only": true,
+    "count": 6,
+    "size": 64,
+    "low": 64,
+    "high": 128,
+    "triangle": false,
+    "rare": true,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_dirt_feature",
+    "states": [
+      "dirt",
+      "dirt"
+    ],
+    "stone_only": false,
+    "count": 7,
+    "size": 33,
+    "low": 0,
+    "high": 160,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_emerald_ore_feature",
+    "states": [
+      "emerald_ore",
+      "deepslate_emerald_ore"
+    ],
+    "stone_only": false,
+    "count": 100,
+    "size": 3,
+    "low": -16,
+    "high": 420,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_gold_ore_feature",
+    "states": [
+      "gold_ore",
+      "deepslate_gold_ore"
+    ],
+    "stone_only": false,
+    "count": 4,
+    "size": 9,
+    "low": -64,
+    "high": 32,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.5
+  },
+  {
+    "name": "minecraft:overworld_underground_gold_ore_lower_feature",
+    "states": [
+      "gold_ore",
+      "deepslate_gold_ore"
+    ],
+    "stone_only": false,
+    "count": 2,
+    "size": 9,
+    "low": -64,
+    "high": -48,
+    "triangle": false,
+    "rare": true,
+    "skip_air": 0.5
+  },
+  {
+    "name": "minecraft:mesa_underground_gold_ore_feature",
+    "states": [
+      "gold_ore",
+      "deepslate_gold_ore"
+    ],
+    "stone_only": false,
+    "count": 50,
+    "size": 9,
+    "low": 32,
+    "high": 256,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_granite_lower_feature",
+    "states": [
+      "granite",
+      "granite"
+    ],
+    "stone_only": true,
+    "count": 2,
+    "size": 64,
+    "low": 0,
+    "high": 60,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_granite_upper_feature",
+    "states": [
+      "granite",
+      "granite"
+    ],
+    "stone_only": true,
+    "count": 6,
+    "size": 64,
+    "low": 64,
+    "high": 128,
+    "triangle": false,
+    "rare": true,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_gravel_ore_feature",
+    "states": [
+      "gravel",
+      "gravel"
+    ],
+    "stone_only": true,
+    "count": 14,
+    "size": 33,
+    "low": -64,
+    "high": 320,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:extreme_hills_after_surface_silverfish_feature",
+    "states": [
+      "infested_stone",
+      "infested_deepslate"
+    ],
+    "stone_only": false,
+    "count": 100,
+    "size": 3,
+    "low": -16,
+    "high": 420,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_iron_ore_middle_feature",
+    "states": [
+      "iron_ore",
+      "deepslate_iron_ore"
+    ],
+    "stone_only": false,
+    "count": 10,
+    "size": 10,
+    "low": -24,
+    "high": 56,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_iron_ore_small_feature",
+    "states": [
+      "iron_ore",
+      "deepslate_iron_ore"
+    ],
+    "stone_only": false,
+    "count": 10,
+    "size": 4,
+    "low": -64,
+    "high": 72,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_iron_ore_upper_feature",
+    "states": [
+      "iron_ore",
+      "deepslate_iron_ore"
+    ],
+    "stone_only": false,
+    "count": 90,
+    "size": 10,
+    "low": 80,
+    "high": 384,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_lapis_ore_buried_feature",
+    "states": [
+      "lapis_ore",
+      "deepslate_lapis_ore"
+    ],
+    "stone_only": false,
+    "count": 4,
+    "size": 7,
+    "low": -64,
+    "high": 64,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 1.0
+  },
+  {
+    "name": "minecraft:overworld_underground_lapis_ore_feature",
+    "states": [
+      "lapis_ore",
+      "deepslate_lapis_ore"
+    ],
+    "stone_only": false,
+    "count": 2,
+    "size": 7,
+    "low": -32,
+    "high": 32,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 1.0
+  },
+  {
+    "name": "minecraft:overworld_underground_redstone_ore_feature",
+    "states": [
+      "redstone_ore",
+      "deepslate_redstone_ore"
+    ],
+    "stone_only": false,
+    "count": 4,
+    "size": 8,
+    "low": -64,
+    "high": 15,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_redstone_ore_lower_feature",
+    "states": [
+      "redstone_ore",
+      "deepslate_redstone_ore"
+    ],
+    "stone_only": false,
+    "count": 8,
+    "size": 8,
+    "low": -64,
+    "high": -32,
+    "triangle": true,
+    "rare": false,
+    "skip_air": 0.0
+  },
+  {
+    "name": "minecraft:overworld_underground_tuff_feature",
+    "states": [
+      "tuff",
+      "tuff"
+    ],
+    "stone_only": false,
+    "count": 2,
+    "size": 64,
+    "low": -64,
+    "high": 0,
+    "triangle": false,
+    "rare": false,
+    "skip_air": 0.0
+  }
+]

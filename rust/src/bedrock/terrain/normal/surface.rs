@@ -7,7 +7,7 @@ use crate::bedrock::{
 };
 use std::sync::LazyLock;
 
-fn block(name: &str) -> u16 {
+pub(super) fn block(name: &str) -> u16 {
     let id = Item::by_name(name)
         .map(|item| item.block)
         .filter(|&id| id != 0)

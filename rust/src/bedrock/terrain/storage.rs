@@ -110,29 +110,41 @@ impl Storage {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
         };
-        let normal = if new {
-            !flat
+        let marker = if new {
+            if flat {
+                level::MARKER
+            } else {
+                level::NORMAL_V2
+            }
         } else {
-            directory.join(level::NORMAL).is_file()
-        };
-        if !new {
+            let mut markers = [level::MARKER, level::NORMAL, level::NORMAL_V2]
+                .into_iter()
+                .filter(|name| directory.join(name).is_file());
+            let found = markers.next();
             ensure!(
                 !directory.is_symlink()
                     && !db.is_symlink()
-                    && directory.join(level::MARKER).is_file() != normal
+                    && found.is_some()
+                    && markers.next().is_none()
                     && db.join("CURRENT").is_file(),
                 "refusing to modify existing or incomplete world {}",
                 directory.display()
             );
-        }
+            found.unwrap()
+        };
+        let normal = marker != level::MARKER;
         if normal && new {
             let generator = super::normal::Generator::new(env.seed);
             env.spawn = generator.spawn()?;
             terrain.normal = Some(generator);
         }
-        let level = Level::prepare(&directory, name, new, normal, env)?;
+        let level = Level::prepare(&directory, name, new, marker, env)?;
         if normal && !new {
-            terrain.normal = Some(super::normal::Generator::new(env.seed));
+            terrain.normal = Some(if marker == level::NORMAL {
+                super::normal::Generator::legacy(env.seed)
+            } else {
+                super::normal::Generator::new(env.seed)
+            });
         }
         let mut compressors = CompressorList::default();
         compressors.set_with_id(RAW_DEFLATE, RawDeflate);
@@ -232,6 +244,23 @@ impl Storage {
                     super::coords(pos) == coord && (-64..320).contains(&pos[1]),
                     "invalid stored container position"
                 );
+                if items.is_empty()
+                    && progress.idle()
+                    && terrain
+                        .normal
+                        .as_ref()
+                        .is_some_and(|g| g.loot_table(pos).is_some())
+                {
+                    ensure!(
+                        containers
+                            .entry(coord)
+                            .or_default()
+                            .insert(pos, super::EMPTY.clone())
+                            .is_none(),
+                        "duplicate container"
+                    );
+                    continue;
+                }
                 let block = terrain.lookup(chunks.get(&coord), pos);
                 let kind = Container::at(block).context("missing container block")?;
                 ensure!(
@@ -461,6 +490,74 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn normal_v1_keeps_legacy_blocks_and_rejects_marker_swaps() -> Result<()> {
+        let root = Root::new()?;
+        let dir = root.0.join("legacy");
+        fs::create_dir(&dir)?;
+        let mut env = super::super::Environment::new(0, 2);
+        env.seed = 1977;
+        let generator = super::super::normal::Generator::legacy(env.seed);
+        env.spawn = generator.spawn()?;
+        Level::prepare(&dir, "legacy", true, level::NORMAL, &mut env)?.create()?;
+        drop(DB::open(dir.join("db"), Options::default())?);
+        let pos = [72, 68, 24];
+        let original = generator.get(pos);
+        let changed = if original == AIR { DIRT } else { AIR };
+        {
+            let mut terrain = Terrain::default();
+            terrain.attach_world(&root.0, "legacy", false)?;
+            assert_eq!(terrain.get(pos), original);
+            assert!(terrain.change(pos, original, changed));
+            terrain.save()?;
+        }
+        {
+            let mut terrain = Terrain::default();
+            terrain.attach_world(&root.0, "legacy", true)?;
+            assert_eq!(terrain.get(pos), changed);
+            assert_eq!(terrain.environment.lock().unwrap().spawn, env.spawn);
+        }
+        fs::rename(dir.join(level::NORMAL), dir.join(level::NORMAL_V2))?;
+        assert!(Terrain::default()
+            .attach_world(&root.0, "legacy", false)
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn village_loot_survives_restart_and_cannot_be_farmed() -> Result<()> {
+        let root = Root::new()?;
+        let pos = [63, 69, 4];
+        let chest;
+        {
+            let mut t = Terrain::default();
+            t.environment.get_mut().unwrap().seed = 1977;
+            t.attach_world(&root.0, "loot", false)?;
+            chest = t.get(pos);
+            assert_eq!(Container::at(chest), Some(Container::Chest));
+            assert_eq!(t.get([63, 70, 4]), AIR);
+            let c = t.container(pos);
+            assert!(!c.empty());
+            assert!(std::sync::Arc::ptr_eq(&c, &t.container(pos)));
+            assert!(!t.change(pos, chest, AIR));
+            t.save()?;
+        }
+        {
+            let mut t = Terrain::default();
+            t.attach_world(&root.0, "loot", false)?;
+            assert!(!t.container(pos).empty());
+            t.set_container(pos, super::super::EMPTY.clone());
+            assert!(t.change(pos, chest, AIR));
+            t.save()?;
+        }
+        let mut t = Terrain::default();
+        t.attach_world(&root.0, "loot", false)?;
+        assert_eq!(t.get(pos), AIR);
+        assert!(t.change(pos, AIR, chest));
+        assert!(t.container(pos).empty());
+        Ok(())
+    }
+
     #[test]
     fn normal_spawn_edits_and_seed_survive_generator_setting_changes() -> Result<()> {
         let root = Root::new()?;

@@ -197,13 +197,20 @@ impl Terrain {
         self.lookup(self.chunks.lock().unwrap().get(&coords(pos)), pos)
     }
     pub(super) fn container(&self, pos: Pos) -> Arc<Contents> {
-        self.containers
-            .lock()
-            .unwrap()
-            .get(&coords(pos))
-            .and_then(|chunk| chunk.get(&pos))
-            .cloned()
-            .unwrap_or_else(|| EMPTY.clone())
+        let coord = coords(pos);
+        let mut containers = self.containers.lock().unwrap();
+        if let Some(found) = containers.get(&coord).and_then(|c| c.get(&pos)) {
+            return found.clone();
+        }
+        let Some(items) = self.normal.as_ref().and_then(|g| g.loot(pos)) else {
+            return EMPTY.clone();
+        };
+        containers
+            .entry(coord)
+            .or_default()
+            .insert(pos, items.clone());
+        self.dirty.lock().unwrap().insert(coord);
+        items
     }
     pub(super) fn set_container(&self, pos: Pos, contents: Arc<Contents>) -> Arc<Contents> {
         self.store(&mut self.containers.lock().unwrap(), pos, contents)
@@ -234,7 +241,18 @@ impl Terrain {
     ) -> Arc<Contents> {
         let coord = coords(pos);
         let chunk = containers.entry(coord).or_default();
-        let value = if contents.empty() && contents.1.idle() {
+        // Keep a saved empty record at a looted position even after the
+        // chest is removed. Otherwise the generator would restock it.
+        let value = if contents.empty()
+            && contents.1.idle()
+            && self
+                .normal
+                .as_ref()
+                .is_some_and(|g| g.loot_table(pos).is_some())
+        {
+            chunk.insert(pos, EMPTY.clone());
+            EMPTY.clone()
+        } else if contents.empty() && contents.1.idle() {
             chunk.remove(&pos);
             if chunk.is_empty() {
                 containers.remove(&coord);
