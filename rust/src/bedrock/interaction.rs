@@ -281,7 +281,7 @@ impl Session<'_> {
         }
         let block = hand
             .placement(slot, item)
-            .map(|id| super::states::orient(id, face, hit_y, player.pose.rotation[1]));
+            .map(|id| super::states::orient_from(id, face, hit_y, player.eye_pose(), target));
         let previous = terrain.get(target);
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)

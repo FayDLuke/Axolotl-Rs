@@ -21,8 +21,21 @@ pub(in crate::bedrock) struct Progress {
     pub(super) elapsed: u16,
     remaining: u16,
     total: u16,
+    // Accumulate tenths, then round the fractional point once per claim.
+    #[serde(default)]
+    xp_tenths: u32,
 }
 impl Progress {
+    pub(in crate::bedrock) fn reward(self) -> i32 {
+        let fraction = self.xp_tenths % 10;
+        (self.xp_tenths / 10) as i32
+            + i32::from(fraction > 0 && getrandom::u32().unwrap_or(0) % 10 < fraction)
+    }
+    pub(super) fn claim(&mut self) -> i32 {
+        let xp = self.reward();
+        self.xp_tenths = 0;
+        xp
+    }
     pub(in crate::bedrock) fn idle(&self) -> bool {
         *self == Self::default()
     }
@@ -30,8 +43,10 @@ impl Progress {
         self.idle()
             || (self.remaining <= self.total
                 && match kind {
-                    Brewing => self.total == 20 && self.elapsed < 400,
-                    Furnace | Blast | Smoker => self.total <= 20000 && self.elapsed < 200,
+                    Brewing => self.total == 20 && self.elapsed < 400 && self.xp_tenths == 0,
+                    Furnace | Blast | Smoker => {
+                        self.total <= 20000 && self.elapsed < 200 && self.xp_tenths <= 327670
+                    }
                     _ => false,
                 })
     }
@@ -183,6 +198,35 @@ impl Container {
 }
 
 impl Contents {
+    pub(in crate::bedrock) fn fullness(&self, kind: Container) -> u8 {
+        if kind == Ender || self.empty() {
+            return 0;
+        }
+        let sum: f64 = self.0[..kind.size()]
+            .iter()
+            .filter(|s| s.count > 0)
+            .map(|s| f64::from(s.count) / f64::from(s.item.limit()))
+            .sum();
+        1 + (14. * sum / kind.size() as f64).floor().min(14.) as u8
+    }
+    pub(in crate::bedrock) fn collect_drop(&mut self, stack: &Stack) -> u8 {
+        let mut remaining = stack.count;
+        for slot in &mut self.0[..Hopper.size()] {
+            let n = remaining.min(stack.item.limit().saturating_sub(slot.count));
+            if n == 0 {
+                continue;
+            }
+            let mut part = stack.clone();
+            part.count = n;
+            if slot.add(part).is_ok() {
+                remaining -= n;
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        stack.count - remaining
+    }
     fn cook(&mut self, kind: Container) {
         let p = &mut self.1;
         let output = smelt(kind, self.0[0].item).filter(|&out| {
@@ -205,6 +249,16 @@ impl Contents {
         if let Some(out) = output.filter(|_| p.remaining > 0) {
             p.elapsed += 2 * speed;
             if p.elapsed >= 200 {
+                let xp = match out.identifier().unwrap_or("") {
+                    "netherite_scrap" => 20,
+                    "gold_ingot" | "diamond" | "emerald" | "green_dye" | "lime_dye" => 10,
+                    "iron_ingot" | "copper_ingot" | "redstone" | "lapis_lazuli" => 7,
+                    "baked_potato" | "dried_kelp" | "charcoal" | "sponge" | "brick"
+                    | "netherbrick" | "hardened_clay" => 3,
+                    name if name.starts_with("cooked_") => 3,
+                    _ => 1,
+                };
+                p.xp_tenths = (p.xp_tenths + xp).min(327670);
                 self.0[0].remove(1).unwrap();
                 self.0[2].add(Stack::loose(out, 1)).unwrap();
                 p.elapsed = 0;
@@ -264,7 +318,9 @@ impl Slot {
         } else {
             p.elapsed
         };
-        for (key, value) in [time, p.remaining, p.total].into_iter().enumerate() {
+        let data = [time, p.remaining, p.total, (p.xp_tenths / 10) as u16];
+        let count = if kind == Brewing { 3 } else { 4 };
+        for (key, value) in data.into_iter().take(count).enumerate() {
             let mut packet = Packet::new(0x33);
             packet.raw(&[self.inventory.window]);
             packet.int(key as i32);
@@ -285,8 +341,17 @@ fn outlet([x, y, z]: Pos, id: i32) -> Pos {
     }
 }
 impl Terrain {
-    pub(super) fn publish(&self, pos: Pos, contents: Arc<Contents>) -> Arc<Contents> {
+    pub(in crate::bedrock) fn publish(&self, pos: Pos, contents: Arc<Contents>) -> Arc<Contents> {
+        let changed = self.container(pos).0 != contents.0;
         let result = self.set_container(pos, contents);
+        if changed {
+            for near in crate::bedrock::fluids::adjacent(pos) {
+                let id = self.get(near);
+                if number(id, "output_subtract_bit").is_some() {
+                    self.ticking.lock().unwrap().wake(near, id);
+                }
+            }
+        }
         let id = self.get(pos);
         if Container::machine(id).is_some() {
             self.ticking.lock().unwrap().wake(pos, id);
@@ -357,7 +422,12 @@ impl Game {
             Hopper => {
                 if !powered {
                     world.pipe(pos, outlet(pos, id));
-                    world.pipe([pos[0], pos[1] + 1, pos[2]], pos);
+                    let above = [pos[0], pos[1] + 1, pos[2]];
+                    if Container::at(world.get(above)).is_some() {
+                        world.pipe(above, pos);
+                    } else {
+                        self.hopper_pickup(pos);
+                    }
                 }
                 new_id = set(id, "toggle_bit", u8::from(powered)).unwrap_or(id);
             }
@@ -621,5 +691,123 @@ mod tests {
         assert!(g.terrain.container([1, 5, 1]).empty());
         assert!(g.terrain.container([1, 6, 1]).empty());
         assert_eq!(g.terrain.container(pos).0[2].item, stack("glass").item);
+    }
+
+    #[test]
+    fn hopper_lock_partial_absorption_and_orbs() {
+        let g = game();
+        let w = &g.terrain;
+        let pos = [0, 4, 0];
+        place(&g, pos, "hopper", &[]);
+        place(&g, [1, 4, 0], "redstone_block", &[]);
+        let mut full = Contents::default();
+        for slot in &mut full.0[..5] {
+            *slot = Stack::loose(stack("stone").item, 64);
+        }
+        full.0[4].count = 63;
+        w.publish(pos, Arc::new(full));
+        let drop = Stack::loose(stack("stone").item, 5);
+        assert!(g.animal_drops([0.5, 5., 0.5], &[drop], 3));
+        tick(&g, 8);
+        assert_eq!(w.container(pos).0[4].count, 63);
+        w.change([1, 4, 0], w.get([1, 4, 0]), AIR);
+        tick(&g, 8);
+        assert_eq!(w.container(pos).0[4].count, 64);
+        assert_eq!(g.drops.count(), 2);
+        w.publish(pos, Arc::default());
+        tick(&g, 8);
+        assert_eq!(w.container(pos).0[0].count, 4);
+        assert_eq!(g.drops.count(), 1);
+    }
+    #[test]
+    fn comparator_tracks_inventory_changes_without_a_block_replacement() {
+        let g = game();
+        let pos = [0, 4, 0];
+        let w = &g.terrain;
+        place(&g, [0, 4, -1], "barrel", &[(0, "stone")]);
+        let cmp = states::orient(states::first("unpowered_comparator").unwrap(), 1, 1., 0.);
+        w.change(pos, AIR, cmp);
+        place(&g, [0, 4, 1], "redstone_wire", &[]);
+        tick(&g, 5);
+        let output = || number(w.get([0, 4, 1]), "redstone_signal");
+        assert_eq!(output(), Some(1));
+        let mut full = Contents::default();
+        for s in &mut full.0 {
+            *s = Stack::loose(stack("stone").item, 64);
+        }
+        w.publish([0, 4, -1], Arc::new(full));
+        tick(&g, 5);
+        assert_eq!(output(), Some(15));
+        let old = w.get(pos);
+        w.change(pos, old, set(old, "output_subtract_bit", 1).unwrap());
+        place(&g, [1, 4, 0], "redstone_block", &[]);
+        tick(&g, 5);
+        assert_eq!(output(), Some(0));
+    }
+    #[test]
+    fn normal_world_reopens_a_working_machine_even_when_flat_requested() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("normal-smelt-{}", getrandom::u64().unwrap()));
+        let pos;
+        {
+            let mut g = game();
+            g.terrain.environment.get_mut().unwrap().seed = -879462;
+            g.terrain.attach_world(&path, "overworld", false)?;
+            pos = g.terrain.environment.lock().unwrap().spawn;
+            place(&g, pos, "smoker", &[(0, "beef"), (1, "coal")]);
+            tick(&g, 50);
+            g.terrain.save()?;
+        }
+        {
+            let mut g = game();
+            g.terrain.attach_world(&path, "overworld", true)?;
+            // A smoker advances twice per tick on the 200-unit progress bar.
+            assert_eq!(g.terrain.container(pos).1.elapsed, 100);
+            tick(&g, 50);
+            assert_eq!(
+                g.terrain.container(pos).0[2].item,
+                stack("cooked_beef").item
+            );
+        }
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn hopper_preserves_smelting_xp_for_next_manual_withdrawal() -> Result<()> {
+        let g = game();
+        let w = &g.terrain;
+        let pos = [1, 5, 1];
+        place(&g, pos, "furnace", &[(0, "raw_gold"), (1, "coal")]);
+        place(&g, [1, 4, 1], "barrel", &[]);
+        tick(&g, 200);
+        assert!(w.pipe(pos, [1, 4, 1]));
+        assert_eq!(w.container(pos).1.xp_tenths, 10);
+        let mut next = w.container(pos);
+        Arc::make_mut(&mut next).0[0] = stack("raw_gold");
+        w.publish(pos, next);
+        tick(&g, 200);
+        let mut inv = Inventory::default();
+        inv.open_container(pos, Furnace, w, 1, &mut vec![])?;
+        let output = Target {
+            container: 26,
+            slot: 2,
+            expected: inv.slots[PERSONAL + 2].id,
+        };
+        let hand = Target {
+            container: 12,
+            slot: 0,
+            expected: 0,
+        };
+        inv.apply(
+            &Request {
+                id: -1,
+                actions: vec![Action::Transfer(1, output, hand)],
+            },
+            false,
+        )?;
+        assert_eq!(inv.commit_container(w), 2);
+        assert_eq!(inv.commit_container(w), 0);
+        assert_eq!(w.container(pos).1.xp_tenths, 0);
+        Ok(())
     }
 }

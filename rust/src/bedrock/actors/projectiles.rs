@@ -19,6 +19,20 @@ impl Game {
     // None means the dispenser should eject the item as ordinary loot.
     // Some(false) keeps the stack in the dispenser if the actor pool is full.
     pub(in crate::bedrock) fn dispense(&self, from: Pos, to: Pos, item: Item) -> Option<bool> {
+        if item.identifier()? == "tnt" {
+            if !self.listeners.is_empty()
+                || !(-64..320).contains(&to[1])
+                || self.terrain.get(to) != AIR
+            {
+                return Some(false);
+            }
+            let mut pool = self.actors.pool.lock().unwrap();
+            if pool.len() >= LIMIT {
+                return Some(false);
+            }
+            explosions::prime(self, &mut pool, to, 80, 0);
+            return Some(true);
+        }
         let (name, speed, gravity, damage) = match item.identifier()? {
             "arrow" if item.meta == 0 => ("minecraft:arrow", 1.1, 0.05, 2.),
             "snowball" => ("minecraft:snowball", 1.1, 0.03, 0.),
@@ -149,7 +163,13 @@ impl Shot {
             p.raw(&[36, 1, 1, self.meta, 0]);
         }
     }
-    pub(super) fn tick(&mut self, g: &Game, players: &mut Players, pos: &mut Point) -> bool {
+    pub(super) fn tick(
+        &mut self,
+        g: &Game,
+        players: &mut Players,
+        pos: &mut Point,
+        ignitions: &mut Vec<(Pos, i32, u128)>,
+    ) -> bool {
         self.life -= 1;
         let speed = self.velocity[0]
             .hypot(self.velocity[1])
@@ -168,6 +188,18 @@ impl Shot {
                     states::name(id),
                     Some("fire" | "redstone_wire" | "torch" | "redstone_torch")
                 );
+            if self.name == "minecraft:arrow" {
+                if fluids::liquid(id) == Some(Fluid::Water) {
+                    self.flame = false;
+                } else if states::name(id) == Some("fire")
+                    || fluids::liquid(id) == Some(Fluid::Lava)
+                {
+                    self.flame = true;
+                }
+                if self.flame && explosions::is_tnt(id) && g.listeners.is_empty() {
+                    ignitions.push((cell(next), id, self.owner.as_u128()));
+                }
+            }
             if solid {
                 self.impact(g, players, *pos);
                 return false;

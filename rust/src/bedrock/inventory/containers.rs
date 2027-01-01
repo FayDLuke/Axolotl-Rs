@@ -188,23 +188,34 @@ impl Inventory {
 
     // Validation, staging and publishing all run under Game::players. A second
     // viewer must receive the new snapshot before another request is accepted.
-    pub(in crate::bedrock) fn commit_container(&mut self, terrain: &Terrain) {
+    pub(in crate::bedrock) fn commit_container(&mut self, terrain: &Terrain) -> i32 {
         let Some((pos, kind)) = self.container() else {
-            return;
+            return 0;
         };
-        let Some(old) = &self.viewed else { return };
+        let Some(old) = &self.viewed else { return 0 };
         let slots = &self.slots[PERSONAL..];
         if slots
             .iter()
             .zip(&old.0)
             .all(|(a, b)| a.item == b.item && a.count == b.count && a.packed == b.packed)
         {
-            return;
+            return 0;
         }
         let mut progress = self.current(terrain, pos, kind).1;
         if old.0[0].item != slots[0].item {
             progress.elapsed = 0;
         }
+        // Only an accepted player request can cash out stored XP.
+        // Automatic transfers keep it attached to the furnace.
+        let xp = if matches!(
+            kind,
+            Container::Furnace | Container::Blast | Container::Smoker
+        ) && slots[2].count < old.0[2].count
+        {
+            progress.claim()
+        } else {
+            0
+        };
         let next = Arc::new(Contents(
             std::array::from_fn(|i| Stack {
                 item: slots[i].item,
@@ -220,6 +231,7 @@ impl Inventory {
         } else {
             self.viewed = Some(terrain.publish(pos, next));
         }
+        xp
     }
 }
 

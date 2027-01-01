@@ -427,6 +427,8 @@ def persisted_states(save_ids):
         brewing_stand barrel hopper dispenser dropper redstone_wire redstone_block
         redstone_lamp lit_redstone_lamp unlit_redstone_torch powered_repeater unpowered_repeater
         tnt fire sand red_sand gravel anvil chipped_anvil damaged_anvil dragon_egg
+        observer piston sticky_piston piston_arm_collision sticky_piston_arm_collision
+        powered_comparator unpowered_comparator daylight_detector daylight_detector_inverted
         redstone_ore lit_redstone_ore deepslate_redstone_ore lit_deepslate_redstone_ore
         bamboo_block stripped_bamboo_block crimson_stem warped_stem stripped_crimson_stem
         stripped_warped_stem bone_block hay_block quartz_pillar basalt polished_basalt

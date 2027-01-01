@@ -116,8 +116,9 @@ impl Game {
     pub(super) fn tick_actors(&self, players: &mut Players) {
         let mut pool = self.actors.pool.lock().unwrap();
         let mut blasts = Vec::new();
+        let mut ignitions = Vec::new();
         pool.retain(|&id, a| match &mut a.kind {
-            Body::Shot(s) => s.tick(self, players, &mut a.position),
+            Body::Shot(s) => s.tick(self, players, &mut a.position, &mut ignitions),
             Body::Boat(b) => b.tick(id, &mut a.position, &mut a.yaw, players, self),
             Body::Tnt(t) => {
                 if t.tick(&mut a.position, &self.terrain) && blasts.len() < 4 {
@@ -128,6 +129,13 @@ impl Game {
                 }
             }
         });
+        // Each impact frees one slot. Only the first shot at a given
+        // block can replace it with a primed actor.
+        for (pos, id, owner) in ignitions {
+            if self.terrain.change(pos, id, AIR) {
+                explosions::prime(self, &mut pool, pos, 80, owner);
+            }
+        }
         for p in players.values_mut() {
             if p.movement.boat_seat.is_none() {
                 continue;

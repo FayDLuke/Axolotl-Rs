@@ -260,6 +260,14 @@ impl Game {
                 });
             }
         }
+        let xp = if matches!(
+            Container::machine(original),
+            Some(Container::Furnace | Container::Smoker | Container::Blast)
+        ) {
+            xp + self.terrain.container(pos).1.reward()
+        } else {
+            xp
+        };
         self.spawn_loot(center, items, xp, || {
             self.terrain.remove_block(pos, original)
         })
@@ -295,6 +303,40 @@ impl Game {
         true
     }
 
+    // Called under Game::players, before normal pickup. Never collect a
+    // pending take animation, an XP orb or more than the free slot capacity.
+    pub(super) fn hopper_pickup(&self, pos: super::Pos) {
+        let [x, y, z] = pos;
+        let mut drops = self.drops.0.lock().unwrap();
+        let mut updated = None;
+        let mut remove = None;
+        for (&actor, e) in drops.iter_mut() {
+            let Payload::Item(stack) = &mut e.payload else {
+                continue;
+            };
+            let [a, b, c] = e.position.map(|v| v.floor() as i32);
+            if e.taken.is_some() || x != a || z != c || !(y..=y + 1).contains(&b) {
+                continue;
+            }
+            let mut contents = self.terrain.container(pos);
+            let amount = Arc::make_mut(&mut contents).collect_drop(stack);
+            if amount == 0 {
+                continue;
+            }
+            stack.count -= amount;
+            updated = Some(contents);
+            if stack.count == 0 {
+                remove = Some(actor);
+            }
+            break;
+        }
+        if let Some(id) = remove {
+            drops.remove(&id);
+        }
+        if let Some(contents) = updated {
+            self.terrain.publish(pos, contents);
+        }
+    }
     pub fn tick_entities(&self) {
         let _span = self.timings.measure("entity_tick");
         let difficulty = {
@@ -394,7 +436,10 @@ impl Session<'_> {
         let creative = self.playing() && !slot.dead && slot.mode == GameMode::Creative;
         let inv = Arc::make_mut(&mut slot.inventory);
         let (packet, thrown) = inv.batch(requests, creative, capacity);
-        inv.commit_container(&self.game.terrain);
+        let xp = inv.commit_container(&self.game.terrain);
+        if xp > 0 {
+            slot.pickup_xp(self.game, xp);
+        }
         self.edits += thrown.len();
         for stack in thrown {
             let id = self.game.next_actor.fetch_add(1, Ordering::Relaxed);

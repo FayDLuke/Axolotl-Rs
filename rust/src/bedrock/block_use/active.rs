@@ -257,6 +257,21 @@ fn on_block(
     if matches!(name, "iron_door" | "iron_trapdoor") {
         return None;
     }
+    if let Some(subtract) = number(id, "output_subtract_bit") {
+        return Some(edit(
+            set(id, "output_subtract_bit", 1 - subtract)?,
+            Free,
+            "block.click",
+        ));
+    }
+    if matches!(name, "daylight_detector" | "daylight_detector_inverted") {
+        let target = if name == "daylight_detector" {
+            "daylight_detector_inverted"
+        } else {
+            "daylight_detector"
+        };
+        return Some(edit(states::counterpart(id, target)?, Free, "block.click"));
+    }
     if let Some(delay) = number(id, "repeater_delay") {
         return Some(edit(
             set(id, "repeater_delay", (delay + 1) % 4)?,
@@ -331,6 +346,7 @@ fn place_special(surface: &str, held: &str, target: Pos, face: u8, yaw: f32) -> 
         "brewing_stand" => ("brewing_stand", Consume, "place"),
         "redstone" => ("redstone_wire", Consume, "place"),
         "repeater" => ("unpowered_repeater", Consume, "place"),
+        "comparator" => ("unpowered_comparator", Consume, "place"),
         "nether_wart" if surface == "soul_sand" => ("nether_wart", Consume, "place"),
         "sweet_berries"
             if matches!(

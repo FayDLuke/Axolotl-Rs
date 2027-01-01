@@ -297,3 +297,53 @@ fn redstone_and_fire_prime_tnt_only_once() -> Result<()> {
     assert_eq!(g.actors.pool.lock().unwrap().len(), 2);
     Ok(())
 }
+
+#[test]
+fn dispenser_primes_tnt_only_with_free_space() -> Result<()> {
+    let g = setup()?;
+    let target = [4, 5, 1];
+    g.terrain.change(target, AIR, BEDROCK);
+    assert_eq!(g.dispense([4, 5, 0], target, item("tnt")), Some(false));
+    assert!(g.actors.pool.lock().unwrap().is_empty());
+    g.terrain.change(target, BEDROCK, AIR);
+    assert_eq!(g.dispense([4, 5, 0], target, item("tnt")), Some(true));
+    let pool = g.actors.pool.lock().unwrap();
+    let actor = pool.values().next().unwrap();
+    assert_eq!(cell(actor.position), target);
+    assert!(matches!(&actor.kind,Body::Tnt(t) if t.fuse==80));
+    Ok(())
+}
+
+#[test]
+fn burning_arrows_prime_once_unless_extinguished() -> Result<()> {
+    for wet in [false, true] {
+        let g = setup()?;
+        let mut players = g.players.lock().unwrap();
+        players.clear();
+        let pos = [5, 5, 4];
+        g.terrain.change(pos, AIR, item("tnt").block as i32);
+        g.terrain.change(
+            [5, 5, 2],
+            AIR,
+            crate::bedrock::states::first("fire").unwrap(),
+        );
+        if wet {
+            g.terrain.change(
+                [5, 5, 3],
+                AIR,
+                crate::bedrock::states::first("water").unwrap(),
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(g.dispense([5, 5, 0], [5, 5, 1], item("arrow")), Some(true));
+        }
+        for _ in 0..3 {
+            g.tick_actors(&mut players);
+        }
+        let pool = g.actors.pool.lock().unwrap();
+        assert_eq!(g.terrain.get(pos) == AIR, !wet);
+        assert_eq!(pool.len(), usize::from(!wet));
+        assert!(pool.values().all(|a| matches!(a.kind, Body::Tnt(_))));
+    }
+    Ok(())
+}

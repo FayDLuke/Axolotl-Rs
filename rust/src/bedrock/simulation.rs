@@ -11,11 +11,13 @@ use super::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod automation;
 mod physics;
+mod pistons;
 
 #[derive(Default)]
 pub(super) struct Ticks {
     clock: u64,
     powered: HashSet<Pos>,
+    analog: HashMap<Pos, u8>,
     deadlines: HashMap<Pos, u64>,
     queue: BTreeMap<(u64, Pos), i32>,
 }
@@ -67,6 +69,18 @@ impl Ticks {
             }
         }
     }
+    pub(super) fn neighbor(&mut self, pos: Pos, id: i32, changed: Pos) {
+        self.wake(pos, id);
+        if states::name(id) == Some("observer")
+            && states::watched(pos, id) == Some(changed)
+            && number(id, "powered_bit") == Some(0)
+            && !self.deadlines.contains_key(&pos)
+        {
+            let deadline = self.clock + 2;
+            self.deadlines.insert(pos, deadline);
+            self.queue.insert((deadline, pos), id);
+        }
+    }
     pub(super) fn feeds_support(&self, from: Pos, to: Pos, old: i32, new: i32) -> bool {
         [old, new].iter().any(|&id| {
             states::name(id) == Some("redstone_wire") || automation::source(from, id, to).is_some()
@@ -91,6 +105,9 @@ impl Ticks {
     pub(super) fn track(&mut self, pos: Pos, id: i32) {
         if let Some(deadline) = self.deadlines.remove(&pos) {
             self.queue.remove(&(deadline, pos));
+        }
+        if number(id, "output_subtract_bit").is_none() {
+            self.analog.remove(&pos);
         }
         if number(id, "open_bit").is_none() {
             self.powered.remove(&pos);
@@ -224,7 +241,7 @@ impl Game {
             if self.terrain.get(pos) != id {
                 continue;
             }
-            if automation::delay(id).is_some() {
+            if automation::delay(id).is_some() || states::name(id) == Some("observer") {
                 self.automate(pos, id, &active);
                 if states::name(id)
                     .and_then(copper)

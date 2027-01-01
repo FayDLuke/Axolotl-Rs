@@ -201,7 +201,9 @@ impl Terrain {
     }
 
     pub(super) fn dependent(&self, pos: Pos, id: i32) -> Option<(Pos, i32)> {
-        if let Some(pair) = super::states::door_partner(pos, id) {
+        if let Some(pair) =
+            super::states::piston_pair(pos, id).or_else(|| super::states::door_partner(pos, id))
+        {
             return (self.get(pair.0) == pair.1).then_some(pair);
         }
         let above = [pos[0], pos[1] + 1, pos[2]];
@@ -324,8 +326,24 @@ impl Terrain {
             });
             let mut ticks = self.ticking.lock().unwrap();
             ticks.track(pos, new);
+            // A stepped dust connection spans two axes. Wake both levels
+            // on signal changes and when removing a segment at either end.
+            if [expected, new]
+                .iter()
+                .any(|&id| super::states::name(id) == Some("redstone_wire"))
+            {
+                for &[x, y, z] in &super::fluids::adjacent(pos)[2..] {
+                    for at in [[x, y - 1, z], [x, y + 1, z]] {
+                        let id = self.lookup(chunks.get(&coords(at)), at);
+                        if super::states::name(id) == Some("redstone_wire") {
+                            ticks.wake(at, id);
+                        }
+                    }
+                }
+            }
             for p in super::fluids::adjacent(pos) {
-                ticks.wake(p, self.lookup(chunks.get(&coords(p)), p));
+                let neighbor = self.lookup(chunks.get(&coords(p)), p);
+                ticks.neighbor(p, neighbor, pos);
                 if ticks.feeds_support(pos, p, expected, new) {
                     for other in super::fluids::adjacent(p) {
                         let id = self.lookup(chunks.get(&coords(other)), other);

@@ -25,6 +25,9 @@ static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
 pub(super) fn name(id: i32) -> Option<&'static str> {
     Some(PALETTE.entries.get(&id)?.0.as_str())
 }
+pub(super) fn variants(name: &str) -> &'static [i32] {
+    PALETTE.ids.get(name).map(Vec::as_slice).unwrap_or_default()
+}
 pub(super) fn first(name: &str) -> Option<i32> {
     PALETTE.ids.get(name)?.first().copied()
 }
@@ -58,6 +61,12 @@ pub(super) fn item(id: i32) -> Option<(Item, &'static str)> {
     let name = name(id)?;
     let item = match name {
         "redstone_wire" => Item::by_name("redstone"),
+        "powered_comparator" | "unpowered_comparator" => Item::by_name("comparator"),
+        "daylight_detector_inverted" => Item::by_name("daylight_detector"),
+        "piston_arm_collision" => return Some((Item::by_name("piston")?, "piston")),
+        "sticky_piston_arm_collision" => {
+            return Some((Item::by_name("sticky_piston")?, "sticky_piston"))
+        }
         "powered_repeater" | "unpowered_repeater" => Item::by_name("repeater"),
         "unlit_redstone_torch" => Item::by_name("redstone_torch"),
         "lit_furnace" | "lit_blast_furnace" | "lit_smoker" | "lit_redstone_lamp" => {
@@ -145,7 +154,9 @@ pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
         Some("barrel" | "dispenser" | "dropper") => {
             return set(id, "facing_direction", [2, 5, 3, 4][quarter]).unwrap_or(id)
         }
-        Some("smoker" | "furnace" | "blast_furnace" | "unpowered_repeater") => {
+        Some(
+            "smoker" | "furnace" | "blast_furnace" | "unpowered_repeater" | "unpowered_comparator",
+        ) => {
             return set(
                 id,
                 "minecraft:cardinal_direction",
@@ -185,5 +196,70 @@ pub(super) fn door_partner([x, y, z]: super::Pos, id: i32) -> Option<(super::Pos
     Some((
         [x, if upper == 1 { y - 1 } else { y + 1 }, z],
         set(id, "upper_block_bit", 1 - upper)?,
+    ))
+}
+
+// PNX BlockObserver and BlockPistonBase use the player's eye height when
+// placing directly above or below them. Horizontal piston indices are reversed.
+pub(super) fn orient_from(
+    id: i32,
+    face: u8,
+    hit_y: f32,
+    eye: super::Pose,
+    target: super::Pos,
+) -> i32 {
+    let [x, y, z] = eye.position;
+    let near =
+        (x.floor() as i32).abs_diff(target[0]) <= 1 && (z.floor() as i32).abs_diff(target[2]) <= 1;
+    let high = near && y - target[1] as f32 > 2.;
+    let low = near && y < target[1] as f32;
+    let yaw = eye.rotation[1];
+    let q = quadrant(yaw);
+    match name(id) {
+        Some("piston" | "sticky_piston") => {
+            let direction = if high {
+                1
+            } else if low {
+                0
+            } else {
+                [3, 4, 2, 5][q]
+            };
+            set(id, "facing_direction", direction).unwrap_or(id)
+        }
+        Some("observer") => {
+            let direction = if high {
+                "down"
+            } else if low {
+                "up"
+            } else {
+                ["south", "west", "north", "east"][q]
+            };
+            set(id, "minecraft:facing_direction", direction).unwrap_or(id)
+        }
+        Some("dropper" | "dispenser" | "barrel") if high || low => {
+            set(id, "facing_direction", u8::from(high)).unwrap_or(id)
+        }
+        _ => orient(id, face, hit_y, yaw),
+    }
+}
+pub(super) fn watched(pos: super::Pos, id: i32) -> Option<super::Pos> {
+    let direction = get(id, "minecraft:facing_direction")?;
+    let index = ["down", "up", "west", "east", "north", "south"]
+        .iter()
+        .position(|s| *s == direction)?;
+    Some(super::fluids::adjacent(pos)[index])
+}
+pub(super) fn piston_pair(pos: super::Pos, id: i32) -> Option<(super::Pos, i32)> {
+    let (peer, head) = match name(id)? {
+        "piston" => ("piston_arm_collision", false),
+        "sticky_piston" => ("sticky_piston_arm_collision", false),
+        "piston_arm_collision" => ("piston", true),
+        "sticky_piston_arm_collision" => ("sticky_piston", true),
+        _ => return None,
+    };
+    let index = [0, 1, 5, 4, 3, 2][number(id, "facing_direction")? as usize];
+    Some((
+        super::fluids::adjacent(pos)[index ^ usize::from(head)],
+        counterpart(id, peer)?,
     ))
 }
