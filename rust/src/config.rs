@@ -54,6 +54,7 @@ pub struct Settings {
     pub query: bool,
     pub whitelist: bool,
     pub world: String,
+    pub flat: bool,
     pub seed: Option<i64>,
     pub view_distance: i32,
 }
@@ -152,6 +153,11 @@ impl Settings {
                 .clamp(2, 32),
             seed: seed(get("level-seed", "")),
             world: get("level-name", "world").into(),
+            flat: match get("level-type", "normal").to_ascii_lowercase().as_str() {
+                "flat" => true,
+                "normal" | "default" | "pnx" | "" => false,
+                _ => return Err("invalid level-type (normal or flat)".into()),
+            },
         })
     }
 }
@@ -162,6 +168,10 @@ mod tests {
     #[test]
     fn config_aliases_and_overrides() {
         let s = Settings::parse("# motd=skip\r\nmotd=a\n motd = x=y \r\nxbox-auth=OfF\ngamemode=V\nserver-ip=\nwhite-list=YES").unwrap();
+        assert!(!s.flat);
+        assert!(Settings::parse("level-type=FLAT").unwrap().flat);
+        assert!(!Settings::parse("level-type=DEFAULT").unwrap().flat);
+        assert!(Settings::parse("level-type=typo").is_err());
         assert_eq!(s.motd, "x=y");
         assert_eq!(s.mode, GameMode::Spectator);
         assert!(!s.online && s.whitelist && s.query && s.ipv6);

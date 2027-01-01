@@ -31,9 +31,9 @@ def dual_port():
 
 
 @contextlib.contextmanager
-def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None, console=None):
+def running(tmp, extra="", plugins=(), hardcore="yes", trace=False, stderr=None, console=None, world_type=""):
     (tmp / "server.properties").write_text(
-        f"server-ip=127.0.0.1\nserver-port={dual_port()}\nenable-ipv6=false\n"
+        f"level-type={world_type}\nserver-ip=127.0.0.1\nserver-port={dual_port()}\nenable-ipv6=false\n"
         f"motd=§aPlay; test\ngamemode=adventure\nhardcore={hardcore}\nxbox-auth=off\n",
         encoding="utf8",
     )
@@ -93,13 +93,13 @@ class NetherNet(unittest.TestCase):
                 child.stdin.flush()
             return run
 
-        with running(self.tmp, console=summon("summon cow\nsummon sheep 2 4 3\nsummon pig\n")):
+        with running(self.tmp, world_type="flat", console=summon("summon cow\nsummon sheep 2 4 3\nsummon pig\n")):
             pass
         files = list((self.tmp / "worlds").glob("*/axolotl-animals.json"))
         self.assertEqual(len(files), 1)
         saved = json.loads(files[0].read_text())["animals"]
         self.assertEqual([a["species"] for a in saved], ["Cow", "Sheep", "Pig"])
-        with running(self.tmp, console=summon("summon pig 8 4 2\n")):
+        with running(self.tmp, world_type="flat", console=summon("summon pig 8 4 2\n")):
             pass
         restored = json.loads(files[0].read_text())["animals"]
         self.assertEqual(restored[:-1], saved)
@@ -187,7 +187,8 @@ class NetherNet(unittest.TestCase):
             level = (world / "level.dat").read_bytes()
             self.assertEqual(struct.unpack("<II", level[:8]), (10, len(level) - 8))
             self.assertEqual(level[8:11], b"\x0a\x00\x00")
-            self.assertIn(b"generatorName\x04\x00flat", level)
+            self.assertIn(b"generatorName\x06\x00normal", level)
+            self.assertTrue((world / ".axolotl-rs-normal-v1").is_file())
             self.assertTrue((world / "db" / "CURRENT").is_file())
         result = subprocess.run([SERVER], cwd=self.tmp, input="status\nsave-off\ntime stop\ntime set noon\ntime add 42\ntime query\ndifficulty e\nsetworldspawn -20.5 6 256\nsave-all\nsave-on\nstop\n",
                                 timeout=8, text=True, capture_output=True, check=True)

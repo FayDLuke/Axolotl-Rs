@@ -175,16 +175,12 @@ impl Game {
             Some(seed) => seed,
             None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
+        let root = std::path::Path::new("worlds");
         self.terrain
-            .attach(std::path::Path::new("worlds"), &self.settings.world)?;
-        self.actors.attach(
-            &std::path::Path::new("worlds").join(&self.settings.world),
-            &self.next_actor,
-        )?;
-        self.animals.attach(
-            &std::path::Path::new("worlds").join(&self.settings.world),
-            &self.next_actor,
-        )?;
+            .attach_world(root, &self.settings.world, self.settings.flat)?;
+        let folder = root.join(&self.settings.world);
+        self.actors.attach(&folder, &self.next_actor)?;
+        self.animals.attach(&folder, &self.next_actor)?;
         if self.settings.hardcore {
             self.terrain.environment.get_mut().unwrap().difficulty = 3;
         }

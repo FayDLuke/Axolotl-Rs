@@ -89,3 +89,13 @@ Hewan memeriksa tabrakan lagi saat berjalan. Pagar dan tembok dikenali lewat nam
 - Anak memakai waktu simulasi aktif. Jika ruang belum cukup untuk tubuh dewasa, pertumbuhan berhenti pada tick terakhir. Pasangan perlu saling dekat tanpa penghalang. Kehamilan tidak disimpan sebagai transaksi terpisah. Bila server restart, pencarian pasangan dimulai lagi selama waktu untuk kawin masih tersisa.
 - Survival dan Adventure menukar satu ember kosong dengan susu jika ada tempat. Creative mempertahankan ember kosong. Mencukur domba memakai satu durability gunting di mode dengan persediaan terbatas. Serangan dan Looting memakai sistem combat Rust. Simulasi belum mencakup semua sumber damage lingkungan atau perubahan mob akibat petir.
 - Tes Rust mencakup siklus hidup, warna, inventory, tali, pelana, spawn, pertarungan dan penyimpanan. Tes Python memeriksa restart binary serta paket WebRTC untuk kelahiran, pertumbuhan lewat makanan, susu, warna wol dan naik-turun babi. Tampilan, suara, prediksi posisi dan respons sentuhan masih perlu dibandingkan di klien Bedrock asli.
+
+# Generator Normal
+
+[Implementasi Rust](src/bedrock/terrain/normal.rs) mengadaptasi [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/src/main/java/org/powernukkitx/level/generator) di bawah [LGPL-3.0](../LICENSE). Kredit untuk para kontributor PowerNukkitX dan Nukkit, termasuk Buddelbubi dan SeedFinding Project.
+
+* `noise.rs` mengadaptasi `utils/random/Xoroshiro128`, sampler Perlin dan NormalNoise di `noise/minecraft`, serta `densityfunction/DensityBase3dNoise`.
+* `climate.rs` menggunakan urutan noise `NormalObjectHolder`, kurva offset, factor dan jaggedness, perhitungan `DensitySlopedCheese`, `OverworldBiomePicker` dan koreksi kedalaman `OverworldBiomeResult`.
+* Generator mengevaluasi kepadatan pada kisi 4×8×4 dan melakukan interpolasi per blok. Untuk membatasi biaya CPU, implementasi ini menyederhanakan gua dan air, membatasi evaluasi di atas permukaan, dan memilih biome per kolom 4×4. Lapisan permukaan, kelompok bijih, dan pohon memakai aturan lokal Rust. Struktur, aquifer lengkap, lighting dan seluruh dekorator PNX belum diport. Seed yang sama bisa menghasilkan blok berbeda dari PNX.
+
+Untuk membangun ulang tabel kurva dan keputusan biome dari checkout yang memuat revisi tersebut, jalankan `python3 rust/tools/pnx_world.py /path/to/PowerNukkitX` dengan Java 21. Skrip mengeksekusi metode Java dari revisi terkunci saat menghasilkan `protocol/2259/pnx_world.zlib`. Server hanya memerlukan data yang sudah disertakan. Pertahankan hasil generator normal v1 untuk world tersimpan. Perubahan yang menggeser blok dasar memerlukan versi generator baru atau migrasi.
