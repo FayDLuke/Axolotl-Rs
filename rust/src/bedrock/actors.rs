@@ -5,6 +5,7 @@ mod explosions;
 mod network;
 mod projectiles;
 pub(super) use network::Visible;
+pub(super) use projectiles::Missile;
 
 use super::{
     fluids::{self, Fluid},

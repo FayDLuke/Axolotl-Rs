@@ -545,7 +545,9 @@ impl Slot {
                 action = on_block(self, game, target, previous, fluid, held, face);
             }
         }
-        if action.is_none() && (!occupied || pouring) && previous == AIR {
+        let wet_egg =
+            held.ends_with("_spawn_egg") && crate::bedrock::fluids::liquid(previous).is_some();
+        if action.is_none() && (!occupied || pouring) && (previous == AIR || wet_egg) {
             if matches!(
                 held,
                 "cow_spawn_egg"
@@ -555,6 +557,11 @@ impl Slot {
                     | "zombie_spawn_egg"
                     | "husk_spawn_egg"
                     | "spider_spawn_egg"
+                    | "skeleton_spawn_egg"
+                    | "stray_spawn_egg"
+                    | "creeper_spawn_egg"
+                    | "cave_spider_spawn_egg"
+                    | "drowned_spawn_egg"
             ) {
                 if game.allow_block(self, target, old, true) && game.spawn_egg(held, target) {
                     if self.mode == GameMode::Survival {
@@ -566,7 +573,9 @@ impl Slot {
                 out.push(self.inventory.slot_packet(hand.slot as usize));
                 return true;
             }
-            action = use_in_air_space(game, name, held, target, face, self.pose.rotation[1]);
+            if previous == AIR {
+                action = use_in_air_space(game, name, held, target, face, self.pose.rotation[1]);
+            }
         }
         let Some(action) = action else {
             return false;

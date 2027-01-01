@@ -12,10 +12,13 @@ pub(super) struct Motion {
     pub(super) grazing: u8,
     pub(super) falling: f32,
     descent: f32,
+    pub(super) contact: super::liquid::Contact,
+    pub(super) underwater: u16,
+    escape: Option<Point>,
+    seek: u8,
     pub(super) goal: Option<Point>,
     pub(super) route: super::navigation::Route,
     pub(super) steering: super::locomotion::Steering,
-    hostile_impulse: f32,
     roaming: u8,
     pub(super) panic: u8,
     pub(super) decision: u8,
@@ -26,7 +29,6 @@ pub(super) struct Motion {
 
 impl Motion {
     pub(super) fn stop(&mut self) {
-        self.hostile_impulse = 0.;
         self.steering.pace = 0.;
         self.roaming = 0;
         self.speed = 0.;
@@ -67,25 +69,13 @@ impl Animal {
                     return false;
                 }
                 for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
-                    if terrain.get([bx, by, bz]) != AIR {
+                    if !super::liquid::passable(terrain.get([bx, by, bz])) {
                         return false;
                     }
                 }
             }
         }
         true
-    }
-
-    pub(super) fn repel_hostile(&mut self, from: Point, knockback: u8) {
-        let [x, _, z] = self.position;
-        self.yaw = (from[0] - x).atan2(z - from[2]).to_degrees();
-        self.motion.grazing = 0;
-        self.motion.panic = 40;
-        self.motion.route.reset();
-        self.motion.goal = None;
-        self.motion.decision = 0;
-        self.motion.falling = 0.25;
-        self.motion.hostile_impulse = 0.22 + 0.2 * f32::from(knockback);
     }
 
     fn grass(&self, terrain: &Terrain) -> bool {
@@ -206,10 +196,10 @@ impl Animal {
             }
         }
 
-        self.motion.falling = (self.motion.falling - 0.08).max(-0.9);
-        if self.species == Species::Chicken {
-            self.motion.falling = self.motion.falling.max(-0.08);
+        if self.motion.contact.kind.is_some() {
+            self.motion.descent = 0.;
         }
+        self.motion.falling = self.vertical_speed();
         let next = [x, y + self.motion.falling, z];
         if next[1] < -64. || self.clear(terrain, next) {
             self.motion.descent += (y - next[1]).max(0.);
@@ -225,7 +215,13 @@ impl Animal {
                     landing -= 0.5;
                 }
                 self.position[1] = landing;
-                let damage = (self.motion.descent + y - landing - 3.0001).ceil();
+                let damage = if self.motion.descent + y - landing > 3.
+                    && self.contact(terrain).kind.is_some()
+                {
+                    0.
+                } else {
+                    (self.motion.descent + y - landing - 3.0001).ceil()
+                };
                 self.motion.descent = 0.;
                 if damage > 0. && self.species != Species::Chicken {
                     self.damage(game, damage, 0);
@@ -237,12 +233,38 @@ impl Animal {
             self.motion.falling = 0.;
         }
 
+        self.motion.contact = self.contact(terrain);
+        if self.motion.contact.kind.is_some() {
+            self.motion.descent = 0.;
+        }
+        self.drift(terrain);
         if self.recoil(terrain) {
             return;
         }
         self.motion.steering.walked = [0., 0.];
         if !self.species.hostile() {
             self.passive_goal(game, players);
+        }
+        let lava = self.motion.contact.kind == Some(crate::bedrock::fluids::Fluid::Lava);
+        if lava
+            || (self.motion.contact.kind.is_some()
+                && (self.motion.goal.is_none() || self.motion.goal == self.motion.escape)
+                && self.seat.drive.is_none()
+                && !self.species.undead())
+        {
+            if self.motion.seek == 0 {
+                self.motion.escape = self.shore(terrain);
+                self.motion.seek = 15;
+            } else {
+                self.motion.seek -= 1;
+            }
+            if let Some(bank) = self.motion.escape {
+                self.motion.goal = Some(bank);
+                self.motion.speed = 0.16;
+            }
+        } else {
+            self.motion.seek = 0;
+            self.motion.escape = None;
         }
         self.walk(terrain);
     }
@@ -323,26 +345,36 @@ impl Animal {
         } else {
             self.motion.route.reset();
         }
-        let speed = if self.species.hostile() || self.seat.drive.is_some() {
+        let speed = if self.seat.drive.is_some() {
             self.yaw = heading;
-            (self.motion.speed + self.motion.hostile_impulse).min(limit)
+            self.motion.speed.min(limit)
         } else {
             self.steer(heading, self.motion.speed, limit)
         };
-        self.motion.hostile_impulse *= 0.55;
-        if self.motion.hostile_impulse < 0.003 {
-            self.motion.hostile_impulse = 0.;
-        }
+        let speed = speed
+            * match self.motion.contact.kind {
+                Some(crate::bedrock::fluids::Fluid::Water) if self.species == Species::Drowned => {
+                    0.9
+                }
+                Some(crate::bedrock::fluids::Fluid::Water) => 0.55,
+                Some(crate::bedrock::fluids::Fluid::Lava) => 0.35,
+                None => 1.,
+            };
         if speed == 0. {
             return;
         }
         let (sin, cos) = heading.to_radians().sin_cos();
         let target = [x - speed * sin, self.position[1], z + speed * cos];
+        if self.motion.contact.kind != Some(crate::bedrock::fluids::Fluid::Lava)
+            && self.lava_ahead(terrain, target)
+        {
+            self.reroute(terrain);
+            return;
+        }
         if self.clear(terrain, target) {
             // Stop ordinary wandering at a drop higher than three blocks.
             if self.motion.grounded
                 && self.seat.drive.is_none()
-                && self.motion.hostile_impulse == 0.
                 && (1..=4).all(|dy| {
                     terrain.get([
                         target[0].floor() as i32,
@@ -356,6 +388,16 @@ impl Animal {
             }
             self.motion.steering.walked = [target[0] - x, target[2] - z];
             self.position = target;
+        } else if self.motion.contact.kind.is_some() && !self.motion.grounded {
+            let bank = y.floor() + 1.;
+            if self.clear(terrain, [x, bank, z])
+                && self.clear(terrain, [target[0], bank, target[2]])
+            {
+                self.motion.falling = 0.42;
+                self.position[1] = (y + 0.24).min(bank);
+            } else {
+                self.reroute(terrain);
+            }
         } else if self.motion.grounded
             && self.clear(terrain, [x, y + 1., z])
             && self.clear(terrain, [target[0], y + 1., target[2]])

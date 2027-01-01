@@ -816,11 +816,281 @@ fn arrow_push_follows_flight_and_ignores_zero_damage() -> anyhow::Result<()> {
     game.summon(None, "chicken 0.5 4 2.5").unwrap();
     let pos = [0.5, 4.3, 2.5];
     let arrow = [-2., -0.1, 0.];
-    assert!(game.projectile_animal(pos, arrow, 0, 0., false, false));
-    assert!(game.projectile_animal(pos, arrow, 2, 1., false, true));
+    assert!(game.projectile_animal(pos, arrow, 0, 0., false, false, 0));
+    assert!(game.projectile_animal(pos, arrow, 2, 1., false, true, 0));
     let animals = game.animals.actors.lock().unwrap();
     let a = animals.values().next().unwrap();
     assert_eq!(a.motion.steering.hit_id, 1);
     assert_eq!(a.motion.steering.hit_velocity, [-1.3, 0.4, 0.]);
+    Ok(())
+}
+
+fn pool(game: &Game, fluid: &str, width: i32, depth: i32) {
+    let liquid = crate::bedrock::states::first(fluid).unwrap();
+    for x in -width..=width {
+        for z in -width..=width {
+            for y in 4 - depth..4 {
+                let pos = [x, y, z];
+                assert!(game.terrain.change(pos, game.terrain.get(pos), liquid));
+            }
+        }
+    }
+}
+
+#[test]
+fn passive_mobs_float_below_the_waterline_and_climb_out() -> anyhow::Result<()> {
+    for (kind, food) in [
+        (Species::Cow, "wheat"),
+        (Species::Pig, "carrot"),
+        (Species::Chicken, "wheat_seeds"),
+        (Species::Sheep, "wheat"),
+    ] {
+        let g = setup()?;
+        pool(&g, "water", 3, 3);
+        g.targeted(None, "give", &format!("Alice {food}"));
+        let mut players = g.players.lock().unwrap();
+        let mut a = Animal::new(kind, [0.5, 4., 0.5]);
+        a.fire = 80;
+        for _ in 0..28 {
+            a.tick_contact(&g);
+            a.step(&g, &players);
+        }
+        assert!(
+            !a.motion.grounded && a.position[1] < 3.89 && a.position[1] > 3.,
+            "{kind:?}: {:?}",
+            a.position
+        );
+        assert_eq!(a.fire, 0);
+        assert_eq!(a.health, kind.health());
+        players.get_mut(&Uuid::nil()).unwrap().pose.position[2] = 6.5;
+        for _ in 0..130 {
+            a.tick_contact(&g);
+            a.step(&g, &players);
+            assert!(a.clear(&g.terrain, a.position));
+        }
+        assert!(
+            a.motion.grounded && a.position[2] >= 4. && a.position[1] == 4.,
+            "{kind:?}: {:?}",
+            a.position
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lava_burns_and_a_baited_cow_walks_around_it() -> anyhow::Result<()> {
+    let g = setup()?;
+    pool(&g, "lava", 1, 1);
+    g.targeted(None, "give", "Alice wheat");
+    let mut players = g.players.lock().unwrap();
+    players.get_mut(&Uuid::nil()).unwrap().pose.position[2] = -3.;
+    let mut cow = Animal::new(Species::Cow, [0.5, 4., 3.5]);
+    for _ in 0..170 {
+        cow.tick_contact(&g);
+        cow.step(&g, &players);
+        assert_eq!(cow.health, 10.);
+    }
+    assert!(cow.position[2] < -1.2, "{:?}", cow.position);
+    g.summon(None, "pig 0.5 4 0.5").unwrap();
+    for _ in 0..5 {
+        g.tick_animals(&mut players);
+    }
+    {
+        let animals = g.animals.actors.lock().unwrap();
+        let pig = animals.values().next().unwrap();
+        assert!(pig.fire > 0 && pig.position[1] < 3.89);
+        assert_eq!(pig.health, 6.);
+    }
+    for _ in 0..45 {
+        g.tick_animals(&mut players);
+    }
+    assert!(g.animals.actors.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn submerged_mobs_drown_but_undead_breathe_and_water_damps_hits() -> anyhow::Result<()> {
+    let g = setup()?;
+    pool(&g, "water", 2, 3);
+    let players = g.players.lock().unwrap();
+    for kind in [Species::Pig, Species::Drowned] {
+        let mut a = Animal::new(kind, [0.5, 1., 0.5]);
+        for _ in 0..320 {
+            a.tick_contact(&g);
+        }
+        assert_eq!(a.health, if kind == Species::Pig { 8. } else { 20. });
+        a.knock_back([1., 0.], 0.3);
+        a.step(&g, &players);
+        assert!((a.position[0] - 0.74).abs() < 0.001);
+    }
+    Ok(())
+}
+
+#[test]
+fn skeleton_and_stray_shoot_through_open_space_only_with_pvp_off() -> anyhow::Result<()> {
+    for kind in ["skeleton", "stray"] {
+        let g = setup()?;
+        g.terrain.environment.lock().unwrap().time = 15000;
+        g.summon(None, &format!("{kind} 0.5 4 6.5")).unwrap();
+        let mut players = g.players.lock().unwrap();
+        players.get_mut(&Uuid::nil()).unwrap().damage.protection = 0;
+        assert!(g.terrain.change([0, 5, 3], AIR, DIRT));
+        for _ in 0..8 {
+            g.tick_animals(&mut players);
+            g.tick_actors(&mut players);
+        }
+        assert_eq!(players[&Uuid::nil()].vitals.health, 20.);
+        assert!(g.terrain.change([0, 5, 3], DIRT, AIR));
+        for _ in 0..10 {
+            g.tick_animals(&mut players);
+            g.tick_actors(&mut players);
+        }
+        let p = &players[&Uuid::nil()];
+        assert!(p.vitals.health < 20.);
+        assert_eq!(p.effects.level(2) > 0., kind == "stray");
+        assert_eq!(
+            g.animals
+                .actors
+                .lock()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .health,
+            20.
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn creeper_fuse_cancels_and_blast_respects_mob_griefing() -> anyhow::Result<()> {
+    for grief in [false, true] {
+        let mut g = setup()?;
+        g.settings.mob_griefing = grief;
+        g.summon(None, "creeper 0.5 4 2.5").unwrap();
+        let mut players = g.players.lock().unwrap();
+        players.get_mut(&Uuid::nil()).unwrap().damage.protection = 0;
+        for _ in 0..15 {
+            g.tick_animals(&mut players);
+        }
+        players.get_mut(&Uuid::nil()).unwrap().mode = GameMode::Creative;
+        g.tick_animals(&mut players);
+        assert_eq!(
+            g.animals
+                .actors
+                .lock()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .fuse,
+            0
+        );
+        players.get_mut(&Uuid::nil()).unwrap().mode = GameMode::Survival;
+        for _ in 0..29 {
+            g.tick_animals(&mut players);
+        }
+        assert_eq!(g.animals.actors.lock().unwrap().len(), 1);
+        g.tick_animals(&mut players);
+        assert!(g.animals.actors.lock().unwrap().is_empty());
+        assert!(players[&Uuid::nil()].vitals.health < 20.);
+        assert_eq!(g.terrain.get([0, 3, 2]) == AIR, grief);
+    }
+    Ok(())
+}
+
+#[test]
+fn cave_spider_poison_and_new_spawn_eggs_respect_peaceful() -> anyhow::Result<()> {
+    let g = setup()?;
+    g.terrain.environment.lock().unwrap().time = 15000;
+    g.summon(None, "cave_spider 0.5 4 1.5").unwrap();
+    let mut players = g.players.lock().unwrap();
+    players.get_mut(&Uuid::nil()).unwrap().damage.protection = 0;
+    g.tick_animals(&mut players);
+    assert_eq!(players[&Uuid::nil()].effects.level(19), 1.);
+    for (i, name) in ["skeleton", "stray", "drowned", "creeper", "cave_spider"]
+        .into_iter()
+        .enumerate()
+    {
+        let egg = format!("{name}_spawn_egg");
+        assert!(Item::by_name(&egg).is_some(), "{egg}");
+        assert!(g.spawn_egg(&egg, [3 + i as i32, 4, 3]));
+    }
+    g.terrain.environment.lock().unwrap().difficulty = 0;
+    g.tick_animals(&mut players);
+    assert!(g.animals.actors.lock().unwrap().is_empty());
+    assert!(!g.spawn_egg("skeleton_spawn_egg", [0, 4, 2]));
+    Ok(())
+}
+
+#[test]
+fn flowing_water_pushes_downstream_and_shallow_liquid_checks_the_surface() -> anyhow::Result<()> {
+    use crate::bedrock::states;
+    let g = setup()?;
+    let water = states::first("water").unwrap();
+    for x in 0..3 {
+        assert!(g.terrain.change(
+            [x, 4, 0],
+            AIR,
+            states::set(water, "liquid_depth", x * 3).unwrap()
+        ));
+    }
+    let mut cow = Animal::new(Species::Cow, [1.5, 4., 0.5]);
+    cow.tick_contact(&g);
+    cow.drift(&g.terrain);
+    assert!(cow.position[0] > 1.5);
+    cow.position = [2.5, 4.4, 0.5];
+    assert!(cow.contact(&g.terrain).kind.is_none());
+    cow.position[1] = 4.1;
+    assert!(cow.contact(&g.terrain).kind.is_some());
+    Ok(())
+}
+
+#[test]
+fn drowned_can_throw_a_trident_underwater_and_remains_unburned() -> anyhow::Result<()> {
+    let g = setup()?;
+    pool(&g, "water", 6, 3);
+    g.summon(None, "drowned 0.5 1 5.5").unwrap();
+    g.animals
+        .actors
+        .lock()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()
+        .trident = true;
+    let mut players = g.players.lock().unwrap();
+    let player = players.get_mut(&Uuid::nil()).unwrap();
+    player.pose.position[1] = 1. + crate::bedrock::world::EYE_HEIGHT;
+    player.damage.protection = 0;
+    for _ in 0..8 {
+        g.tick_animals(&mut players);
+        g.tick_actors(&mut players);
+    }
+    let animals = g.animals.actors.lock().unwrap();
+    let a = animals.values().next().unwrap();
+    assert_eq!(a.fire, 0);
+    assert!(players[&Uuid::nil()].vitals.health < 20.);
+    assert!(a.trident);
+    assert!(Item::by_name("trident").is_some());
+    Ok(())
+}
+
+#[test]
+fn chasing_monster_cannot_redirect_a_hit_toward_the_attacker() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.summon(None, "husk 0.5 4 2.5").unwrap();
+    let mut players = game.players.lock().unwrap();
+    {
+        let mut pool = game.animals.actors.lock().unwrap();
+        let a = pool.values_mut().next().unwrap();
+        a.hit(&game, players.get_mut(&Uuid::nil()).unwrap(), 1.);
+    }
+    game.tick_animals(&mut players);
+    let pool = game.animals.actors.lock().unwrap();
+    let a = pool.values().next().unwrap();
+    assert_eq!(a.motion.steering.hit_id, 1);
+    assert!(a.position[2] > 2.75 && a.position[1] > 4.);
     Ok(())
 }

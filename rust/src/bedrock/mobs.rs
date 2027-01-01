@@ -5,6 +5,7 @@ mod hostile;
 mod interaction;
 pub(super) use interaction::Prompt;
 mod life;
+mod liquid;
 mod locomotion;
 mod navigation;
 mod network;
@@ -28,7 +29,7 @@ use std::{
 };
 
 const LIMIT: usize = 64;
-const USAGE: &str = "Usage: /summon <cow|sheep|pig|chicken|zombie|husk|spider> [x y z]";
+const USAGE: &str = "Usage: /summon <cow|sheep|pig|chicken|zombie|husk|spider|skeleton|stray|creeper|cave_spider|drowned> [x y z]";
 type Point = [f32; 3];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -40,6 +41,11 @@ enum Species {
     Zombie,
     Husk,
     Spider,
+    Skeleton,
+    Stray,
+    Creeper,
+    CaveSpider,
+    Drowned,
 }
 
 impl Species {
@@ -48,6 +54,12 @@ impl Species {
             Self::Zombie => "minecraft:zombie",
             Self::Husk => "minecraft:husk",
             Self::Spider => "minecraft:spider",
+            Self::Skeleton => "minecraft:skeleton",
+            Self::Stray => "minecraft:stray",
+            Self::Creeper => "minecraft:creeper",
+            Self::CaveSpider => "minecraft:cave_spider",
+            Self::Drowned => "minecraft:drowned",
+
             Self::Cow => "minecraft:cow",
             Self::Chicken => "minecraft:chicken",
             Self::Sheep => "minecraft:sheep",
@@ -55,19 +67,33 @@ impl Species {
         }
     }
     fn hostile(self) -> bool {
-        matches!(self, Self::Zombie | Self::Husk | Self::Spider)
+        !matches!(self, Self::Cow | Self::Sheep | Self::Pig | Self::Chicken)
+    }
+    fn undead(self) -> bool {
+        matches!(
+            self,
+            Self::Zombie | Self::Husk | Self::Skeleton | Self::Stray | Self::Drowned
+        )
+    }
+    fn archer(self) -> bool {
+        matches!(self, Self::Skeleton | Self::Stray)
     }
     fn radius(self) -> f32 {
         match self {
             Self::Chicken => 0.2,
             Self::Spider => 0.7,
-            Self::Zombie | Self::Husk => 0.3,
+            Self::CaveSpider => 0.35,
+            s if s.hostile() => 0.3,
             _ => 0.45,
         }
     }
     fn health(self) -> f32 {
         if self.hostile() {
-            return if self == Self::Spider { 16. } else { 20. };
+            return match self {
+                Self::Spider => 16.,
+                Self::CaveSpider => 12.,
+                _ => 20.,
+            };
         }
         if self == Self::Chicken {
             4.
@@ -79,7 +105,13 @@ impl Species {
     }
     fn height(self) -> f32 {
         if self.hostile() {
-            return if self == Self::Spider { 0.9 } else { 1.95 };
+            return match self {
+                Self::Spider => 0.9,
+                Self::CaveSpider => 0.5,
+                Self::Creeper => 1.7,
+                Self::Skeleton | Self::Stray => 1.99,
+                _ => 1.95,
+            };
         }
         if self == Self::Chicken {
             0.7
@@ -91,7 +123,6 @@ impl Species {
     }
     fn likes(self, held: Option<&str>) -> bool {
         match self {
-            Self::Zombie | Self::Husk | Self::Spider => false,
             Self::Chicken => matches!(
                 held,
                 Some(
@@ -107,6 +138,7 @@ impl Species {
                 held,
                 Some("minecraft:carrot" | "minecraft:potato" | "minecraft:beetroot")
             ),
+            _ => false,
         }
     }
 }
@@ -156,6 +188,8 @@ struct Animal {
     fire: u16,
     hit_by_player: u8,
     motion: ai::Motion,
+    fuse: u8,
+    trident: bool,
     lay_in: u16,
 }
 
@@ -172,6 +206,8 @@ impl Animal {
         };
         Self {
             life: Default::default(),
+            fuse: 0,
+            trident: species == Species::Drowned && roll(100) < 15,
             lay_in: if species == Species::Chicken {
                 6000 + roll(6001) as u16
             } else {
@@ -217,9 +253,6 @@ impl Animal {
             return vec![];
         }
         let (name, max) = match (self.species, cooked) {
-            (Species::Zombie | Species::Husk | Species::Spider, _) => {
-                return self.monster_loot(looting)
-            }
             (Species::Chicken, false) => ("chicken", 1),
             (Species::Chicken, true) => ("cooked_chicken", 1),
             (Species::Cow, false) => ("beef", 3),
@@ -228,6 +261,7 @@ impl Animal {
             (Species::Sheep, true) => ("cooked_mutton", 2),
             (Species::Pig, false) => ("porkchop", 3),
             (Species::Pig, true) => ("cooked_porkchop", 3),
+            _ => return self.monster_loot(looting),
         };
         let mut loot = vec![Stack::loose(
             Item::by_name(name).expect("registered meat"),
@@ -270,7 +304,7 @@ impl Animal {
             let pos = std::array::from_fn(|i| {
                 (from[i] + delta[i] * n as f32 / steps as f32).floor() as i32
             });
-            game.terrain.get(pos) == super::world::AIR
+            liquid::passable(game.terrain.get(pos))
         })
     }
 
@@ -323,14 +357,9 @@ impl Animal {
         if self.dying == 0 {
             let [x, _, z] = player.pose.feet();
             let level = weapon.level("knockback");
-            if self.species.hostile() {
-                self.repel_hostile(player.pose.feet(), level);
-            } else {
-                let force = 0.3
-                    + if player.movement.sprinting { 0.09 } else { 0. }
-                    + 0.5 * f32::from(level);
-                self.knock_back([self.position[0] - x, self.position[2] - z], force);
-            }
+            let force =
+                0.3 + if player.movement.sprinting { 0.09 } else { 0. } + 0.5 * f32::from(level);
+            self.knock_back([self.position[0] - x, self.position[2] - z], force);
         }
         if player.finite() {
             player.vitals.exhaust(0.1);
@@ -371,6 +400,12 @@ impl Game {
             "zombie" => Species::Zombie,
             "husk" => Species::Husk,
             "spider" => Species::Spider,
+            "skeleton" => Species::Skeleton,
+            "stray" => Species::Stray,
+            "creeper" => Species::Creeper,
+            "cave_spider" => Species::CaveSpider,
+            "drowned" => Species::Drowned,
+
             "chicken" => Species::Chicken,
             "sheep" => Species::Sheep,
             "pig" => Species::Pig,
@@ -410,6 +445,12 @@ impl Game {
             "zombie_spawn_egg" => Species::Zombie,
             "husk_spawn_egg" => Species::Husk,
             "spider_spawn_egg" => Species::Spider,
+            "skeleton_spawn_egg" => Species::Skeleton,
+            "stray_spawn_egg" => Species::Stray,
+            "creeper_spawn_egg" => Species::Creeper,
+            "cave_spider_spawn_egg" => Species::CaveSpider,
+            "drowned_spawn_egg" => Species::Drowned,
+
             "chicken_spawn_egg" => Species::Chicken,
             "pig_spawn_egg" => Species::Pig,
             "sheep_spawn_egg" => Species::Sheep,
@@ -462,8 +503,12 @@ impl Game {
         damage: f32,
         fire: bool,
         player: bool,
+        shooter: u32,
     ) -> bool {
-        for a in self.animals.actors.lock().unwrap().values_mut() {
+        for (&id, a) in self.animals.actors.lock().unwrap().iter_mut() {
+            if id == shooter {
+                continue;
+            }
             let [x, y, z] = a.position;
             let width = a.species.radius();
             if a.dying == 0
@@ -477,7 +522,7 @@ impl Game {
                     if fire {
                         a.fire = 100;
                     }
-                    if a.damage(self, damage, 0) && a.dying == 0 && !a.species.hostile() {
+                    if a.damage(self, damage, 0) && a.dying == 0 {
                         a.knock_back([velocity[0], velocity[2]], 0.3 + 0.5 * f32::from(punch));
                     }
                 }
@@ -509,6 +554,10 @@ impl Game {
         for a in animals.values_mut() {
             a.motion.active = a.nearby(players);
             if a.dying == 0 && a.motion.active {
+                a.tick_contact(self);
+                if a.dying != 0 {
+                    continue;
+                }
                 a.age(&self.terrain);
                 if a.species == Species::Chicken && !a.baby() {
                     a.lay_in = a.lay_in.saturating_sub(1);
@@ -533,6 +582,7 @@ impl Game {
             }
         }
         life::pair(self, &mut animals);
+        let mut actions = Vec::new();
         animals.retain(|&id, animal| {
             animal.drive(id, players);
             if animal.dying > 0 {
@@ -542,13 +592,29 @@ impl Game {
             animal.cooldown = animal.cooldown.saturating_sub(1);
             animal.follow_lead(self, players);
             if animal.species.hostile() && animal.motion.active {
-                animal.hunt(self, players, env, id);
+                if let Some(action) = animal.hunt(self, players, env, id) {
+                    let exploded = matches!(action, hostile::Attack::Blast(_));
+                    actions.push(action);
+                    if exploded {
+                        return false;
+                    }
+                }
             }
             animal.step(self, players);
             animal.carry(players);
             animal.position[1] >= -64.
         });
         ai::separate(&mut animals, &self.terrain);
+        // Actor ticks can lock the animal pool. Never take these in reverse.
+        drop(animals);
+        for action in actions {
+            match action {
+                hostile::Attack::Shot(id, from, to, missile) => {
+                    self.monster_shot(id, from, to, missile)
+                }
+                hostile::Attack::Blast(pos) => self.creeper_blast(pos, players),
+            }
+        }
     }
 }
 
