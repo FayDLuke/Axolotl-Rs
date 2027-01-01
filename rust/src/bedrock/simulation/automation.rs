@@ -52,6 +52,7 @@ fn support(pos: Pos, id: i32) -> Pos {
 pub(super) fn source(from: Pos, id: i32, to: Pos) -> Option<u8> {
     Some(match states::name(id)? {
         "redstone_block" => 15,
+        "trapped_chest" => 0, // actual power is the number of viewers
         "daylight_detector" | "daylight_detector_inverted" => number(id, "redstone_signal")?,
         "observer" => {
             let watch = states::watched(from, id)?;
@@ -85,6 +86,18 @@ pub(super) fn source(from: Pos, id: i32, to: Pos) -> Option<u8> {
 // Do not hold Ticks over block lookups. Terrain edits take the locks in
 // chunk -> tick order. Only analog output needs the second lookup.
 pub(super) fn strength(world: &Terrain, from: Pos, id: i32, to: Pos) -> Option<u8> {
+    if states::name(id) == Some("trapped_chest") {
+        return Some(
+            world
+                .ticking
+                .lock()
+                .unwrap()
+                .trapped
+                .get(&from)
+                .copied()
+                .unwrap_or(0),
+        );
+    }
     let value = source(from, id, to)?;
     if value != 0 && number(id, "output_lit_bit").is_some() {
         return Some(
@@ -401,7 +414,7 @@ impl Game {
         let input = rear(pos, id);
         let other = world.get(input);
         let main = if let Some(kind) = Container::at(other) {
-            world.container(input).fullness(kind)
+            world.signal_from_inventory(input, kind)
         } else {
             strength(world, input, other, pos)
                 .or_else(|| number(other, "redstone_signal"))

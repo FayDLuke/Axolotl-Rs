@@ -1,6 +1,10 @@
 //! Per-viewer spawn, metadata, seat links, movement and despawn.
 use super::*;
 use crate::bedrock::world::View;
+
+// Bedrock simulates the controlling rider's vehicle between server updates.
+// Advertise liquid buoyancy on spawn AND subsequent metadata updates.
+const BUOYANCY: &str = r#"{"apply_gravity":true,"base_buoyancy":1.0,"big_wave_probability":0.03,"big_wave_speed":10.0,"can_auto_step_from_liquid":false,"drag_down_on_buoyancy_removed":0.0,"liquid_blocks":["minecraft:water","minecraft:flowing_water"],"movement_type":"waves"}"#;
 #[derive(Default)]
 pub(in crate::bedrock) struct Visible(HashMap<u32, Snapshot>);
 #[derive(Default)]
@@ -10,6 +14,7 @@ struct Snapshot {
     riders: [Option<u32>; 2],
     paddles: [f32; 2],
     fuse: u8,
+    idle_ticks: u8,
 }
 
 fn link(id: u32, rider: u32, kind: u8) -> Packet {
@@ -47,9 +52,16 @@ impl Actor {
             s.metadata(p);
             return;
         }
-        p.uint(if boat { 6 } else { 4 });
+        let chest = matches!(&self.kind,Body::Boat(b) if b.cargo.is_some());
+        p.uint(if boat { 10 + 3 * u32::from(chest) } else { 4 });
         p.raw(&[0, 7, 7]);
-        let flags = (1u64 << 48) | (1 << 49) | if boat { 1 << 44 } else { 1 << 10 };
+        let flags = (1u64 << 48)
+            | (1 << 49)
+            | if boat {
+                (1 << 44) | (1 << 37) | (u64::from(chest) << 36)
+            } else {
+                1 << 10
+            };
         p.ulong(flags << 1);
         p.raw(&[53, 3, 3]);
         p.float(if boat { 1.3 } else { 0.98 });
@@ -64,6 +76,19 @@ impl Actor {
             Body::Boat(b) => {
                 p.raw(&[2, 2, 2]);
                 p.int(i32::from(b.variant));
+                p.raw(&[1, 2, 2]); // structural integrity
+                p.int(40);
+                p.raw(&[74, 0, 0, 0]); // controlling seat
+                p.raw(&[119, 0, 0, 1]); // IS_BUOYANT
+                p.raw(&[121, 4, 4]);
+                p.string(BUOYANCY);
+                if chest {
+                    p.raw(&[44, 0, 0, 34]); // WindowTypes::CHEST_BOAT
+                    p.raw(&[45, 2, 2]);
+                    p.int(27);
+                    p.raw(&[46, 2, 2]);
+                    p.int(0);
+                }
                 for (key, time) in [13, 14].into_iter().zip(b.paddles) {
                     p.raw(&[key, 3, 3]);
                     p.float(time);
@@ -77,6 +102,7 @@ impl Actor {
         p.uint(id);
         let boat = matches!(self.kind, Body::Boat(_));
         p.string(match &self.kind {
+            Body::Boat(b) if b.cargo.is_some() => "minecraft:chest_boat",
             Body::Boat(_) => "minecraft:boat",
             Body::Tnt(_) => "minecraft:tnt",
             Body::Shot(s) => s.name,
@@ -132,7 +158,7 @@ impl Visible {
             if !view.contains(cell(a.position)) {
                 continue;
             }
-            let now = a.snapshot();
+            let mut now = a.snapshot();
             let old = self.0.get(&id);
             if let Some(old) = old {
                 if old.paddles != now.paddles || (now.fuse != old.fuse && now.fuse % 5 == 0) {
@@ -142,7 +168,13 @@ impl Visible {
                     p.raw(&[0; 3]);
                     out.push(p);
                 }
-                if old.pos != now.pos || old.angle != now.angle {
+                // A seated client may drift locally even while the server
+                // position is constant. Re-anchor stationary riders at 2 Hz.
+                if old.pos == now.pos && old.angle == now.angle && now.riders[0].is_some() {
+                    now.idle_ticks = old.idle_ticks + 1;
+                }
+                if old.pos != now.pos || old.angle != now.angle || now.idle_ticks >= 10 {
+                    now.idle_ticks = 0;
                     let mut p = Packet::new(0x12);
                     p.uint(id);
                     p.raw(&[0]);

@@ -324,7 +324,7 @@ def creative(save_ids):
 
 def recipes(supported, lookup, save_ids, items, limit):
     """Personal grid and workbench recipes with a single concrete output."""
-    found, extra = [], []
+    found, extra, cutter = [], [], []
     item_tags = json.loads(read("item_tags.json"))
     # The current crafting transaction supports one output and no residue.
     excluded = {"minecraft:" + key for key in (
@@ -334,7 +334,7 @@ def recipes(supported, lookup, save_ids, items, limit):
     tags = {"minecraft:planks", "minecraft:coals", "minecraft:stone_tool_materials"}
     for kind in ("shaped", "shapeless"):
         for recipe in json.loads(read(f"recipes/{kind}_crafting.json")):
-            if recipe["block"] != "crafting_table" or len(recipe["output"]) != 1:
+            if recipe["block"] not in ("crafting_table", "stonecutter") or len(recipe["output"]) != 1:
                 continue
             result = recipe["output"][0]
             if isinstance(result, str):
@@ -383,8 +383,18 @@ def recipes(supported, lookup, save_ids, items, limit):
                     break
             else:
                 if any(names):
-                    (found if old else extra).append([width, names, output[2], output[1], result.get("count",1)])
+                    target = cutter if recipe["block"] == "stonecutter" else (found if old else extra)
+                    target.append([width, names, output[2], output[1], result.get("count",1)])
     found.extend(extra)
+    upgrades = []
+    for recipe in json.loads(read("recipes/smithing.json")):
+        names = [recipe[k]["name"] for k in ("input", "addition", "template")]
+        assert all(name in items for name in names + [recipe["output"]])
+        upgrades.append([0, names, recipe["output"], 0, 1])
+    for name, group in (("stonecutter", cutter), ("smithing", upgrades)):
+        print(f"{name} recipes: {len(group)}")
+        (OUTPUT / f"{name}.json").write_text("[\n" + ",\n".join(map(json.dumps, group)) + "\n]\n")
+
     used = {name[1:] for _, inputs, *_ in found for name in inputs if name.startswith("#")}
     (OUTPUT / "recipe_tags.json").write_text(json.dumps(
         {k: item_tags[k] for k in sorted(used)}, indent=2) + "\n")
@@ -424,6 +434,7 @@ def persisted_states(save_ids):
         powder_snow cauldron snow_layer pumpkin carved_pumpkin campfire soul_campfire
         lever candle fence_gate trapdoor wooden_door respawn_anchor sea_pickle
         furnace lit_furnace blast_furnace lit_blast_furnace smoker lit_smoker
+        chest trapped_chest ender_chest stonecutter_block grindstone
         brewing_stand barrel hopper dispenser dropper redstone_wire redstone_block
         redstone_lamp lit_redstone_lamp unlit_redstone_torch powered_repeater unpowered_repeater
         tnt fire sand red_sand gravel anvil chipped_anvil damaged_anvil dragon_egg
@@ -444,7 +455,7 @@ def persisted_states(save_ids):
         resistance.extend(struct.pack("<f", strength))
         active = key in interactive or key.endswith(("_log", "_wood", "_hyphae", "_slab", "_stairs",
                 "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake",
-                "_pressure_plate", "_concrete_powder", "copper_bulb"))
+                "_pressure_plate", "_concrete_powder", "copper_bulb", "copper_chest"))
         if not active and index not in save_ids and key not in {"air", "bedrock", "dirt", "grass_block"}:
             continue
         props = list(Nbt(fields[b"states"], True).compound())

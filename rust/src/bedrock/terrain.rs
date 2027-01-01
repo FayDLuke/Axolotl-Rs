@@ -1,7 +1,7 @@
 //! Sparse edits over a world-specific, immutable generator.
 mod normal;
 mod storage;
-use super::inventory::containers::{Container, Contents, EMPTY};
+use super::inventory::containers::{chests::chest, Container, Contents, EMPTY};
 type Containers = HashMap<Pos, Arc<Contents>>;
 use super::environment::Environment;
 use super::{
@@ -40,6 +40,29 @@ pub(super) struct BlockChange {
     after: i32,
 }
 impl BlockChange {
+    pub(super) fn append_chests(self, terrain: &Terrain, out: &mut Vec<Packet>) {
+        if !chest(self.before) && !chest(self.after) {
+            return;
+        }
+        // Removing one member of a row of three can also pair the remaining two.
+        for (dx, dz) in [
+            (0, 0),
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (2, 0),
+            (-2, 0),
+            (0, 2),
+            (0, -2),
+        ] {
+            let [x, y, z] = self.pos;
+            let pos = [x + dx, y, z + dz];
+            if chest(terrain.get(pos)) {
+                out.push(terrain.chest_update(pos));
+            }
+        }
+    }
     pub fn append(self, out: &mut Vec<Packet>) {
         out.push(block_update(self.pos, self.after));
         if self.after == AIR && super::fluids::liquid(self.before).is_none() {
@@ -183,8 +206,33 @@ impl Terrain {
             .unwrap_or_else(|| EMPTY.clone())
     }
     pub(super) fn set_container(&self, pos: Pos, contents: Arc<Contents>) -> Arc<Contents> {
+        self.store(&mut self.containers.lock().unwrap(), pos, contents)
+    }
+    pub(super) fn publish_pair(
+        &self,
+        positions: [Pos; 2],
+        values: [Arc<Contents>; 2],
+    ) -> [Arc<Contents>; 2] {
+        let result = {
+            let mut containers = self.containers.lock().unwrap();
+            let [a, b] = values;
+            [
+                self.store(&mut containers, positions[0], a),
+                self.store(&mut containers, positions[1], b),
+            ]
+        };
+        for pos in positions {
+            self.notify_comparators(pos);
+        }
+        result
+    }
+    fn store(
+        &self,
+        containers: &mut HashMap<Coords, Containers>,
+        pos: Pos,
+        contents: Arc<Contents>,
+    ) -> Arc<Contents> {
         let coord = coords(pos);
-        let mut containers = self.containers.lock().unwrap();
         let chunk = containers.entry(coord).or_default();
         let value = if contents.empty() && contents.1.idle() {
             chunk.remove(&pos);
@@ -372,14 +420,14 @@ impl Terrain {
         let (count, bytes) = if let Some(generator) = &self.normal {
             let count = generator.chunk((x, z)).encode(&mut data, edits.as_ref());
             (count, data.0.as_slice())
-        } else if let Some(edits) = edits {
+        } else if let Some(edits) = &edits {
             let top = edits.keys().next_back().copied().unwrap_or_default().max(0);
             for sy in -4..=top {
                 if sy != 0 && !edits.contains_key(&sy) {
                     data.raw(&[8, 0]);
                     continue;
                 }
-                let blocks = blocks(&edits, sy);
+                let blocks = blocks(edits, sy);
                 encode_subchunk(&mut data, &blocks);
             }
             world::biomes(&mut data);
@@ -389,7 +437,26 @@ impl Terrain {
         };
         p.uint(count);
         p.raw(&[0; 3]);
-        p.bytes(bytes);
+        if let Some(edits) = &edits {
+            for (&sy, section) in edits {
+                for &(i, id) in section.iter() {
+                    if chest(id) {
+                        let i = i32::from(i);
+                        self.chest_nbt(
+                            [
+                                16 * x + (i >> 8),
+                                16 * sy + (i & 15),
+                                16 * z + ((i >> 4) & 15),
+                            ],
+                            &mut data,
+                        );
+                    }
+                }
+            }
+            p.bytes(&data.0);
+        } else {
+            p.bytes(bytes);
+        }
         p.raw(&[0]);
         p
     }

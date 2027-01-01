@@ -260,6 +260,15 @@ impl Session<'_> {
                 }
                 return;
             }
+            if let Some(station) = super::inventory::Station::at(block) {
+                if std::sync::Arc::make_mut(&mut player.inventory)
+                    .open_station(pos, station, self.actor, out)
+                    .is_err()
+                {
+                    player.inventory_dirty = true;
+                }
+                return;
+            }
             if super::Inventory::is_workbench(block) {
                 if std::sync::Arc::make_mut(&mut player.inventory)
                     .open_workbench(pos, self.actor, out)
@@ -343,7 +352,7 @@ impl Session<'_> {
             if hand == 0 {
                 match action {
                     1 => self.attack(actor, selected, item),
-                    0 | 2 => self.use_animal(actor, selected, item),
+                    0 | 2 => self.use_animal(actor, selected, item, out),
                     _ => {}
                 }
             }

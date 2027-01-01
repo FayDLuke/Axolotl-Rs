@@ -1,5 +1,7 @@
 //! CraftingDataPacket and atomic personal and workbench crafting for protocol 2259.
-use super::{Inventory, Item, Packet, Reader, Stack, Window, CURSOR, GRID, MAIN, PERSONAL, SIZE};
+use super::{
+    Inventory, Item, Packet, Reader, Stack, Station, Window, CURSOR, GRID, MAIN, PERSONAL, SIZE,
+};
 use anyhow::{ensure, Context, Result};
 use std::sync::LazyLock;
 
@@ -8,6 +10,7 @@ pub(super) static MATERIALS: LazyLock<Vec<i16>> = LazyLock::new(|| {
 });
 
 struct Recipe {
+    station: Option<Station>,
     width: usize,
     inputs: Vec<&'static str>,
     output: Item,
@@ -15,33 +18,60 @@ struct Recipe {
 }
 static RECIPES: LazyLock<Vec<Recipe>> = LazyLock::new(|| {
     type Record = (usize, Vec<&'static str>, &'static str, u32, u8);
-    let data: Vec<Record> =
-        serde_json::from_str(include_str!("../../../protocol/2259/recipes.json")).unwrap();
-    data.into_iter()
-        .map(|(width, inputs, name, block, count)| {
-            let output = if block == 0 {
-                Item::by_name(name).unwrap()
-            } else {
-                Item::by_block(block as i32).unwrap().0
-            };
-            assert!((1..=output.limit()).contains(&count));
-            Recipe {
-                width,
-                inputs,
-                output,
-                count,
-            }
-        })
-        .collect()
+    [
+        (None, include_str!("../../../protocol/2259/recipes.json")),
+        (
+            Some(Station::Cutter),
+            include_str!("../../../protocol/2259/stonecutter.json"),
+        ),
+        (
+            Some(Station::Smith),
+            include_str!("../../../protocol/2259/smithing.json"),
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(station, src)| {
+        serde_json::from_str::<Vec<Record>>(src)
+            .unwrap()
+            .into_iter()
+            .map(move |(width, inputs, name, block, count)| {
+                let output = if block == 0 {
+                    Item::by_name(name).unwrap()
+                } else {
+                    Item::by_block(block as i32).unwrap().0
+                };
+                assert!((1..=output.limit()).contains(&count));
+                Recipe {
+                    station,
+                    width,
+                    inputs,
+                    output,
+                    count,
+                }
+            })
+    })
+    .collect()
 });
-
+pub(super) fn station_input(kind: Station, i: usize, item: Item) -> bool {
+    RECIPES
+        .iter()
+        .rev()
+        .take_while(|r| r.station.is_some())
+        .any(|r| r.station == Some(kind) && r.inputs.get(i).is_some_and(|name| matches(name, item)))
+}
+fn write_result(p: &mut Packet, recipe: &Recipe) {
+    p.int(i32::from(recipe.output.id));
+    p.raw(&[recipe.count, 0, 0]);
+    p.int(recipe.output.block as i32);
+    p.bytes(&[0; 10]);
+}
 static NETWORK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let mut p = Packet::new(0x34);
     for shaped in [true, false] {
         let list = RECIPES
             .iter()
             .enumerate()
-            .filter(|(_, r)| (r.width != 0) == shaped);
+            .filter(|(_, r)| r.station != Some(Station::Smith) && (r.width != 0) == shaped);
         p.uint(list.clone().count() as u32);
         for (index, recipe) in list {
             let id = index as u32 + 1;
@@ -70,12 +100,13 @@ static NETWORK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                 }
             }
             p.uint(1);
-            p.int(i32::from(recipe.output.id));
-            p.raw(&[recipe.count, 0, 0]);
-            p.int(recipe.output.block as i32);
-            p.bytes(&[0; 10]);
+            write_result(&mut p, recipe);
             p.raw(&[0; 16]);
-            p.string("crafting_table");
+            p.string(if recipe.station.is_some() {
+                "stonecutter"
+            } else {
+                "crafting_table"
+            });
             p.int(50);
             if shaped {
                 p.raw(&[1]);
@@ -84,7 +115,28 @@ static NETWORK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             p.uint(id);
         }
     }
-    p.raw(&[0; 9]); // remaining recipe lists
+    p.raw(&[0; 4]); // multi, user data and chemistry
+    let upgrades = RECIPES
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.station == Some(Station::Smith));
+    p.uint(upgrades.clone().count() as u32);
+    for (i, r) in upgrades {
+        let id = i as u32 + 1;
+        p.string(&format!("00000000-0000-4000-8000-{id:012x}"));
+        for slot in [2, 0, 1] {
+            // protocol order: template, equipment, material
+            p.raw(&[1]);
+            p.string("name");
+            p.string(r.inputs[slot]);
+            p.int(32767);
+            p.int(1);
+        }
+        write_result(&mut p, r);
+        p.string("smithing_table");
+        p.uint(id);
+    }
+    p.raw(&[0; 4]); // trim, potions and reducer
     p.raw(&[1]);
     p.0
 });
@@ -182,6 +234,7 @@ impl Recipe {
 
 pub(super) struct Craft {
     recipe: &'static Recipe,
+    output: Item,
     cells: Option<[Option<usize>; 9]>,
     owed: [u8; 9],
     remaining: u16,
@@ -192,18 +245,37 @@ impl Craft {
         reps: u8,
         auto: bool,
         slots: &[Stack; SIZE],
-        table: bool,
+        window: Option<Window>,
     ) -> Result<Self> {
         ensure!(id > 0 && reps > 0, "invalid craft");
         let recipe = RECIPES.get((id - 1) as usize).context("unknown recipe")?;
-        let side = if table { 3 } else { 2 };
+        let station = match window {
+            Some(Window::Station(_, s)) => Some(s),
+            _ => None,
+        };
+        ensure!(recipe.station == station, "wrong workstation");
+        let side = if matches!(window, Some(Window::Workbench(_))) {
+            3
+        } else {
+            2
+        };
         ensure!(
             recipe.width <= side
                 && recipe.inputs.len() <= side * side
                 && (recipe.width == 0 || recipe.inputs.len() / recipe.width <= side),
             "requires a workbench"
         );
-        let cells = if auto {
+        let cells = if recipe.station.is_some() {
+            let mut layout = [None; 9];
+            for (i, name) in recipe.inputs.iter().enumerate() {
+                ensure!(
+                    matches(name, slots[GRID + i].item),
+                    "missing workstation ingredient"
+                );
+                layout[i] = Some(i);
+            }
+            Some(layout)
+        } else if auto {
             None
         } else {
             Some(
@@ -218,14 +290,27 @@ impl Craft {
                 owed[i] = reps;
             }
         }
+        let mut output = recipe.output;
+        if station == Some(Station::Smith) {
+            ensure!(reps == 1, "single upgrade only");
+            output.damage = slots[GRID].item.damage;
+            output.levels = slots[GRID].item.levels;
+        }
         Ok(Self {
             recipe,
+            output,
             cells,
             owed,
             remaining: u16::from(reps) * u16::from(recipe.count),
         })
     }
     pub fn consume(&mut self, index: usize, item: Item, mut count: u8) -> Result<()> {
+        if self.recipe.station == Some(Station::Smith) && index == GRID {
+            ensure!(
+                item.damage == self.output.damage && item.levels == self.output.levels,
+                "changed equipment"
+            );
+        }
         ensure!(!(MAIN..GRID).contains(&index), "invalid ingredient source");
         let cell = if let Some(cells) = self.cells {
             ensure!(index >= GRID, "manual recipe requires grid");
@@ -251,7 +336,7 @@ impl Craft {
             .remaining
             .checked_sub(u16::from(n))
             .context("excess output")?;
-        Ok(self.recipe.output)
+        Ok(self.output)
     }
     pub fn complete(&self) -> bool {
         self.remaining == 0 && self.owed == [0; 9]
@@ -323,11 +408,18 @@ impl Inventory {
         let mut packet = Packet::new(0x2e);
         packet.raw(&[self.window, next.kind()]);
         match next {
+            Window::Boat(id) => {
+                packet.raw(&[0, 0, 0]);
+                packet.ulong(u64::from(id) << 1);
+            }
             Window::Main => {
                 packet.raw(&[0, 0, 0]);
                 packet.ulong(u64::from(actor) << 1); // signed actor unique ID
             }
-            Window::Workbench(pos) | Window::Storage(pos, _) => {
+            Window::Workbench(pos)
+            | Window::Station(pos, _)
+            | Window::Double(pos, _)
+            | Window::Storage(pos, _) => {
                 for coord in pos {
                     packet.int(coord);
                 }
@@ -387,7 +479,7 @@ impl Inventory {
         Ok(())
     }
     pub(super) fn grid_packets(&self, out: &mut Vec<Packet>) {
-        for index in GRID..GRID + if self.table().is_some() { 9 } else { 4 } {
+        for index in GRID..GRID + self.grid_layout().1 {
             out.push(self.slot_packet(index));
         }
     }
@@ -397,13 +489,18 @@ impl crate::bedrock::Slot {
     // Check both on ticks and immediately before stack requests. A player
     // cannot keep the larger grid after moving away or removing its block.
     pub(crate) fn validate_workbench(&mut self, terrain: &crate::bedrock::Terrain) {
-        let Some(pos) = self.inventory.table() else {
+        let Some(window) = self.inventory.open else {
             return;
+        };
+        let (pos, valid) = match window {
+            Window::Workbench(p) => (p, Inventory::is_workbench(terrain.get(p))),
+            Window::Station(p, s) => (p, Station::at(terrain.get(p)) == Some(s)),
+            _ => return,
         };
         if !self.dead
             && self.mode != crate::config::GameMode::Spectator
             && self.pose.reaches(pos, 8.)
-            && Inventory::is_workbench(terrain.get(pos))
+            && valid
         {
             return;
         }
@@ -414,7 +511,7 @@ impl crate::bedrock::Slot {
             *inv = next;
         }
         self.inventory_dirty = true;
-        let close = inv.begin_close(Window::Workbench(pos));
+        let close = inv.begin_close(window);
         let _ = self.inbox.lock().unwrap().deliver(close, false);
     }
 }
@@ -482,7 +579,7 @@ mod tests {
             assert_eq!(inv.slots, before);
         }
         inv.slots.swap(GRID + 1, GRID + 2);
-        assert!(Craft::begin(id, 1, false, &inv.slots, false).is_err());
+        assert!(Craft::begin(id, 1, false, &inv.slots, None).is_err());
         inv.slots.swap(GRID + 1, GRID + 2);
         inv.apply(&request(2, 2, 8), false)?;
         assert_eq!(inv.slots[CURSOR].count, 8);
@@ -570,7 +667,7 @@ mod tests {
     }
     #[test]
     fn registry_matches_every_recipe() -> Result<()> {
-        assert_eq!(RECIPES.len(), 2259);
+        assert_eq!(RECIPES.len(), 2259 + 385 + 12);
         for r in RECIPES.iter() {
             for name in &r.inputs {
                 assert!(
@@ -607,7 +704,7 @@ mod tests {
                 let block = r.int()?;
                 assert_eq!(r.bytes()?, [0; 10]);
                 r.take(16)?;
-                assert_eq!(r.string()?, "crafting_table");
+                let station = r.string()?;
                 assert_eq!(r.int()?, 50);
                 if shaped {
                     assert!(r.flag()?);
@@ -616,15 +713,43 @@ mod tests {
                 let id = r.uint()?;
                 ids.push(id);
                 let recipe = &RECIPES[(id - 1) as usize];
+                assert_eq!(
+                    station,
+                    if id > 2259 {
+                        "stonecutter"
+                    } else {
+                        "crafting_table"
+                    }
+                );
                 assert_eq!(recipe.output.id as i32, item);
                 assert_eq!(recipe.output.block as i32, block);
                 assert_eq!(count, [recipe.count, 0]);
             }
         }
         // The wire groups shaped recipes first, while IDs remain stable across catalog additions.
+        assert_eq!(r.take(4)?, [0; 4]);
+        assert_eq!(r.uint()?, 12);
+        for expected in 2645..=2656 {
+            let recipe = &RECIPES[expected - 1];
+            assert_eq!(r.string()?.len(), 36);
+            for i in [2, 0, 1] {
+                assert!(r.flag()?);
+                assert_eq!(r.string()?, "name");
+                assert_eq!(r.string()?, recipe.inputs[i]);
+                assert_eq!((r.int()?, r.int()?), (32767, 1));
+            }
+            assert_eq!(r.int()?, recipe.output.id as i32);
+            assert_eq!(r.take(3)?, [1, 0, 0]);
+            assert_eq!(r.int()?, 0);
+            assert_eq!(r.bytes()?, [0; 10]);
+            assert_eq!(r.string()?, "smithing_table");
+            let id = r.uint()?;
+            assert_eq!(id as usize, expected);
+            ids.push(id);
+        }
         ids.sort_unstable();
         assert_eq!(ids, (1..=RECIPES.len() as u32).collect::<Vec<_>>());
-        assert_eq!(r.take(9)?, [0; 9]);
+        assert_eq!(r.take(4)?, [0; 4]);
         assert!(r.flag()?);
         r.end()
     }
@@ -729,6 +854,121 @@ mod tests {
         inv.apply(&Request { id: -3, actions }, false)?;
         assert_eq!(inv.slots[CURSOR].item, Item::by_name("wooden_axe").unwrap());
         assert_eq!(inv.slots[CURSOR].count, 1);
+        Ok(())
+    }
+
+    fn deposit(inv: &mut Inventory, name: &str, ui: u8, n: u8) -> Result<Slot> {
+        give(inv, &format!("{name} 1"));
+        inv.apply(
+            &Request {
+                id: -3,
+                actions: vec![Action::Transfer(
+                    1,
+                    slot(12, 0, inv.hand().stack.id),
+                    slot(ui, n, 0),
+                )],
+            },
+            false,
+        )?;
+        Ok(slot(ui, n, -3))
+    }
+    #[test]
+    fn stonecutting_requires_station_and_exact_payment() -> Result<()> {
+        let mut inv = Inventory::default();
+        let id = RECIPES
+            .iter()
+            .position(|r| {
+                r.station == Some(Station::Cutter)
+                    && r.inputs == ["minecraft:stone"]
+                    && r.output.identifier() == Some("normal_stone_slab")
+            })
+            .unwrap() as u32
+            + 1;
+        let mut out = vec![];
+        assert!(Craft::begin(id, 1, true, &inv.slots, None).is_err());
+        inv.open_station([1, 4, 1], Station::Cutter, 1, &mut out)?;
+        assert_eq!(out[0].0[2], 29);
+        let source = deposit(&mut inv, "stone", 53, 3)?;
+        let request = |n| Request {
+            id: -5,
+            actions: vec![
+                Action::Craft(id, 1, false),
+                Action::Consume(1, source),
+                output(n),
+            ],
+        };
+        assert!(inv.apply(&request(3), false).is_err());
+        assert_eq!(inv.slots[GRID].count, 1);
+        inv.apply(&request(2), false)?;
+        assert_eq!(inv.slots[CURSOR].count, 2);
+        assert!(inv.apply(&request(2), false).is_err());
+        inv.close_inventory(1, &mut out)?;
+        assert_eq!(
+            inv.hand().stack.item.identifier(),
+            Some("normal_stone_slab")
+        );
+        Ok(())
+    }
+    #[test]
+    fn smithing_consumes_template_and_retains_tool_data() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.open_station([1, 4, 1], Station::Smith, 1, &mut vec![])?;
+        let gear = deposit(&mut inv, "diamond_pickaxe", 3, 51)?;
+        inv.slots[GRID].item.damage = 77;
+        inv.slots[GRID].item.levels[super::super::enchant::parse("efficiency", None).unwrap().0] =
+            4;
+        let material = deposit(&mut inv, "netherite_ingot", 4, 52)?;
+        let template = deposit(&mut inv, "netherite_upgrade_smithing_template", 61, 53)?;
+        let id = recipe(
+            &[
+                "minecraft:diamond_pickaxe",
+                "minecraft:netherite_ingot",
+                "minecraft:netherite_upgrade_smithing_template",
+            ],
+            "netherite_pickaxe",
+        );
+        let mut req = Request {
+            id: -7,
+            actions: vec![
+                Action::Craft(id, 1, false),
+                Action::Consume(1, gear),
+                Action::Consume(1, material),
+                output(1),
+            ],
+        };
+        assert!(inv.apply(&req, false).is_err());
+        req.actions.insert(3, Action::Consume(1, template));
+        inv.apply(&req, false)?;
+        let result = inv.slots[CURSOR].item;
+        assert_eq!(result.identifier(), Some("netherite_pickaxe"));
+        assert_eq!(result.damage, 77);
+        assert_eq!(result.level("efficiency"), 4);
+        assert!(inv.slots[GRID..PERSONAL].iter().all(|s| s.count == 0));
+        Ok(())
+    }
+    #[test]
+    fn grindstone_pays_only_after_output_and_keeps_curse() -> Result<()> {
+        let mut inv = Inventory::default();
+        inv.open_station([1, 4, 1], Station::Grind, 1, &mut vec![])?;
+        let a = deposit(&mut inv, "iron_sword", 50, 16)?;
+        deposit(&mut inv, "iron_sword", 51, 17)?;
+        for name in ["vanishing", "sharpness"] {
+            inv.slots[GRID].item.levels[super::super::enchant::parse(name, None).unwrap().0] = 1;
+        }
+        inv.slots[GRID].item.damage = 200;
+        inv.slots[GRID + 1].item.damage = 200;
+        let mut req = Request {
+            id: -7,
+            actions: vec![Action::Grind, Action::Consume(1, a)],
+        };
+        assert!(inv.stage(&req, false, 0).is_err());
+        req.actions.push(output(1));
+        assert_eq!(inv.stage(&req, false, 0)?.2, 1);
+        assert!(inv.stage(&req, false, 0).is_err());
+        let result = inv.slots[CURSOR].item;
+        assert_eq!(result.level("vanishing"), 1);
+        assert_eq!(result.level("sharpness"), 0);
+        assert!(result.damage > 0 && result.damage < 150);
         Ok(())
     }
 }

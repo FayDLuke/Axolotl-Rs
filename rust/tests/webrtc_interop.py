@@ -99,8 +99,8 @@ def read_uint(stream, max_bytes=5):
     raise ValueError("invalid varint")
 
 
-def oak_recipe(data):
-    """Read the shaped recipes published by the server, not the generated registry."""
+def network_recipe(data, cutter=False):
+    """Read the recipe ID from the server's CraftingDataPacket."""
     stream = BytesIO(data)
 
     def string():
@@ -110,33 +110,63 @@ def oak_recipe(data):
         n = read_uint(stream)
         return (n >> 1) ^ -(n & 1)
 
-    for _ in range(read_uint(stream)):
-        string()
-        width, height = signed(), signed()
-        if read_uint(stream) != width * height:
-            raise ValueError("bad ingredient count")
-        ingredients = []
-        for _ in range(width * height):
-            if stream.read(1) == b"\x01":
-                string()
-                ingredients.append(string())
-            signed()
-            signed()
-        outputs = []
+    slab = None
+    for shaped in (True, False):
         for _ in range(read_uint(stream)):
-            outputs.append((signed(), struct.unpack("<H", stream.read(2))[0]))
+            string()
+            cells = signed() * signed() if shaped else None
+            count = read_uint(stream)
+            if shaped and count != cells:
+                raise ValueError("bad ingredient count")
+            ingredients = []
+            for _ in range(count):
+                if stream.read(1) == b"\x01":
+                    string()
+                    ingredients.append(string())
+                signed()
+                signed()
+            outputs = []
+            for _ in range(read_uint(stream)):
+                outputs.append((signed(), struct.unpack("<H", stream.read(2))[0]))
+                read_uint(stream)
+                signed()
+                string()
+            stream.read(16)
+            station = string()
+            signed()
+            if shaped and stream.read(1) != b"\x01":
+                raise ValueError("unexpected shape flag")
+            if stream.read(3) != b"\x01\x02\x00":
+                raise ValueError("unexpected unlock requirement")
+            net_id = read_uint(stream)
+            if cutter:
+                if station == b"stonecutter" and ingredients == [b"minecraft:stone"] and outputs == [(-899, 2)]:
+                    slab = net_id
+            elif ingredients == [b"minecraft:oak_log"] and outputs == [(5, 4)]:
+                return net_id
+    if cutter and slab is not None:
+        if stream.read(4) != bytes(4):
+            raise ValueError("unexpected multi or chemistry recipes")
+        for _ in range(read_uint(stream)):
+            string()
+            ingredients = []
+            for _ in range(3):
+                if stream.read(1) != bytes([1]) or string() != b"name":
+                    raise ValueError("unexpected smithing ingredient")
+                ingredients.append(string())
+                signed()
+                signed()
+            output = signed()
+            stream.read(2)
             read_uint(stream)
             signed()
             string()
-        stream.read(16)
-        string()
-        signed()
-        if stream.read(4) != b"\x01\x01\x02\x00":
-            raise ValueError("unexpected unlock requirement")
-        net_id = read_uint(stream)
-        if ingredients == [b"minecraft:oak_log"] and outputs == [(5, 4)]:
-            return net_id
-    raise ValueError("missing oak planks recipe")
+            if string() != b"smithing_table":
+                raise ValueError("wrong smithing block")
+            upgrade = read_uint(stream)
+            if ingredients[1] == b"minecraft:diamond_pickaxe" and output == 621:
+                return slab, upgrade
+    raise ValueError("missing recipe")
 
 
 def packets(data):
@@ -246,6 +276,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_breeding(self):
         await self.run_server(False, scenario="breeding")
 
+    async def test_chest_raft(self):
+        await self.run_server(False, scenario="chest_raft")
+
     async def test_vanilla_interactions(self):
         await self.run_server(False, scenario="vanilla")
 
@@ -275,6 +308,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
 
     async def test_machines_and_projectiles(self):
         await self.run_server(False, scenario="machines")
+
+    async def test_workstations_and_double_chest(self):
+        await self.run_server(False, scenario="stations")
 
     async def test_storage_windows(self):
         await self.run_server(False, scenario="storage")
@@ -315,7 +351,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "machines", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
             world = "level-seed=-879462" if scenario == "normal" else "level-type=flat"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
@@ -486,7 +522,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         initial_received = now()
         if scenario == "death":
             self.check_last_death(dict(initial)[0x27], actor, attempt == 2)
-        recipe = oak_recipe(dict(initial)[0x34])
+        recipe = network_recipe(dict(initial)[0x34], scenario == "stations")
         send(reliable, b"\x45\x0c\x10")
         # Time sync packets can arrive before the radius reply on slower paths.
         radius = False
@@ -529,6 +565,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "breeding":
             async with asyncio.timeout(18):
                 await self.breed_cows(proc, reliable, rx, actor)
+        if scenario == "chest_raft":
+            async with asyncio.timeout(15):
+                await self.chest_raft(proc, reliable, rx, actor)
         if scenario == "vanilla":
             async with asyncio.timeout(22):
                 await self.vanilla_interactions(proc, reliable, rx, actor)
@@ -564,6 +603,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "machines":
             async with asyncio.timeout(20):
                 await self.machines(proc, reliable, rx, actor)
+        if scenario == "stations":
+            async with asyncio.timeout(15):
+                await self.workstations(proc, reliable, rx, actor, recipe)
         if scenario == "storage":
             async with asyncio.timeout(15):
                 await self.storage_windows(proc, reliable, rx, actor)
@@ -667,7 +709,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 fed += 1
                 wheat = None
 
-    async def vanilla_interactions(self, proc, reliable, rx, actor):
+    def boat_controls(self, proc, reliable, rx, actor):
         async def receive(pid, prefix=b""):
             while True:
                 for code, body in packets(await batch(rx)):
@@ -684,6 +726,65 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             header = bytes([0x1e, 0, 0, 2, 0, 0, 1, 2*x, 2*y, 2*z, 1, 0, 0])
             hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
             send(reliable, header + wrapper + hit + uint(block) + bytes([1, 0]))
+
+        return receive, equip, click
+
+    async def chest_raft(self, proc, reliable, rx, actor):
+        receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
+
+        held = await equip("water_bucket", 365)
+        click(0, 3, 3, held, 17307)
+        await receive(0x15, bytes([0, 8, 6]) + uint(14898))
+        held = await equip("bamboo_chest_raft", 669)
+        click(0, 4, 3, held, 14898)
+        spawn = BytesIO(await receive(0x0d))
+        read_uint(spawn)
+        boat = read_uint(spawn)
+        self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:chest_boat")
+        start = struct.unpack("<3f", spawn.read(12))
+        self.assert_buoyancy(spawn, chest=True)
+        # Open from shore while sneaking, deposit into the last slot.
+        pose = struct.pack("<8f", 0, 0, 0.5, 5.62, 0.5, 0, 0, 0)
+        send(reliable, uint(0x90) + pose + bytes([2, 16, 54]) + bytes(57))
+        send(reliable, bytes([0x21, 4]) + uint(boat) + bytes(1))
+        await receive(0x27, uint(actor) + bytes([1, 100, 4, 4]) + blob(b"action.interact.opencontainer"))
+        use = bytes([0x1e, 0, 0, 3, 0]) + uint(boat) + bytes(3)
+        send(reliable, use + held + bytes(24))
+        await receive(0x31, bytes([2, 27]))
+        diamond = await equip("diamond", 306)
+        stack_id = read_uint(BytesIO(diamond[6:])) >> 1
+        action = bytes([1, 1, 1, 12, 0, 0]) + struct.pack("<i", stack_id)
+        action += bytes([7, 0, 26]) + bytes(4)
+        send(reliable, uint(0x93) + bytes([1, 1, 1]) + action + bytes(5))
+        self.assertEqual((await receive(0x94))[:3], bytes([1, 0, 1]))
+        send(reliable, bytes([0x2f, 2, 0, 0]))
+        await receive(0x2f, bytes([2, 0, 0]))
+        send(reliable, uint(0x90) + pose + bytes([1, 56]) + bytes(57))
+        send(reliable, use + bytes(8 + 24))
+        link = uint(boat * 2) + uint(actor * 2)
+        await receive(0x29, link + bytes([1]))
+        # Even an idle controller gets fresh authority at the waterline.
+        for _ in range(2):
+            move = await receive(0x12, uint(boat))
+            actual = struct.unpack_from("<3f", move, len(uint(boat)) + 1)
+            self.assertAlmostEqual(actual[1], start[1], places=4)
+        send(reliable, bytes([0x21, 6]) + uint(actor) + bytes(1))
+        items = await receive(0x31, bytes([3, 27]))
+        self.assertIn(struct.pack("<hH", 306, 1), items)
+
+    def assert_buoyancy(self, spawn, chest=False):
+        data = spawn.read()
+        key = bytes([119, 0, 0, 1, 121, 4, 4])
+        self.assertIn(key, data)
+        stream = BytesIO(data.split(key, 1)[1])
+        payload = json.loads(stream.read(read_uint(stream)))
+        self.assertEqual(payload["liquid_blocks"], ["minecraft:water", "minecraft:flowing_water"])
+        self.assertGreaterEqual(payload["base_buoyancy"], 1)
+        if chest:
+            self.assertIn(bytes([44, 0, 0, 34, 45, 2, 2, 54]), stream.read())
+
+    async def vanilla_interactions(self, proc, reliable, rx, actor):
+        receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
 
         for x, name, item, expected, sound in [
                 (2, "wooden_door", 362, 8110, "wooden_door"),
@@ -707,6 +808,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         boat = read_uint(spawn)
         self.assertEqual(spawn.read(read_uint(spawn)), b"minecraft:boat")
         start = struct.unpack("<3f", spawn.read(12))
+        self.assert_buoyancy(spawn)
         send(reliable, bytes([0x21, 4]) + uint(boat) + bytes(1))
         prompt = uint(actor) + bytes([1, 100, 4, 4]) + blob(b"action.interact.ride.boat")
         await receive(0x27, prompt)
@@ -719,6 +821,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         move = await receive(0x12, uint(boat))
         x, y, z = struct.unpack_from("<3f", move, len(uint(boat)) + 1)
         self.assertAlmostEqual(x, start[0])
+        self.assertAlmostEqual(y, start[1], places=4)
         self.assertTrue(start[2] < z < start[2] + 1)
         send(reliable, bytes([0x21, 3]) + uint(boat) + bytes(1))
         await receive(0x29, link + bytes([0]))
@@ -1001,6 +1104,98 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             pass
         send(reliable, bytes([0x2f, 2, 2, 0]))
         await receive(0x2f, bytes([2, 2, 0]))
+
+    async def workstations(self, proc, reliable, rx, actor, recipe):
+        async def receive(pid, prefix=b""):
+            while True:
+                for code, body in packets(await batch(rx)):
+                    if code == pid and body.startswith(prefix):
+                        return body
+
+        async def give(name, item):
+            proc.stdin.write(f"give Interop {name} 1\n".encode())
+            await proc.stdin.drain()
+            hand = await receive(0x1f, uint(actor) + struct.pack("<hH", item, 1))
+            return hand[len(uint(actor)):-3]
+
+        def click(x, y, held, block):
+            x, z = (x, 0) if isinstance(x, int) else x
+            header = bytes([0x1e, 0, 0, 2, 0, 0, 1, x * 2, y * 2, z * 2, 1, 0, 0])
+            hit = struct.pack("<6f", 0.5, 5.62, 0.5, 0.5, 1, 0.5)
+            send(reliable, header + held + hit + uint(block) + bytes([1, 0]))
+
+        async def place(x, name, item):
+            stack = await give(name, item)
+            state = BytesIO(stack[6:])
+            read_uint(state)
+            block = read_uint(state)
+            click(x, 3, stack, 17307)
+            empty = (await receive(0x32, bytes(4)))[4:]
+            self.assertEqual(empty[:4], bytes(4))
+            return empty, block
+
+        async def request(seq, *actions):
+            send(reliable, uint(0x93) + bytes([1, seq, len(actions)]) + b"".join(actions) + bytes(5))
+            response = await receive(0x94)
+            self.assertEqual(response[:3], bytes([1, 0, seq]))
+            return response
+
+        async def deposit(seq, name, item, ui, index):
+            stack = await give(name, item)
+            network_id = read_uint(BytesIO(stack[6:])) >> 1
+            action = bytes([1, 1, 1, 12, 0, 0]) + struct.pack("<i", network_id)
+            await request(seq, action + bytes([ui, 0, index]) + bytes(4))
+
+        empty, block = await place(1, "stonecutter_block", -197)
+        click(1, 4, empty, block)
+        await receive(0x2e, bytes([2, 29]))
+        await deposit(1, "stone", 1, 53, 3)
+        craft = bytes([10, 12]) + uint(recipe[0]) + bytes([1])
+        consume = bytes([5, 5, 1, 53, 0, 3]) + struct.pack("<i", -1)
+        take = bytes([0, 0, 2, 60, 0, 50]) + struct.pack("<i", -1) + bytes([12, 0, 1]) + bytes(4)
+        response = await request(5, craft, consume, take)
+        self.assertIn(bytes([12, 0, 1, 1, 1, 2, 1]), response)
+        send(reliable, bytes([0x2f, 2, 29, 0]))
+        await receive(0x2f, bytes([2, 29, 0]))
+
+        await place(2, "chest", 54)
+        empty, block = await place(3, "chest", 54)
+        click(3, 4, empty, block)
+        await receive(0x31, bytes([3, 54]))
+        await deposit(9, "diamond", 306, 7, 53)
+        send(reliable, bytes([0x2f, 3, 0, 0]))
+        await receive(0x2f, bytes([3, 0, 0]))
+        click(2, 4, empty, block)
+        items = await receive(0x31, bytes([4, 54]))
+        self.assertIn(struct.pack("<hH", 306, 1), items)
+
+        send(reliable, bytes([0x2f, 4, 0, 0]))
+        await receive(0x2f, bytes([4, 0, 0]))
+
+        empty, block = await place((0, 2), "smithing_table", -202)
+        click((0, 2), 4, empty, block)
+        await receive(0x2e, bytes([5, 33]))
+        payments = []
+        for seq, name, item, ui, index in [
+                (13, "diamond_pickaxe", 320, 3, 51),
+                (17, "netherite_ingot", 624, 4, 52),
+                (21, "netherite_upgrade_smithing_template", 696, 61, 53)]:
+            await deposit(seq, name, item, ui, index)
+            payments.append(bytes([5, 5, 1, ui, 0, index]) + struct.pack("<i", -(seq + 1) // 2))
+        upgrade = bytes([10, 12]) + uint(recipe[1]) + bytes([1])
+        take = bytes([0, 0, 1, 60, 0, 50]) + struct.pack("<i", -1) + bytes([12, 0, 2]) + bytes(4)
+        await request(25, upgrade, *payments, take)
+        send(reliable, bytes([0x2f, 5, 33, 0]))
+        await receive(0x2f, bytes([5, 33, 0]))
+
+        empty, block = await place((0, 1), "grindstone", -195)
+        click((0, 1), 4, empty, block)
+        await receive(0x2e, bytes([6, 26]))
+        await deposit(29, "diamond_sword", 318, 50, 16)
+        await deposit(33, "diamond_sword", 318, 51, 17)
+        grind = bytes([14, 16]) + bytes(4) + bytes([1, 0])
+        take = bytes([0, 0, 1, 60, 0, 50]) + struct.pack("<i", -1) + bytes([12, 0, 3]) + bytes(4)
+        await request(37, grind, take)
 
     async def storage_windows(self, proc, reliable, rx, actor):
         async def receive(pid, prefix=b""):

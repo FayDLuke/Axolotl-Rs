@@ -359,6 +359,7 @@ impl Game {
             }
             slot.validate_workbench(&self.terrain);
             slot.validate_container(&self.terrain);
+            slot.sync_boat(self, None);
             slot.advance_mining(self);
             slot.animate_eating(self);
         }
@@ -427,6 +428,7 @@ impl Session<'_> {
             .unwrap();
         slot.validate_workbench(&self.game.terrain);
         slot.validate_container(&self.game.terrain);
+        slot.sync_boat(self.game, None);
         let mut drops = self.game.drops.0.lock().unwrap();
         let capacity = if self.playing() && !slot.dead && slot.mode != GameMode::Spectator {
             (MAX_DROPS - drops.len()).min(32 - self.edits)
@@ -435,15 +437,17 @@ impl Session<'_> {
         };
         let creative = self.playing() && !slot.dead && slot.mode == GameMode::Creative;
         let inv = Arc::make_mut(&mut slot.inventory);
-        let (packet, thrown) = inv.batch(requests, creative, capacity);
-        let xp = inv.commit_container(&self.game.terrain);
-        if xp > 0 {
-            slot.pickup_xp(self.game, xp);
-        }
+        let (packet, thrown, reward) = inv.batch(requests, creative, capacity);
+        let xp = reward + inv.commit_container(&self.game.terrain);
         self.edits += thrown.len();
         for stack in thrown {
             let id = self.game.next_actor.fetch_add(1, Ordering::Relaxed);
             drops.insert(id, Entity::thrown(stack, slot.pose));
+        }
+        drop(drops); // actor pool precedes drops in the lock order
+        inv.commit_boat(self.game);
+        if xp > 0 {
+            slot.pickup_xp(self.game, xp);
         }
         packet
     }

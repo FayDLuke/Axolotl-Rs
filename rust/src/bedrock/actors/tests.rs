@@ -116,7 +116,7 @@ fn flint_wears_and_actors_persist_without_riders() -> Result<()> {
     assert!(g.terrain.change([2, 4, 2], AIR, item("tnt").block as i32));
     assert!(p.use_actor_item(&g, [2, 4, 2], [2, 5, 2], 1));
     assert_ne!(p.inventory.hand().stack.item, item("flint_and_steel"));
-    assert!(g.place_boat(p, [0, 4, 2], 7));
+    assert!(g.place_boat(p, [0, 4, 2], (7, false)));
     let id = *g.actors.pool.lock().unwrap().keys().last().unwrap();
     g.boat_action(id, p, false);
     assert_eq!(p.movement.vehicle, Some(id));
@@ -345,5 +345,94 @@ fn burning_arrows_prime_once_unless_extinguished() -> Result<()> {
         assert_eq!(pool.len(), usize::from(!wet));
         assert!(pool.values().all(|a| matches!(a.kind, Body::Tnt(_))));
     }
+    Ok(())
+}
+
+#[test]
+fn riders_stay_afloat_on_deep_water_and_across_a_gap() -> Result<()> {
+    use crate::bedrock::states;
+    for name in [
+        "oak_boat",
+        "bamboo_raft",
+        "oak_chest_boat",
+        "bamboo_chest_raft",
+    ] {
+        let g = setup()?;
+        let water = states::first("water").unwrap();
+        for y in 4..=5 {
+            for x in -1..=1 {
+                for z in 1..=16 {
+                    // Only the sides of the hull touch the top layer.
+                    if y == 5 && x == 0 {
+                        continue;
+                    }
+                    g.terrain.change([x, y, z], AIR, water);
+                }
+            }
+        }
+        let mut players = g.players.lock().unwrap();
+        let p = players.get_mut(&Uuid::nil()).unwrap();
+        give(p, name);
+        assert!(p.use_actor_item(&g, [-1, 5, 2], [0, 6, 2], 1));
+        assert_eq!(p.inventory.hand().stack.count, 0);
+        let id = *g.actors.pool.lock().unwrap().keys().next().unwrap();
+        g.boat_action(id, p, false);
+        assert_eq!(p.movement.vehicle, Some(id));
+        let passenger = players.get_mut(&Uuid::from_u128(1)).unwrap();
+        g.boat_action(id, passenger, false);
+        assert_eq!(
+            passenger.movement.vehicle.is_some(),
+            !name.contains("chest")
+        );
+        for tick in 0..160 {
+            if tick == 100 {
+                players.get_mut(&Uuid::nil()).unwrap().movement.boat_input = (0., 1., 20);
+            }
+            g.tick_actors(&mut players);
+            let pos = g.actors.pool.lock().unwrap()[&id].position;
+            assert!(
+                (pos[1] - (fluids::surface(5, water) - 0.25)).abs() < 0.001,
+                "{name} tick {tick}: {pos:?}"
+            );
+            assert_eq!(players[&Uuid::nil()].movement.vehicle, Some(id));
+        }
+        assert!(players[&Uuid::nil()].pose.position[2] > 7.);
+    }
+    Ok(())
+}
+
+#[test]
+fn chest_variants_match_the_catalog_and_empty_chest_survives_reload() -> Result<()> {
+    for (id, name) in [
+        "oak_chest_boat",
+        "spruce_chest_boat",
+        "birch_chest_boat",
+        "jungle_chest_boat",
+        "acacia_chest_boat",
+        "dark_oak_chest_boat",
+        "mangrove_chest_boat",
+        "bamboo_chest_raft",
+        "cherry_chest_boat",
+        "pale_oak_chest_boat",
+        "poplar_chest_boat",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(item(name).identifier(), Some(name));
+        let id = id as u8;
+        assert_eq!(boats::variant(name), Some((id, true)));
+
+        let mut boat = boats::Boat::default();
+        boat.variant = id;
+        boat.cargo = Some(Arc::default());
+        let data = serde_json::to_vec(&boat)?;
+        let loaded: boats::Boat = serde_json::from_slice(&data)?;
+        assert_eq!(loaded.variant, id);
+        assert!(loaded.cargo.unwrap().empty());
+    }
+    let old: boats::Boat = serde_json::from_str(r#"{"variant":2}"#)?;
+    assert!(old.cargo.is_none());
+    assert_eq!(serde_json::to_string(&old)?, r#"{"variant":2}"#);
     Ok(())
 }
