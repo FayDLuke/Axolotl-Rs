@@ -5,6 +5,7 @@ mod hostile;
 mod interaction;
 pub(super) use interaction::Prompt;
 mod life;
+mod locomotion;
 mod navigation;
 mod network;
 mod riding;
@@ -320,7 +321,16 @@ impl Animal {
             return;
         }
         if self.dying == 0 {
-            self.flee(player.pose.feet(), weapon.level("knockback"));
+            let [x, _, z] = player.pose.feet();
+            let level = weapon.level("knockback");
+            if self.species.hostile() {
+                self.repel_hostile(player.pose.feet(), level);
+            } else {
+                let force = 0.3
+                    + if player.movement.sprinting { 0.09 } else { 0. }
+                    + 0.5 * f32::from(level);
+                self.knock_back([self.position[0] - x, self.position[2] - z], force);
+            }
         }
         if player.finite() {
             player.vitals.exhaust(0.1);
@@ -447,6 +457,8 @@ impl Game {
     pub(super) fn projectile_animal(
         &self,
         at: Point,
+        velocity: Point,
+        punch: u8,
         damage: f32,
         fire: bool,
         player: bool,
@@ -465,7 +477,9 @@ impl Game {
                     if fire {
                         a.fire = 100;
                     }
-                    a.damage(self, damage, 0);
+                    if a.damage(self, damage, 0) && a.dying == 0 && !a.species.hostile() {
+                        a.knock_back([velocity[0], velocity[2]], 0.3 + 0.5 * f32::from(punch));
+                    }
                 }
                 return true;
             }

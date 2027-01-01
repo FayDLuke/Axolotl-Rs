@@ -86,6 +86,14 @@ Implementasi Rust di [mobs.rs](src/bedrock/mobs.rs) dan [mobs/](src/bedrock/mobs
 
 Hewan memeriksa tabrakan lagi saat berjalan. Pagar dan tembok dikenali lewat nama blok di registry Bedrock. Keduanya memakai batas vertikal 1,5 blok dan tidak dipilih sebagai pijakan. Pemeriksaan ruang memperhitungkan ukuran anak dan tinggi penunggang babi. Tes WebRTC `test_fence_navigation` memasang tiga pagar, memancing sapi dengan gandum dan memeriksa posisi dari paket gerak.
 
+## Gerak dan knockback hewan pasif
+
+[Pengendali gerak Rust](src/bedrock/mobs/locomotion.rs) untuk sapi, babi, ayam dan domba mengadaptasi [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX/PowerNukkitX/tree/9ac06e126a6d6d3788d0ec25e3d76aa34abf4876/src/main/java/org/powernukkitx) oleh kontributor Nukkit dan PowerNukkitX, termasuk MagicDroidX (LGPL-3.0).
+
+- `entity/ai/controller/WalkController`, `LookController`, `entity/ai/executor/FlatRandomRoamExecutor` dan kelas `entity/passive/EntityCow`, `EntityPig`, `EntityChicken`, `EntitySheep` menjadi acuan untuk berjalan, mengarahkan kepala ke target, dan membatasi laju turun ayam. Port Rust membatasi putaran badan hingga 30° per tick, mengubah kecepatan secara bertahap dan memeriksa makanan selama berjalan. Angka interpolasi dan durasi jelajah disesuaikan untuk simulasi Rust.
+- `network/process/handler/InventoryTransactionHandler`, `entity/EntityLiving.knockBack`, `EntityPhysical`, `item/enchantment/EnchantmentKnockback` dan `bow/EnchantmentBowKnockback` menjadi acuan untuk impuls. Kekuatan dasar 0,30 ditambah 0,09 saat pemain berlari dan 0,50 per tingkat Knockback atau Punch. Setengah gerak sebelumnya dipertahankan dan kecepatan vertikal dibatasi 0,40 blok per tick.
+- Untuk serangan yang tidak mematikan, server mengirim `SetActorMotion` sekali per pukulan lalu memperbarui posisi. Dorongan mengikuti arah pukulan atau lintasan panah. Simulasi memeriksa tabrakan per sumbu setiap maksimal ⅛ blok. Hambatan udara dan tanah memakai nilai umum, tanpa perbedaan permukaan khusus seperti es. Belum ada pembandingan visual dengan klien Bedrock fisik.
+
 ## Perbedaan implementasi dan verifikasi
 
 - PowerNukkitX menjadi acuan perilaku. Server memakai kode Rust dan protokol 2259 tanpa JAR. Lihat [petunjuk uji](README.md#prototipe-hewan).

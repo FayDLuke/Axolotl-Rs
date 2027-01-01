@@ -717,3 +717,110 @@ fn chickens_lay_eggs_and_hatch_as_babies() -> anyhow::Result<()> {
     assert!(animals.values().any(|a| !a.baby() && a.lay_in >= 6000));
     Ok(())
 }
+
+const PASSIVE: [Species; 4] = [Species::Cow, Species::Pig, Species::Chicken, Species::Sheep];
+
+#[test]
+fn turns_take_the_short_arc_and_walking_eases_in_and_out() {
+    for kind in PASSIVE {
+        let mut a = Animal::new(kind, [0.5, 4., 0.5]);
+        a.yaw = 355.;
+        let first = a.steer(5., 0.1, 1.);
+        assert!((a.yaw - 5.).abs() < 0.001);
+        let second = a.steer(5., 0.1, 1.);
+        assert!(0. < first && first < second && second < 0.1);
+        let stop = a.steer(5., 0., 1.);
+        assert!(stop > 0. && stop < second);
+        for _ in 0..10 {
+            a.steer(5., 0., 1.);
+        }
+        assert_eq!(a.motion.steering.pace, 0.);
+        a.motion.steering.look = Some([-2., 6., 0.5]);
+        assert_eq!(a.steer(175., 0.1, 1.), 0.);
+        assert_eq!(a.yaw, 35.);
+        assert!(a.motion.steering.neck > 0.);
+        assert!(a.motion.steering.pitch < 0.);
+        for _ in 0..5 {
+            a.steer(175., 0.1, 1.);
+        }
+        assert_eq!(a.yaw, 175.);
+        assert_eq!(a.motion.steering.neck, -60.);
+    }
+}
+
+#[test]
+fn melee_push_is_directional_and_respects_sprint_enchantments_and_cooldown() -> anyhow::Result<()> {
+    let game = setup()?;
+    for (level, sprint, force) in [
+        (0, false, 0.3),
+        (0, true, 0.39),
+        (1, false, 0.8),
+        (2, true, 1.39),
+    ] {
+        if level > 0 {
+            game.targeted(None, "clear", "Alice");
+            game.targeted(None, "give", "Alice diamond_sword");
+            game.targeted(None, "enchant", &format!("Alice knockback {level}"));
+        }
+        let mut players = game.players.lock().unwrap();
+        for kind in PASSIVE {
+            let mut a = Animal::new(kind, [3.5, 4., 4.5]);
+            let p = players.get_mut(&Uuid::nil()).unwrap();
+            p.movement.sprinting = sprint;
+            a.hit(&game, p, 1.);
+            a.hit(&game, p, 1.);
+            assert_eq!(a.health, kind.health() - 1.);
+            assert_eq!(a.motion.steering.hit_id, 1);
+            let [dx, dy, dz] = a.motion.steering.hit_velocity;
+            assert!((dx - 0.6 * force).abs() < 0.0001);
+            assert!((dz - 0.8 * force).abs() < 0.0001);
+            assert!((dy - force.min(0.4)).abs() < 0.0001);
+            // Pulling in the opposite direction must not redirect a hit.
+            a.holder = Some(p.actor);
+            a.life.target = Some(p.pose.feet());
+            for _ in 0..5 {
+                a.step(&game, &players);
+            }
+            let [x, y, z] = a.position;
+            assert!(((x - 3.5).hypot(z - 4.5) - force * 4.524381).abs() < 0.001);
+            assert!(y > 4.);
+            assert!(x > 3.5 && z > 4.5);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn strong_hits_slide_along_fences_without_crossing_them() -> anyhow::Result<()> {
+    let game = setup()?;
+    for z in -2..=14 {
+        assert!(game.terrain.change([1, 4, z], AIR, fence()));
+    }
+    let players = game.players.lock().unwrap();
+    for kind in PASSIVE {
+        let mut a = Animal::new(kind, [0.5, 4., 0.5]);
+        a.knock_back([1., 1.], 1.39);
+        for _ in 0..12 {
+            a.step(&game, &players);
+            assert!(a.clear(&game.terrain, a.position));
+            assert!(a.position[0] + kind.radius() <= 1.0001);
+        }
+        assert!(a.position[2] > 2.);
+    }
+    Ok(())
+}
+
+#[test]
+fn arrow_push_follows_flight_and_ignores_zero_damage() -> anyhow::Result<()> {
+    let game = setup()?;
+    game.summon(None, "chicken 0.5 4 2.5").unwrap();
+    let pos = [0.5, 4.3, 2.5];
+    let arrow = [-2., -0.1, 0.];
+    assert!(game.projectile_animal(pos, arrow, 0, 0., false, false));
+    assert!(game.projectile_animal(pos, arrow, 2, 1., false, true));
+    let animals = game.animals.actors.lock().unwrap();
+    let a = animals.values().next().unwrap();
+    assert_eq!(a.motion.steering.hit_id, 1);
+    assert_eq!(a.motion.steering.hit_velocity, [-1.3, 0.4, 0.]);
+    Ok(())
+}
