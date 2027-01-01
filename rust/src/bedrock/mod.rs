@@ -169,8 +169,11 @@ impl Game {
             Some(seed) => seed,
             None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
-        self.terrain
-            .attach(std::path::Path::new("worlds"), &self.settings.world)?;
+        self.terrain.attach_world(
+            std::path::Path::new("worlds"),
+            &self.settings.world,
+            self.settings.flat,
+        )?;
         self.animals.attach(
             &std::path::Path::new("worlds").join(&self.settings.world),
             &self.next_actor,

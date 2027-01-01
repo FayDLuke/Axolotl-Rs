@@ -1,4 +1,5 @@
-//! Sparse edits on top of the flat generator. Encode only modified subchunks.
+//! Sparse edits over a world-specific, immutable generator.
+mod normal;
 mod storage;
 use super::inventory::containers::{Container, Contents, EMPTY};
 type Containers = HashMap<Pos, Arc<Contents>>;
@@ -54,6 +55,7 @@ impl BlockChange {
 }
 
 pub struct Terrain {
+    normal: Option<normal::Generator>,
     pub(super) environment: Mutex<Environment>,
     chunks: Mutex<HashMap<Coords, Edits>>,
     updates: broadcast::Sender<BlockChange>,
@@ -65,6 +67,7 @@ pub struct Terrain {
 impl Default for Terrain {
     fn default() -> Self {
         Self {
+            normal: None,
             environment: Mutex::new(Environment::new(0, 2)),
             chunks: Mutex::default(),
             dirty: Mutex::default(),
@@ -89,17 +92,22 @@ fn coords([x, _, z]: Pos) -> Coords {
 fn index([x, y, z]: Pos) -> u16 {
     (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as u16
 }
-fn lookup(chunk: Option<&Edits>, pos: Pos) -> i32 {
-    chunk
-        .and_then(|c| c.get(&(pos[1] >> 4)))
-        .and_then(|s| {
-            s.binary_search_by_key(&index(pos), |e| e.0)
-                .ok()
-                .map(|i| s[i].1)
-        })
-        .unwrap_or_else(|| generated(pos[1]))
-}
 impl Terrain {
+    fn original(&self, pos: Pos) -> i32 {
+        self.normal
+            .as_ref()
+            .map_or_else(|| generated(pos[1]), |g| g.get(pos))
+    }
+    fn lookup(&self, chunk: Option<&Edits>, pos: Pos) -> i32 {
+        chunk
+            .and_then(|c| c.get(&(pos[1] >> 4)))
+            .and_then(|s| {
+                s.binary_search_by_key(&index(pos), |e| e.0)
+                    .ok()
+                    .map(|i| s[i].1)
+            })
+            .unwrap_or_else(|| self.original(pos))
+    }
     pub(super) fn counts(&self) -> Counts {
         let chunks = self.chunks.lock().unwrap();
         let mut counts = Counts {
@@ -136,12 +144,12 @@ impl Terrain {
         (count, bytes)
     }
     // Search the destination column for two free blocks, as in World::getSafeSpawn.
-    // The flat-world subset treats non-air blocks as full cubes.
+    // The current search treats non-air blocks as full cubes.
     pub fn safe_spawn(&self, [x, y, z]: Pos) -> super::Pose {
         let mut y = y.clamp(-64, 318);
         let chunks = self.chunks.lock().unwrap();
         let chunk = chunks.get(&coords([x, y, z]));
-        let air = |y| lookup(chunk, [x, y, z]) == AIR;
+        let air = |y| self.lookup(chunk, [x, y, z]) == AIR;
         while y > -64 && air(y) {
             y -= 1;
         }
@@ -160,10 +168,10 @@ impl Terrain {
     // must use its lookup argument exclusively while the chunk lock is held.
     pub(super) fn read_blocks<T>(&self, read: impl FnOnce(&dyn Fn(Pos) -> i32) -> T) -> T {
         let chunks = self.chunks.lock().unwrap();
-        read(&|pos| lookup(chunks.get(&coords(pos)), pos))
+        read(&|pos| self.lookup(chunks.get(&coords(pos)), pos))
     }
     pub fn get(&self, pos: Pos) -> i32 {
-        lookup(self.chunks.lock().unwrap().get(&coords(pos)), pos)
+        self.lookup(self.chunks.lock().unwrap().get(&coords(pos)), pos)
     }
     pub(super) fn container(&self, pos: Pos) -> Arc<Contents> {
         self.containers
@@ -259,7 +267,7 @@ impl Terrain {
             if !(-64..320).contains(&pos[1])
                 || new == expected
                 || edits[..i].iter().any(|e| e.0 == pos)
-                || lookup(chunks.get(&coords(pos)), pos) != expected
+                || self.lookup(chunks.get(&coords(pos)), pos) != expected
                 || match storage {
                     Some((before, _)) => !Arc::ptr_eq(&self.container(pos), before),
                     None => !self.container(pos).empty(),
@@ -278,7 +286,7 @@ impl Terrain {
             let sub = Arc::make_mut(chunk.entry(sy).or_default());
             let key = index(pos);
             let found = sub.binary_search_by_key(&key, |e| e.0);
-            if new == generated(pos[1]) {
+            if new == self.original(pos) {
                 // The precondition checked above means the old value was an edit.
                 sub.remove(found.expect("existing edit"));
                 if sub.is_empty() {
@@ -313,7 +321,10 @@ impl Terrain {
         p.int(z);
         p.int(0);
         let mut data = Packet::default();
-        let (count, bytes) = if let Some(edits) = edits {
+        let (count, bytes) = if let Some(generator) = &self.normal {
+            let count = generator.chunk((x, z)).encode(&mut data, edits.as_ref());
+            (count, data.0.as_slice())
+        } else if let Some(edits) = edits {
             let top = edits.keys().next_back().copied().unwrap_or_default().max(0);
             for sy in -4..=top {
                 if sy != 0 && !edits.contains_key(&sy) {
@@ -371,10 +382,18 @@ fn encode_subchunk(p: &mut Packet, blocks: &[i32; 4096]) {
     }
 }
 fn write_words(p: &mut Packet, blocks: &[i32; 4096], network: bool) -> Vec<i32> {
+    p.raw(&[8, 1]);
+    write_palette(p, blocks, network)
+}
+fn write_palette(p: &mut Packet, blocks: &[i32; 4096], network: bool) -> Vec<i32> {
     let mut palette = Vec::new();
     let mut map = HashMap::new();
     let mut values = [0u16; 4096];
     for (n, &id) in blocks.iter().enumerate() {
+        if n > 0 && id == blocks[n - 1] {
+            values[n] = values[n - 1];
+            continue;
+        }
         values[n] = *map.entry(id).or_insert_with(|| {
             let value = palette.len() as u16;
             palette.push(id);
@@ -385,7 +404,7 @@ fn write_words(p: &mut Packet, blocks: &[i32; 4096], network: bool) -> Vec<i32> 
         .into_iter()
         .find(|bits| palette.len() <= (1 << bits))
         .unwrap();
-    p.raw(&[8, 1, ((bits << 1) as u8) | network as u8]);
+    p.raw(&[((bits << 1) as u8) | network as u8]);
     if let Some(per_word) = 32usize.checked_div(bits) {
         for group in values.chunks(per_word) {
             let mut word = 0u32;

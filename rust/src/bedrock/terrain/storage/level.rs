@@ -1,4 +1,4 @@
-//! Mutable fields of the v1 flat world header. Preserve all other NBT verbatim.
+//! Mutable fields of the v1 world header. Preserve all other NBT verbatim.
 use crate::bedrock::{atomic_write, environment::Environment, wire::Reader};
 use anyhow::{ensure, Context, Result};
 use openssl::sha::sha256;
@@ -10,6 +10,7 @@ use std::{
 
 pub(super) const MARKER: &str = ".axolotl-rs-flat-v1";
 
+pub(super) const NORMAL: &str = ".axolotl-rs-normal-v1";
 pub(super) struct Level {
     path: PathBuf,
     marker: PathBuf,
@@ -25,11 +26,17 @@ fn now() -> Result<u64> {
 }
 
 impl Level {
-    pub fn prepare(dir: &Path, name: &str, new: bool, env: &mut Environment) -> Result<Self> {
+    pub fn prepare(
+        dir: &Path,
+        name: &str,
+        new: bool,
+        normal: bool,
+        env: &mut Environment,
+    ) -> Result<Self> {
         let path = dir.join("level.dat");
-        let marker = dir.join(MARKER);
+        let marker = dir.join(if normal { NORMAL } else { MARKER });
         let bytes = if new {
-            level_dat(name, *env)?
+            level_dat(name, *env, normal)?
         } else {
             ensure!(
                 !path.is_symlink() && !marker.is_symlink(),
@@ -41,6 +48,7 @@ impl Level {
         };
 
         // The v1 writer groups all TAG_Int and TAG_Long fields at the front.
+        let mut generator = None;
         let mut r = Reader(&bytes);
         ensure!(
             r.take(4)? == 10i32.to_le_bytes(),
@@ -64,6 +72,9 @@ impl Level {
             let offset = bytes.len() - r.0.len();
             let value = r.take(width)?;
             match key {
+                b"Generator" if width == 4 => {
+                    generator = Some(i32::from_le_bytes(value.try_into()?))
+                }
                 b"Difficulty" => {
                     let n = i32::from_le_bytes(value.try_into()?);
                     ensure!((0..=3).contains(&n), "invalid difficulty");
@@ -84,6 +95,10 @@ impl Level {
                 _ => {}
             }
         }
+        ensure!(
+            generator == Some(if normal { 1 } else { 2 }),
+            "world generator marker mismatch"
+        );
         let [Some(x), Some(y), Some(z)] = spawn else {
             anyhow::bail!("missing spawn coordinates")
         };
@@ -146,7 +161,7 @@ impl Level {
     }
 }
 
-fn level_dat(name: &str, env: Environment) -> Result<Vec<u8>> {
+fn level_dat(name: &str, env: Environment, normal: bool) -> Result<Vec<u8>> {
     fn string(value: &str) -> Vec<u8> {
         let mut data = (value.len() as u16).to_le_bytes().to_vec();
         data.extend(value.bytes());
@@ -163,8 +178,8 @@ fn level_dat(name: &str, env: Environment) -> Result<Vec<u8>> {
         ("DayCycleStopTime", -1i32),
         ("Difficulty", i32::from(env.difficulty)),
         ("GameType", 0),
-        ("Generator", 2),
-        ("NetworkVersion", 2168),
+        ("Generator", if normal { 1 } else { 2 }),
+        ("NetworkVersion", if normal { 2259 } else { 2168 }),
         ("SpawnX", env.spawn[0]),
         ("SpawnY", env.spawn[1]),
         ("SpawnZ", env.spawn[2]),
@@ -206,8 +221,15 @@ fn level_dat(name: &str, env: Environment) -> Result<Vec<u8>> {
     }
     for (k, v) in [
         ("LevelName", name),
-        ("generatorName", "flat"),
-        ("generatorOptions", "2;bedrock,2xdirt,grass;1;"),
+        ("generatorName", if normal { "normal" } else { "flat" }),
+        (
+            "generatorOptions",
+            if normal {
+                ""
+            } else {
+                "2;bedrock,2xdirt,grass;1;"
+            },
+        ),
     ] {
         tag(8, k, &string(v));
     }
@@ -231,7 +253,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("axolotl-meta-{}", getrandom::u64().unwrap()));
         fs::create_dir(&dir)?;
         let mut env = Environment::new(12, 2);
-        let mut level = Level::prepare(&dir, "world", true, &mut env)?;
+        let mut level = Level::prepare(&dir, "world", true, false, &mut env)?;
         level.create()?;
         let old = level.bytes.clone();
         env.time_command("stop").unwrap();
@@ -244,7 +266,7 @@ mod tests {
         for (bytes, time, difficulty) in [(&old, 12, 2), (&next, 24000, 3)] {
             fs::write(&level.path, bytes)?;
             let mut restored = Environment::new(0, 0);
-            Level::prepare(&dir, "world", false, &mut restored)?;
+            Level::prepare(&dir, "world", false, false, &mut restored)?;
             assert_eq!(restored.time, time);
             assert_eq!(restored.difficulty, difficulty);
             restored.tick();
@@ -252,7 +274,7 @@ mod tests {
         }
         fs::write(&level.path, b"external")?;
         assert!(level.save(env).is_err());
-        assert!(Level::prepare(&dir, "world", false, &mut env).is_err());
+        assert!(Level::prepare(&dir, "world", false, false, &mut env).is_err());
         assert_eq!(fs::read(&level.path)?, b"external");
         fs::remove_dir_all(dir)?;
         Ok(())

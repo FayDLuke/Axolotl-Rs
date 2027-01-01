@@ -228,6 +228,9 @@ class Relay(asyncio.DatagramProtocol):
 
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_normal_world(self):
+        await self.run_server(with_pack=False, scenario="normal", delays=(0.035, 0.035))
+
     async def test_join(self):
         await self.run_server(with_pack=False)
 
@@ -307,9 +310,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
             mode = "survival" if scenario in ("mining", "milk", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
+            world = "level-seed=-879462" if scenario == "normal" else "level-type=flat"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
-                f"gamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
+                f"{world}\ngamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
             Path(tmp, "pocketmine.yml").write_text(
                 "transport:\n  name: nethernet\n  nethernet:\n    ice-udp-mux: true\n"
                 f"    port-range: [{port}, {port}]\n    advertise-addresses: [127.0.0.1]\n")

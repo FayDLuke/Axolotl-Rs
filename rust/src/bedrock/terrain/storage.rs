@@ -1,4 +1,4 @@
-//! Flat-world subset of Axolotl-PM's LevelDB provider. Only open worlds this
+//! LevelDB storage for flat subchunks and seeded normal world edits. Only open worlds this
 //! implementation created. Reject unsupported data before accepting players.
 use super::{blocks, generated, write_words, Coords, Edits, Packet, Terrain};
 use super::{Containers, Pos};
@@ -24,6 +24,7 @@ use std::{
 };
 
 // Private record stored in the same WriteBatch as its chunk.
+const DELTAS: &[u8] = b"AxolotlNormal1";
 const CONTAINERS: &[u8] = b"AxolotlContainers1";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredBox<B> {
@@ -68,6 +69,7 @@ fn states() -> Result<States> {
     Ok(states)
 }
 pub(super) struct Storage {
+    normal: bool,
     db: DB,
     level: Level,
     states: States,
@@ -89,7 +91,7 @@ fn biome_data() -> Vec<u8> {
 }
 
 impl Storage {
-    fn open(root: &Path, name: &str, env: &mut super::Environment) -> Result<Self> {
+    fn open(root: &Path, name: &str, flat: bool, terrain: &mut Terrain) -> Result<Self> {
         ensure!(
             matches!(
                 Path::new(name).components().collect::<Vec<_>>().as_slice(),
@@ -99,24 +101,37 @@ impl Storage {
         );
         fs::create_dir_all(root)?;
         let directory = root.join(name);
-        let marker = directory.join(level::MARKER);
+        let env = terrain.environment.get_mut().unwrap();
         let db = directory.join("db");
         let new = match fs::create_dir(&directory) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
         };
+        let normal = if new {
+            !flat
+        } else {
+            directory.join(level::NORMAL).is_file()
+        };
         if !new {
             ensure!(
                 !directory.is_symlink()
                     && !db.is_symlink()
-                    && marker.is_file()
+                    && directory.join(level::MARKER).is_file() != normal
                     && db.join("CURRENT").is_file(),
                 "refusing to modify existing or incomplete world {}",
                 directory.display()
             );
         }
-        let level = Level::prepare(&directory, name, new, env)?;
+        if normal && new {
+            let generator = super::normal::Generator::new(env.seed);
+            env.spawn = generator.spawn()?;
+            terrain.normal = Some(generator);
+        }
+        let level = Level::prepare(&directory, name, new, normal, env)?;
+        if normal && !new {
+            terrain.normal = Some(super::normal::Generator::new(env.seed));
+        }
         let mut compressors = CompressorList::default();
         compressors.set_with_id(RAW_DEFLATE, RawDeflate);
         let options = Options {
@@ -131,6 +146,7 @@ impl Storage {
             ..Default::default()
         };
         let storage = Self {
+            normal,
             db: DB::open(db, options)?,
             level,
             states: states()?,
@@ -145,6 +161,7 @@ impl Storage {
 
     fn restore(
         &mut self,
+        terrain: &Terrain,
         containers: &mut HashMap<Coords, Containers>,
     ) -> Result<HashMap<Coords, Edits>> {
         let mut pending = Vec::new();
@@ -162,6 +179,26 @@ impl Storage {
                         .with_context(|| format!("invalid container record in chunk {coords:?}"))?;
                     pending.push((coords, records));
                 }
+                DELTAS if self.normal => {
+                    let sections: std::collections::BTreeMap<i32, super::Section> =
+                        serde_json::from_slice(&data)?;
+                    for (sy, entries) in sections {
+                        ensure!(
+                            (-4..20).contains(&sy)
+                                && !entries.is_empty()
+                                && entries.windows(2).all(|w| w[0].0 < w[1].0)
+                                && entries
+                                    .iter()
+                                    .all(|(idx, id)| *idx < 4096 && self.states.contains_key(id)),
+                            "invalid normal world edits"
+                        );
+                        chunks
+                            .entry(coords)
+                            .or_default()
+                            .insert(sy, std::sync::Arc::new(entries));
+                    }
+                }
+                _ if self.normal => anyhow::bail!("unexpected normal world record"),
                 [0x2c] => ensure!(data == [VERSION], "unsupported chunk version"),
                 [0x2b] => ensure!(data == biome_data(), "unsupported biome palette"),
                 [0x36] => ensure!(data == [2], "unpopulated chunk"),
@@ -188,7 +225,7 @@ impl Storage {
                     super::coords(pos) == coord && (-64..320).contains(&pos[1]),
                     "invalid stored container position"
                 );
-                let block = super::lookup(chunks.get(&coord), pos);
+                let block = terrain.lookup(chunks.get(&coord), pos);
                 let kind = Container::at(block).context("missing container block")?;
                 ensure!(
                     kind != Container::Ender,
@@ -215,26 +252,43 @@ impl Storage {
     }
     fn write(&mut self, coords: Coords, edits: &Edits, boxes: Containers) -> Result<()> {
         let mut batch = WriteBatch::default();
-        batch.put(&key(coords, &[0x2c]), &[VERSION]);
-        batch.put(&key(coords, b"PMMPDataVersion"), &1i64.to_le_bytes());
-        batch.put(&key(coords, &[0x2b]), &biome_data());
-        batch.put(&key(coords, &[0x36]), &[2]);
-        for sy in -4..20 {
-            let k = key(coords, &[0x2f, sy as u8]);
-            if sy != 0 && !edits.contains_key(&sy) {
+        if self.normal {
+            let k = key(coords, DELTAS);
+            if edits.is_empty() {
                 batch.delete(&k);
-                continue;
-            }
-            let mut p = Packet::default();
-            let palette = write_words(&mut p, &blocks(edits, sy), false);
-            for block in palette {
-                p.raw(
-                    self.states
-                        .get(&block)
-                        .context("unknown persistent state")?,
+            } else {
+                let sections: std::collections::BTreeMap<_, _> =
+                    edits.iter().map(|(sy, s)| (sy, s.as_ref())).collect();
+                ensure!(
+                    sections
+                        .values()
+                        .all(|s| s.iter().all(|(_, id)| self.states.contains_key(id))),
+                    "unknown persistent state"
                 );
+                batch.put(&k, &serde_json::to_vec(&sections)?);
             }
-            batch.put(&k, &p.0);
+        } else {
+            batch.put(&key(coords, &[0x2c]), &[VERSION]);
+            batch.put(&key(coords, b"PMMPDataVersion"), &1i64.to_le_bytes());
+            batch.put(&key(coords, &[0x2b]), &biome_data());
+            batch.put(&key(coords, &[0x36]), &[2]);
+            for sy in -4..20 {
+                let k = key(coords, &[0x2f, sy as u8]);
+                if sy != 0 && !edits.contains_key(&sy) {
+                    batch.delete(&k);
+                    continue;
+                }
+                let mut p = Packet::default();
+                let palette = write_words(&mut p, &blocks(edits, sy), false);
+                for block in palette {
+                    p.raw(
+                        self.states
+                            .get(&block)
+                            .context("unknown persistent state")?,
+                    );
+                }
+                batch.put(&k, &p.0);
+            }
         }
         let k = key(coords, CONTAINERS);
         if boxes.is_empty() {
@@ -308,9 +362,15 @@ fn decode(data: &[u8], sy: i32, states: &States) -> Result<super::Section> {
     Ok(edits)
 }
 impl Terrain {
+    #[cfg(test)]
     pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
-        let mut storage = Storage::open(root, name, self.environment.get_mut().unwrap())?;
-        *self.chunks.get_mut().unwrap() = storage.restore(self.containers.get_mut().unwrap())?;
+        self.attach_world(root, name, true)
+    }
+    pub fn attach_world(&mut self, root: &Path, name: &str, flat: bool) -> Result<()> {
+        let mut storage = Storage::open(root, name, flat, self)?;
+        let mut containers = HashMap::new();
+        *self.chunks.get_mut().unwrap() = storage.restore(self, &mut containers)?;
+        *self.containers.get_mut().unwrap() = containers;
         let ticks = self.ticking.get_mut().unwrap();
         for (&(cx, cz), sections) in self.chunks.get_mut().unwrap().iter() {
             for (&sy, entries) in sections {
@@ -383,6 +443,51 @@ mod tests {
         }
     }
     #[test]
+    fn normal_spawn_edits_and_seed_survive_generator_setting_changes() -> Result<()> {
+        let root = Root::new()?;
+        let seed = -879462;
+        let spawn;
+        let original;
+        let modified;
+        let pos = [-17, -64, 3];
+        let tower = [-18, 319, 3];
+        {
+            let mut t = Terrain::default();
+            t.environment.get_mut().unwrap().seed = seed;
+            t.attach_world(&root.0, "normal", false)?;
+            spawn = t.environment.lock().unwrap().spawn;
+            let [x, y, z] = spawn;
+            assert!(y >= 64);
+            assert_ne!(t.get([x, y - 1, z]), AIR);
+            assert_eq!(t.get(spawn), AIR);
+            assert_eq!(t.get([x, y + 1, z]), AIR);
+            original = t.chunk(-2, 0).0;
+            assert!(t.change(pos, super::super::BEDROCK, AIR));
+            assert!(t.change(tower, AIR, DIRT));
+            modified = t.chunk(-2, 0).0;
+            assert_ne!(original, modified);
+            assert_eq!(t.save()?, 1);
+        }
+        {
+            let mut t = Terrain::default();
+            t.attach_world(&root.0, "normal", true)?;
+            let env = *t.environment.lock().unwrap();
+            assert_eq!((env.seed, env.spawn), (seed, spawn));
+            assert_eq!(t.get(pos), AIR);
+            assert_eq!(t.get(tower), DIRT);
+            assert_eq!(t.chunk(-2, 0).0, modified);
+            assert!(t.change(pos, AIR, super::super::BEDROCK));
+            assert!(t.change(tower, DIRT, AIR));
+            assert_eq!(t.counts().changes, 0);
+            assert_eq!(t.save()?, 1);
+        }
+        let mut t = Terrain::default();
+        t.attach_world(&root.0, "normal", false)?;
+        assert_eq!(t.chunk(-2, 0).0, original);
+        Ok(())
+    }
+
+    #[test]
     fn save_reload_and_restore_flat_chunks() -> Result<()> {
         let root = Root::new()?;
         let path = &root.0;
@@ -406,7 +511,7 @@ mod tests {
         }
         {
             let mut terrain = Terrain::default();
-            terrain.attach(path, "world")?;
+            terrain.attach_world(path, "world", false)?;
             assert_eq!(terrain.chunk(-1, 1).0, modified);
             assert_eq!(terrain.get([3, 319, -1]), GRASS_BLOCK);
             assert!(terrain.change([-1, 3, 17], AIR, GRASS_BLOCK));
