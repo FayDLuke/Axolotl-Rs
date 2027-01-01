@@ -1,6 +1,9 @@
 //! Living mobs. Species data and interactions adapted from PowerNukkitX
 //! EntityCow, EntitySheep, EntityChicken and EntityPig (LGPL-3.0, see rust/POWERNUKKITX.md).
 mod ai;
+mod behavior;
+pub(super) mod collision;
+mod equipment;
 mod hostile;
 mod interaction;
 pub(super) use interaction::Prompt;
@@ -11,11 +14,12 @@ mod navigation;
 mod network;
 mod riding;
 pub(super) use riding::{RIDER_OFFSET, SEAT};
+mod spawner;
 mod spawning;
 mod storage;
 #[cfg(test)]
 mod tests;
-pub(super) use network::Visible;
+pub(super) use network::{property_definitions, Visible};
 
 use super::{
     inventory::{Change, Item, Stack},
@@ -49,6 +53,26 @@ enum Species {
 }
 
 impl Species {
+    fn egg_type(name: &str) -> Option<Self> {
+        let key = name.strip_suffix("_spawn_egg")?;
+        [
+            Self::Cow,
+            Self::Sheep,
+            Self::Pig,
+            Self::Chicken,
+            Self::Zombie,
+            Self::Husk,
+            Self::Spider,
+            Self::CaveSpider,
+            Self::Skeleton,
+            Self::Stray,
+            Self::Drowned,
+            Self::Creeper,
+        ]
+        .into_iter()
+        .find(|kind| kind.name().strip_prefix("minecraft:") == Some(key))
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Zombie => "minecraft:zombie",
@@ -80,7 +104,7 @@ impl Species {
     }
     fn radius(self) -> f32 {
         match self {
-            Self::Chicken => 0.2,
+            Self::Chicken => 0.3,
             Self::Spider => 0.7,
             Self::CaveSpider => 0.35,
             s if s.hostile() => 0.3,
@@ -108,13 +132,12 @@ impl Species {
             return match self {
                 Self::Spider => 0.9,
                 Self::CaveSpider => 0.5,
-                Self::Creeper => 1.7,
-                Self::Skeleton | Self::Stray => 1.99,
-                _ => 1.95,
+                Self::Creeper => 1.8,
+                _ => 1.9,
             };
         }
         if self == Self::Chicken {
-            0.7
+            0.8
         } else if self == Self::Pig {
             0.9
         } else {
@@ -130,6 +153,7 @@ impl Species {
                         | "minecraft:beetroot_seeds"
                         | "minecraft:melon_seeds"
                         | "minecraft:pumpkin_seeds"
+                        | "minecraft:pitcher_pod"
                         | "minecraft:torchflower_seeds"
                 )
             ),
@@ -173,6 +197,7 @@ fn dye(item: Option<&str>) -> Option<u8> {
 
 struct Animal {
     life: life::Life,
+    traits: behavior::Traits,
     saddled: bool,
     holder: Option<u32>,
     return_lead: bool,
@@ -195,19 +220,17 @@ struct Animal {
 
 impl Animal {
     fn new(species: Species, position: Point) -> Self {
+        let traits = behavior::Traits::new(species);
         let color = if species == Species::Sheep {
-            match roll(100_000) {
-                0..164 => 6,
-                164..15_000 => [15, 15, 7, 8][roll(4) as usize],
-                _ => 0,
-            }
+            behavior::wool(0, roll(100_000))
         } else {
             0
         };
         Self {
             life: Default::default(),
+            traits,
             fuse: 0,
-            trident: species == Species::Drowned && roll(100) < 15,
+            trident: species == Species::Drowned && roll(400) < 25,
             lay_in: if species == Species::Chicken {
                 6000 + roll(6001) as u16
             } else {
@@ -236,6 +259,16 @@ impl Animal {
     }
 
     fn sound(&self, game: &Game, name: &'static str) {
+        let name = if self.species == Species::Drowned && self.motion.contact.submerged {
+            match name {
+                "ambient" => "ambient.in.water",
+                "hurt" => "hurt.in.water",
+                "death" => "death.in.water",
+                _ => name,
+            }
+        } else {
+            name
+        };
         game.emit(
             self.position,
             Kind::AnimalSound(name, self.species.name(), self.baby()),
@@ -249,7 +282,7 @@ impl Animal {
     }
 
     fn loot(&self, cooked: bool, looting: u8) -> Vec<Stack> {
-        if self.baby() {
+        if self.baby() && !self.species.hostile() {
             return vec![];
         }
         let (name, max) = match (self.species, cooked) {
@@ -268,7 +301,7 @@ impl Animal {
             1 + roll(max) as u8 + roll(1 + u32::from(looting)) as u8,
         )];
         if self.species == Species::Chicken {
-            let n = roll(3 + u32::from(looting)) as u8;
+            let n = roll(3) as u8 + roll(1 + u32::from(looting)) as u8;
             if n > 0 {
                 loot.push(Stack::loose(Item::by_name("feather").unwrap(), n));
             }
@@ -304,7 +337,7 @@ impl Animal {
             let pos = std::array::from_fn(|i| {
                 (from[i] + delta[i] * n as f32 / steps as f32).floor() as i32
             });
-            liquid::passable(game.terrain.get(pos))
+            collision::passable(game.terrain.get(pos))
         })
     }
 
@@ -318,7 +351,7 @@ impl Animal {
                 drops.push(Stack::loose(Item::by_name("lead").unwrap(), 1));
             }
             let xp = if self.species.hostile() && self.hit_by_player > 0 {
-                5
+                self.monster_xp()
             } else if !self.baby() && self.hit_by_player > 0 {
                 1 + roll(3) as i32
             } else {
@@ -350,7 +383,11 @@ impl Animal {
         let previous = (self.fire, self.hit_by_player);
         self.hit_by_player = 100;
         self.fire = self.fire.max(80 * u16::from(weapon.level("fire_aspect")));
-        if !self.damage(game, damage, weapon.level("looting")) {
+        if !self.damage(
+            game,
+            self.traits.gear.protect(damage),
+            weapon.level("looting"),
+        ) {
             (self.fire, self.hit_by_player) = previous;
             return;
         }
@@ -373,18 +410,22 @@ impl Animal {
 #[derive(Default)]
 pub(super) struct Animals {
     actors: Mutex<BTreeMap<u32, Animal>>,
+    spawners: Mutex<BTreeMap<Pos, spawner::Spawner>>,
     path: Mutex<Option<std::path::PathBuf>>,
     spawn_ticks: std::sync::atomic::AtomicU32,
 }
 
 impl Animals {
     pub(super) fn occupies(&self, [x, y, z]: Pos, block: i32) -> bool {
-        let top = y as f32 + if navigation::tall(block) { 1.5 } else { 1. };
+        if collision::empty(block) {
+            return false;
+        }
+        let top = y as f32 + if collision::tall(block) { 1.5 } else { 1. };
         self.actors.lock().unwrap().values().any(|a| {
             let [px, py, pz] = a.position;
             a.dying == 0
-                && (px - x as f32 - 0.5).abs() < 0.5 + a.species.radius() * a.scale()
-                && (pz - z as f32 - 0.5).abs() < 0.5 + a.species.radius() * a.scale()
+                && (px - x as f32 - 0.5).abs() < 0.5 + a.radius()
+                && (pz - z as f32 - 0.5).abs() < 0.5 + a.radius()
                 && py < top
                 && py + a.height() > y as f32
         })
@@ -440,21 +481,8 @@ impl Game {
     }
 
     pub(super) fn spawn_egg(&self, name: &str, [x, y, z]: Pos) -> bool {
-        let species = match name {
-            "cow_spawn_egg" => Species::Cow,
-            "zombie_spawn_egg" => Species::Zombie,
-            "husk_spawn_egg" => Species::Husk,
-            "spider_spawn_egg" => Species::Spider,
-            "skeleton_spawn_egg" => Species::Skeleton,
-            "stray_spawn_egg" => Species::Stray,
-            "creeper_spawn_egg" => Species::Creeper,
-            "cave_spider_spawn_egg" => Species::CaveSpider,
-            "drowned_spawn_egg" => Species::Drowned,
-
-            "chicken_spawn_egg" => Species::Chicken,
-            "pig_spawn_egg" => Species::Pig,
-            "sheep_spawn_egg" => Species::Sheep,
-            _ => return false,
+        let Some(species) = Species::egg_type(name) else {
+            return false;
         };
         self.spawn_animal(species, [x as f32 + 0.5, y as f32, z as f32 + 0.5])
             .is_ok()
@@ -464,7 +492,8 @@ impl Game {
         if species.hostile() && self.terrain.environment.lock().unwrap().difficulty == 0 {
             return Err("Peaceful difficulty");
         }
-        let animal = Animal::new(species, position);
+        let mut animal = Animal::new(species, position);
+        animal.adapt(&self.terrain, false);
         let mut animals = self.animals.actors.lock().unwrap();
         if !animal.clear(&self.terrain, position) {
             return Err("Blocked or invalid spawn position");
@@ -484,13 +513,14 @@ impl Game {
         ))
     }
 
-    pub(super) fn hatch(&self, pos: Point) {
+    pub(super) fn hatch(&self, pos: Point, climate: u8) {
         let mut animals = self.animals.actors.lock().unwrap();
         if animals.len() >= LIMIT {
             return;
         }
         let mut chick = Animal::new(Species::Chicken, pos);
         chick.life.growth = life::GROW;
+        chick.traits.climate = climate;
         if chick.clear(&self.terrain, pos) {
             animals.insert(self.next_actor.fetch_add(1, Ordering::Relaxed), chick);
         }
@@ -510,9 +540,9 @@ impl Game {
                 continue;
             }
             let [x, y, z] = a.position;
-            let width = a.species.radius();
+            let width = a.radius();
             if a.dying == 0
-                && (at[0] - x).hypot(at[2] - z) < width * a.scale() + 0.125
+                && (at[0] - x).hypot(at[2] - z) < width + 0.125
                 && (y - 0.125..=y + a.height() + 0.125).contains(&at[1])
             {
                 if damage > 0. && a.cooldown == 0 {
@@ -522,7 +552,7 @@ impl Game {
                     if fire {
                         a.fire = 100;
                     }
-                    if a.damage(self, damage, 0) && a.dying == 0 {
+                    if a.damage(self, a.traits.gear.protect(damage), 0) && a.dying == 0 {
                         a.knock_back([velocity[0], velocity[2]], 0.3 + 0.5 * f32::from(punch));
                     }
                 }
@@ -536,7 +566,7 @@ impl Game {
         for a in self.animals.actors.lock().unwrap().values_mut() {
             let amount = damage(a.position, a.height());
             if amount > 0. {
-                a.damage(self, amount, 0);
+                a.damage(self, a.traits.gear.protect(amount), 0);
             }
         }
     }
@@ -547,28 +577,34 @@ impl Game {
         if env.difficulty == 0 {
             animals.retain(|_, a| !a.species.hostile());
         }
+        animals.retain(|_, a| !a.despawn(players));
+        self.tick_spawners(env, &mut animals, players);
         self.spawn_herd(&mut animals, players);
         if animals.is_empty() {
             return;
         }
         for a in animals.values_mut() {
             a.motion.active = a.nearby(players);
+            if !a.motion.active || a.dying > 0 {
+                a.motion.draw = None;
+            }
             if a.dying == 0 && a.motion.active {
                 a.tick_contact(self);
                 if a.dying != 0 {
                     continue;
                 }
                 a.age(&self.terrain);
+                a.environment(self);
                 if a.species == Species::Chicken && !a.baby() {
                     a.lay_in = a.lay_in.saturating_sub(1);
                     if a.lay_in == 0
                         && self.animal_drops(
                             a.position,
-                            &[Stack::loose(Item::by_name("egg").unwrap(), 1)],
+                            &[Stack::loose(Item::by_name(a.egg()).unwrap(), 1)],
                             0,
                         )
                     {
-                        self.emit(a.position, Kind::Play("mob.chicken.plop"), -1);
+                        a.sound(self, "plop");
                         a.lay_in = 6000 + roll(6001) as u16;
                     }
                 }
@@ -600,7 +636,9 @@ impl Game {
                     }
                 }
             }
+            let before = animal.position;
             animal.step(self, players);
+            animal.record_motion(self, before);
             animal.carry(players);
             animal.position[1] >= -64.
         });

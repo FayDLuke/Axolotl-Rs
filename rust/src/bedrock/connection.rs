@@ -245,9 +245,9 @@ async fn play(
     // transport receipt between batches or before reading RequestChunkRadius.
     let initial = async {
         channel.send(world::BEFORE).await?;
-        channel
-            .send(&wire::encode(&[session.start_game()])?)
-            .await?;
+        let mut start = vec![session.start_game()];
+        start.extend(super::mobs::property_definitions());
+        channel.send(&wire::encode(&start)?).await?;
         channel.send(world::AFTER).await?;
         channel.send(&wire::encode(&session.initial())?).await
     };
@@ -259,6 +259,7 @@ async fn play(
         start.elapsed().as_millis(),
         channel.io.pending_bytes().unwrap_or_default()
     ));
+    let mut frames = session.game.simulated.subscribe();
     let mut timer = interval(Duration::from_millis(50));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut received = 0usize;
@@ -284,7 +285,20 @@ async fn play(
                 }
                 break;
             },
-            _=timer.tick()=>{
+            // During play, sample actors just after physics instead of using
+            // two free-running 20 Hz clocks. Keep login and idle links alive
+            // even if simulation stalls or the server is embedded without it.
+            _=async {
+                if was_playing {
+                    tokio::select! {
+                        _ = frames.changed() => timer.reset_after(Duration::from_millis(100)),
+                        _ = timer.tick() => (),
+                    }
+                } else {
+                    timer.tick().await;
+                    frames.borrow_and_update();
+                }
+            }=>{
                 received = 0;
                 let mut packets = session.tick();
                 // Only NetherNet exposes this queue. Leave a congested link,

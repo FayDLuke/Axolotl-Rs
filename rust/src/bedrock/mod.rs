@@ -156,6 +156,7 @@ pub struct Game {
     open_lids: Mutex<HashMap<Pos, inventory::containers::Container>>,
     drops: drops::Drops,
     animals: mobs::Animals,
+    simulated: tokio::sync::watch::Sender<()>,
     actors: actors::Actors,
     profiles: Option<profiles::Store>,
     packs: packs::Packs,
@@ -206,6 +207,8 @@ impl Game {
         Ok(())
     }
     pub fn new(settings: &Settings) -> Result<Self> {
+        // Prepare collision data before the first simulation tick.
+        mobs::collision::prepare();
         let mut terrain = Terrain::default();
         terrain.environment.get_mut().unwrap().difficulty = settings.difficulty;
         Ok(Self {
@@ -220,6 +223,7 @@ impl Game {
             terrain,
             drops: Default::default(),
             animals: Default::default(),
+            simulated: tokio::sync::watch::channel(()).0,
             actors: Default::default(),
             profiles: None,
             open_lids: Default::default(),

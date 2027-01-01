@@ -185,6 +185,10 @@ impl Generator {
     }
 }
 impl Chunk {
+    pub(super) fn biome_at(&self, [x, y, z]: Pos) -> i32 {
+        let i = ((x & 15) << 4 | (z & 15)) as usize;
+        self.biomes[i].at(self.ground[i] - y)
+    }
     fn at(&self, x: usize, y: i32, z: usize) -> u16 {
         self.blocks
             .get(offset(x, y, z))

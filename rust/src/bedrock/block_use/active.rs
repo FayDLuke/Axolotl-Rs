@@ -528,6 +528,17 @@ impl Slot {
         let name = states::name(old)
             .or_else(|| Item::by_block(old).map(|v| v.1))
             .unwrap_or("");
+        if name == "mob_spawner" && held.ends_with("_spawn_egg") {
+            if game.allow_block(self, pos, old, true) && game.configure_spawner(pos, held) {
+                if self.mode == GameMode::Survival {
+                    Arc::make_mut(&mut self.inventory).consume_held();
+                    self.inventory_dirty = true;
+                }
+                self.cancel_mining();
+            }
+            out.push(self.inventory.slot_packet(hand.slot as usize));
+            return true;
+        }
         let mut action = on_block(self, game, pos, old, name, held, face);
         let previous = game.terrain.get(target);
         let pouring = matches!(held, "water_bucket" | "lava_bucket");

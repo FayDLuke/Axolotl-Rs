@@ -9,6 +9,13 @@ use crate::bedrock::{
 pub(super) struct Motion {
     pub(super) active: bool,
     pub(super) grounded: bool,
+    pub(super) climbing: bool,
+    pub(super) leap: u8,
+    pub(super) target: Option<u32>,
+    pub(super) unseen: u8,
+    pub(super) idle: u16,
+    pub(super) light_check: u8,
+    pub(super) bright: bool,
     pub(super) grazing: u8,
     pub(super) falling: f32,
     descent: f32,
@@ -24,6 +31,10 @@ pub(super) struct Motion {
     pub(super) decision: u8,
     pub(super) speed: f32,
     pub(super) attack_delay: u8,
+    // Target actor and uninterrupted ticks spent drawing a bow or trident.
+    pub(super) draw: Option<(u32, u8)>,
+    pub(super) velocity: Point,
+    stride: f32,
     quiet: u16,
 }
 
@@ -38,7 +49,7 @@ impl Motion {
     pub(super) fn new() -> Self {
         // Give viewers a short stationary spawn before the first decision.
         Self {
-            decision: 10,
+            decision: 8,
             ..Default::default()
         }
     }
@@ -58,32 +69,43 @@ impl Animal {
         if x.abs() > 30_000_000. || z.abs() > 30_000_000. || y < -64. || top > 320. {
             return false;
         }
-        let half = self.species.radius() * self.scale();
+        let half = self.radius();
         let blocks = |v: f32| (v - half).floor() as i32..=(v + half - 0.0001).floor() as i32;
-        for bx in blocks(x) {
-            for bz in blocks(z) {
-                // Fences and walls extend half a block above their own cell.
-                if y - y.floor() < 0.5
-                    && super::navigation::tall(terrain.get([bx, y.floor() as i32 - 1, bz]))
-                {
-                    return false;
-                }
-                for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
-                    if !super::liquid::passable(terrain.get([bx, by, bz])) {
+        terrain.read_blocks(|get| {
+            for bx in blocks(x) {
+                for bz in blocks(z) {
+                    // Fences and walls extend half a block above their own cell.
+                    if y - y.floor() < 0.5
+                        && super::collision::tall(get([bx, y.floor() as i32 - 1, bz]))
+                    {
                         return false;
+                    }
+                    for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
+                        if !super::collision::passable(get([bx, by, bz])) {
+                            return false;
+                        }
                     }
                 }
             }
-        }
-        true
+            true
+        })
     }
 
-    fn grass(&self, terrain: &Terrain) -> bool {
+    fn grass(&self, terrain: &Terrain) -> Option<(super::Pos, i32, i32)> {
         let [x, y, z] = self.block();
-        self.motion.grounded && terrain.get([x, y - 1, z]) == GRASS_BLOCK
+        let id = terrain.get([x, y, z]);
+        if super::spawning::edible(id) {
+            return Some(([x, y, z], id, AIR));
+        }
+        let below = [x, y - 1, z];
+        (terrain.get(below) == GRASS_BLOCK).then_some((
+            below,
+            GRASS_BLOCK,
+            crate::bedrock::world::DIRT,
+        ))
     }
 
-    fn decide(&mut self, terrain: &Terrain, players: &HashMap<uuid::Uuid, Slot>) {
+    fn decide(&mut self, players: &HashMap<uuid::Uuid, Slot>) {
         let [x, y, z] = self.position;
         self.motion.goal = None;
         let target = players
@@ -97,13 +119,16 @@ impl Animal {
             .filter_map(|p| {
                 let [a, b, c] = p.pose.feet();
                 let d = (a - x).powi(2) + (b - y).powi(2) + (c - z).powi(2);
-                if d > 64. {
+                if d > 100. {
                     return None;
                 }
-                let held = p.inventory.hand().stack.item.equipment_name();
+                let held = p.inventory.hand().stack.item.vanilla_name();
                 let bait = self.life.love == 0
                     && (self.species.likes(held)
                         || (self.species == Species::Pig && held == Some(super::riding::STICK)));
+                if !bait && d > 64. {
+                    return None;
+                }
                 Some((!bait, d.to_bits(), p.actor, a, b, c, p.eye_pose().position))
             })
             .min_by_key(|t| (t.0, t.1, t.2));
@@ -113,7 +138,12 @@ impl Animal {
                 self.motion.steering.look = Some(eye);
                 self.motion.steering.heading = Some((x - a).atan2(c - z).to_degrees());
                 self.motion.speed = if !watch && (a - x).hypot(c - z) > 1.6 {
-                    0.11
+                    0.33 * self.species.movement()
+                        * match self.species {
+                            Species::Chicken => 1.,
+                            Species::Pig => 1.2,
+                            _ => 1.25,
+                        }
                 } else {
                     0.
                 };
@@ -136,33 +166,12 @@ impl Animal {
             self.motion.decision = 3;
             return;
         }
-        if self.species == Species::Sheep
-            && self.life.love == 0
-            && self.grass(terrain)
-            && roll(if self.baby() {
-                3
-            } else if self.sheared {
-                6
-            } else {
-                50
-            }) == 0
-        {
-            self.motion.steering.pace = 0.;
-            self.motion.grazing = 40;
-            self.motion.speed = 0.;
-            return;
-        }
         if roll(3) == 0 {
             self.motion.speed = 0.;
         } else {
             self.motion.steering.heading = Some(self.yaw + roll(181) as f32 - 90.);
             // WalkController applies 0.33 of the species' roaming speed.
-            self.motion.speed = 0.33
-                * match self.species {
-                    Species::Pig => 0.25,
-                    Species::Chicken => 0.22,
-                    _ => 0.2,
-                };
+            self.motion.speed = 0.33 * self.species.movement();
         }
         self.motion.roaming = if self.motion.speed > 0. {
             40 + roll(61) as u8
@@ -179,6 +188,36 @@ impl Animal {
                 && (p.pose.position[0] - x).abs() <= 64.
                 && (p.pose.position[2] - z).abs() <= 64.
         })
+    }
+
+    // Measure actual displacement after collisions, not the AI's desired speed.
+    pub(super) fn record_motion(&mut self, game: &Game, before: Point) {
+        self.motion.velocity = std::array::from_fn(|i| self.position[i] - before[i]);
+        let [dx, _, dz] = self.motion.velocity;
+        let swimming = self.motion.contact.kind == Some(crate::bedrock::fluids::Fluid::Water);
+        if !swimming && (!self.motion.grounded || self.motion.contact.kind.is_some()) {
+            return;
+        }
+        let distance = dx.hypot(dz);
+        if !(0.001..=1.).contains(&distance) {
+            return;
+        }
+        self.motion.stride += distance;
+        let interval = if swimming { 1.5 } else { 1. };
+        if self.motion.stride >= interval {
+            self.motion.stride -= interval;
+            if swimming {
+                self.sound(game, "swim");
+            } else {
+                let [x, y, z] = self.block();
+                let floor = game.terrain.get([x, y - 1, z]);
+                game.emit(
+                    self.position,
+                    super::Kind::AnimalSound("step", self.species.name(), self.baby()),
+                    floor,
+                );
+            }
+        }
     }
 
     pub(super) fn step(&mut self, game: &Game, players: &HashMap<uuid::Uuid, Slot>) {
@@ -200,6 +239,11 @@ impl Animal {
             self.motion.descent = 0.;
         }
         self.motion.falling = self.vertical_speed();
+        if self.motion.climbing {
+            self.motion.falling = 0.16;
+            self.motion.descent = 0.;
+            self.motion.climbing = false;
+        }
         let next = [x, y + self.motion.falling, z];
         if next[1] < -64. || self.clear(terrain, next) {
             self.motion.descent += (y - next[1]).max(0.);
@@ -224,6 +268,14 @@ impl Animal {
                 };
                 self.motion.descent = 0.;
                 if damage > 0. && self.species != Species::Chicken {
+                    self.sound(
+                        game,
+                        if damage > 4. {
+                            "fall.big"
+                        } else {
+                            "fall.small"
+                        },
+                    );
                     self.damage(game, damage, 0);
                     if self.dying != 0 {
                         return;
@@ -233,7 +285,14 @@ impl Animal {
             self.motion.falling = 0.;
         }
 
-        self.motion.contact = self.contact(terrain);
+        let contact = self.contact(terrain);
+        if self.motion.contact.kind.is_none()
+            && contact.kind == Some(crate::bedrock::fluids::Fluid::Water)
+            && self.motion.falling < -0.1
+        {
+            self.sound(game, "splash");
+        }
+        self.motion.contact = contact;
         if self.motion.contact.kind.is_some() {
             self.motion.descent = 0.;
         }
@@ -271,7 +330,7 @@ impl Animal {
 
     fn passive_goal(&mut self, game: &Game, players: &HashMap<uuid::Uuid, Slot>) {
         let terrain = &game.terrain;
-        let [x, y, z] = self.position;
+        let [x, _, z] = self.position;
         self.motion.roaming = self.motion.roaming.saturating_sub(1);
         if let Some((yaw, speed)) = self.seat.drive {
             self.motion.roaming = 0;
@@ -311,18 +370,32 @@ impl Animal {
             self.motion.speed = 0.;
             self.motion.steering.pace = 0.;
             self.motion.grazing -= 1;
-            if self.motion.grazing == 0 && self.grass(terrain) {
-                let [bx, by, bz] = self.block();
-                if !game.settings.mob_griefing
-                    || terrain.change([bx, by - 1, bz], GRASS_BLOCK, crate::bedrock::world::DIRT)
-                {
+            if self.motion.grazing == 0 {
+                if let Some((pos, from, _)) = self.grass(terrain).filter(|(p, id, new)| {
+                    !game.settings.mob_griefing || terrain.change(*p, *id, *new)
+                }) {
+                    self.sound(game, "eat");
                     self.sheared = false;
                     self.grow(terrain, 1200);
-                    game.emit([x, y - 0.5, z], super::Kind::Level(2001), GRASS_BLOCK);
+                    if game.settings.mob_griefing {
+                        game.emit(pos.map(|v| v as f32 + 0.5), super::Kind::Level(2001), from);
+                    }
                 }
             }
+        } else if self.species == Species::Sheep
+            && self.motion.grounded
+            && self.life.love == 0
+            && self.life.target.is_none()
+            && self.motion.goal.is_none()
+            && roll(if self.baby() { 50 } else { 1000 }) == 0
+            && self.grass(terrain).is_some()
+        {
+            self.motion.steering.pace = 0.;
+            self.motion.grazing = 36;
+            self.motion.speed = 0.;
+            self.motion.roaming = 0;
         } else if self.motion.decision == 0 {
-            self.decide(terrain, players);
+            self.decide(players);
         } else {
             self.motion.decision -= 1;
         }
@@ -376,11 +449,11 @@ impl Animal {
             if self.motion.grounded
                 && self.seat.drive.is_none()
                 && (1..=4).all(|dy| {
-                    terrain.get([
+                    super::collision::empty(terrain.get([
                         target[0].floor() as i32,
                         target[1].floor() as i32 - dy,
                         target[2].floor() as i32,
-                    ]) == AIR
+                    ]))
                 })
             {
                 self.reroute(terrain);
@@ -388,6 +461,11 @@ impl Animal {
             }
             self.motion.steering.walked = [target[0] - x, target[2] - z];
             self.position = target;
+        } else if self.species.spider()
+            && self.motion.goal.is_some()
+            && self.clear(terrain, [x, y + 0.16, z])
+        {
+            self.motion.climbing = true;
         } else if self.motion.contact.kind.is_some() && !self.motion.grounded {
             let bank = y.floor() + 1.;
             if self.clear(terrain, [x, bank, z])
@@ -419,7 +497,7 @@ pub(super) fn separate(animals: &mut super::BTreeMap<u32, Animal>, terrain: &Ter
     let bodies: Vec<_> = animals
         .iter()
         .filter(|(_, a)| a.dying == 0 && a.motion.active)
-        .map(|(&id, a)| (id, a.position, a.height(), a.species.radius() * a.scale()))
+        .map(|(&id, a)| (id, a.position, a.height(), a.radius()))
         .collect();
     for &(id, [x, y, z], height, radius) in &bodies {
         let a = animals.get_mut(&id).unwrap();

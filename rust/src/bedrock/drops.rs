@@ -418,6 +418,10 @@ impl Game {
                 }
             }
         }
+        drop(drops);
+        drop(players);
+        // Publish a complete world frame. Slow viewers skip stale frames.
+        self.simulated.send_replace(());
     }
 }
 impl Session<'_> {

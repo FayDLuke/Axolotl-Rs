@@ -2,6 +2,7 @@
 mod normal;
 mod storage;
 use super::inventory::containers::{chests::chest, Container, Contents, EMPTY};
+pub(super) use storage::pnx::visit_states;
 type Containers = HashMap<Pos, Arc<Contents>>;
 use super::environment::Environment;
 use super::{
@@ -176,8 +177,16 @@ impl Terrain {
         self.dirty.lock().unwrap().shrink_to_fit();
         (count, bytes)
     }
-    // Search the destination column for two free blocks, as in World::getSafeSpawn.
-    // The current search treats non-air blocks as full cubes.
+    pub(super) fn biome_at(&self, pos: Pos) -> i32 {
+        if let Some(snapshot) = &self.pnx {
+            return snapshot.biome_at(pos);
+        }
+        self.normal
+            .as_ref()
+            .map_or(1, |g| g.chunk(coords(pos)).biome_at(pos))
+    }
+
+    // Search the destination column for two free blocks.
     pub fn safe_spawn(&self, [x, y, z]: Pos) -> super::Pose {
         let mut y = y.clamp(-64, 318);
         let chunks = self.chunks.lock().unwrap();

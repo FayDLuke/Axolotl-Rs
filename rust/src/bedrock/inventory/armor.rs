@@ -10,7 +10,7 @@ pub(super) static ARMOR_TYPES: LazyLock<HashMap<i16, Armor>> = LazyLock::new(|| 
 });
 
 impl Item {
-    pub(super) fn armor(self) -> Option<Armor> {
+    pub(in crate::bedrock) fn armor(self) -> Option<Armor> {
         ARMOR_TYPES.get(&self.id).copied()
     }
     // VanillaArmorMaterialsInputs. Turtle shells use the generic sound.

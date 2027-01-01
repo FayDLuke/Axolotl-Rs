@@ -292,6 +292,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_fence_navigation(self):
         await self.run_server(False, scenario="fence")
 
+    async def test_skeleton_draw(self):
+        await self.run_server(False, scenario="skeleton")
+
     async def test_mob_fluids(self):
         await self.run_server(False, scenario="mob_fluids")
 
@@ -358,7 +361,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
+            mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding", "skeleton") else "creative"
             world = "level-seed=1977" if scenario == "normal" else "level-type=flat"
             if scenario == "pnx":
                 source = Path(os.environ["AXOLOTL_PNX_TEST_WORLD"]).resolve(strict=True)
@@ -531,6 +534,12 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             initial = packets(await batch(rx))
             self.assertEqual(initial[0][0], pid)
             if pid == 0x0b:
+                if scenario == "animals":
+                    for (code, data), kind in zip(initial[1:], (b"cow", b"pig", b"chicken"), strict=True):
+                        self.assertEqual(code, 0xa5)
+                        self.assertIn(b"minecraft:" + kind, data)
+                        self.assertIn(b"minecraft:climate_variant", data)
+                        self.assertIn(b"minecraft:sound_variant", data)
                 start_game = BytesIO(initial[0][1])
                 read_uint(start_game)  # signed unique ID
                 actor = read_uint(start_game)
@@ -593,6 +602,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "fence":
             async with asyncio.timeout(12):
                 await self.fence_navigation(proc, reliable, rx, actor)
+        if scenario == "skeleton":
+            async with asyncio.timeout(8):
+                await self.skeleton_draw(proc, rx, actor)
         if scenario == "mob_fluids":
             async with asyncio.timeout(12):
                 await self.mob_fluids(proc, reliable, rx, actor)
@@ -713,7 +725,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         for tag, value in [(38, 0.5), (53, 0.45), (54, 0.65)]:
                             self.assertEqual(stream.read(3), bytes([tag, 3, 3]))
                             self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], value)
-                        self.assertEqual(stream.read(), bytes(4))
+                        self.check_farm_properties(stream, b"minecraft:cow")
                 elif pid == 0x1b:
                     target = read_uint(stream)
                     event = stream.read(1)[0]
@@ -930,13 +942,18 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         proc.stdin.write(b"clear Interop\ngive Interop wheat 1\nsummon cow 0.5 4 6.5\n")
         await proc.stdin.drain()
         cow = None
-        went_around = looked_at_player = False
+        went_around = looked_at_player = walking = heard_steps = False
         while True:
             for pid, body in packets(await batch(rx)):
                 if pid == 0x0d and b"minecraft:cow" in body:
                     stream = BytesIO(body)
                     read_uint(stream)
                     cow = read_uint(stream)
+                elif pid == 0x28 and cow and body.startswith(uint(cow)):
+                    dx, dy, dz = struct.unpack_from("<3f", body, len(uint(cow)))
+                    walking |= dy == 0 and dx * dx + dz * dz > 0
+                elif pid == 0x7b and body.startswith(blob(b"step")) and b"minecraft:cow" in body:
+                    heard_steps = True
                 elif pid == 0x12 and cow and body.startswith(uint(cow)):
                     x, y, z = struct.unpack_from("<3f", body, len(uint(cow)) + 1)
                     self.assertAlmostEqual(y, 4.0)
@@ -948,7 +965,33 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     if z < 2.2:
                         self.assertTrue(went_around)
                         self.assertTrue(looked_at_player)
+                        self.assertTrue(walking and heard_steps)
                         return
+
+    async def skeleton_draw(self, proc, rx, actor):
+        proc.stdin.write(b"time set midnight\nsummon skeleton 0.5 4 7.5\n")
+        await proc.stdin.drain()
+        skeleton = None
+        drawing = released = arrow = sound = False
+        while not (released and arrow and sound):
+            for pid, body in packets(await batch(rx)):
+                if pid == 0x0d and b"minecraft:skeleton" in body:
+                    stream = BytesIO(body)
+                    read_uint(stream)
+                    skeleton = read_uint(stream)
+                elif pid == 0x0d and b"minecraft:arrow" in body:
+                    self.assertTrue(drawing)
+                    arrow = True
+                elif pid == 0x56 and body.startswith(blob(b"random.bow")):
+                    self.assertTrue(drawing)
+                    sound = True
+                elif not (pid == 0x27 and skeleton and body.startswith(uint(skeleton))):
+                    continue
+                # TARGET_EID and FLAGS2 are signed varlongs with duplicate type tags.
+                if bytes([6, 7, 7]) + uint(actor * 2) + bytes([92, 7, 7]) + uint(1 << 25) in body:
+                    drawing = True
+                if drawing and bytes([6, 7, 7, 0, 92, 7, 7, 0]) in body:
+                    released = True
 
     async def mob_fluids(self, proc, reliable, rx, actor):
         receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
@@ -976,6 +1019,17 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     if pid == 0x1b and body == uint(pig) + bytes([2, 0, 0]):
                         hurt = True
             self.assertEqual(hurt, name == "lava")
+
+    def check_farm_properties(self, stream, name):
+        if name == b"minecraft:sheep":
+            self.assertEqual(stream.read(), bytes(4))
+            return
+        self.assertEqual(read_uint(stream), 2)
+        self.assertEqual(read_uint(stream), 0)
+        self.assertEqual(read_uint(stream), 0)  # temperate plains
+        self.assertEqual(read_uint(stream), 1)
+        self.assertIn(read_uint(stream), (0, 2, 4) if name == b"minecraft:pig" else (0, 2))
+        self.assertEqual(stream.read(), bytes(3))
 
     async def passive_animals(self, proc, reliable, rx, actor):
         # Verify AddActor data independently of the Rust world and serializer.
@@ -1011,7 +1065,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     pass
                 if hp == 8:
                     self.assertEqual(stream.read(3), bytes([3, 0, 0]))
-                    self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 15))
+                    self.assertIn(stream.read(1)[0], (0, 6, 7, 8, 12, 15))
                 self.assertEqual(stream.read(3), bytes([38, 3, 3]))
                 self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], 1)
                 self.assertEqual(stream.read(3), bytes([53, 3, 3]))
@@ -1019,7 +1073,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stream.read(3), bytes([54, 3, 3]))
                 height = 0.9 if name == b"minecraft:pig" else 1.3
                 self.assertAlmostEqual(struct.unpack("<f", stream.read(4))[0], height)
-                self.assertEqual(stream.read(), bytes(4))
+                self.check_farm_properties(stream, name)
 
         def use(target, action, stack):
             header = bytes([0x1e, 0, 0, 3, 0]) + uint(target) + bytes([action * 2, 0, 0])

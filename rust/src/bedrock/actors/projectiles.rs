@@ -64,7 +64,15 @@ impl Game {
                 kind: Body::Shot(shot),
             },
         );
-        self.emit(position, Kind::Play("random.bow"), -1);
+        self.emit(
+            position,
+            Kind::Play(if missile == Missile::Trident {
+                "item.trident.throw"
+            } else {
+                "random.bow"
+            }),
+            -1,
+        );
     }
 
     // None means the dispenser should eject the item as ordinary loot.
@@ -87,7 +95,7 @@ impl Game {
         let (name, speed, gravity, damage) = match item.identifier()? {
             "arrow" if item.meta == 0 => ("minecraft:arrow", 1.1, 0.05, 2.),
             "snowball" => ("minecraft:snowball", 1.1, 0.03, 0.),
-            "egg" => ("minecraft:egg", 1.1, 0.03, 0.),
+            "egg" | "brown_egg" | "blue_egg" => ("minecraft:egg", 1.1, 0.03, 0.),
             "experience_bottle" => ("minecraft:xp_bottle", 0.7, 0.07, 0.),
             "splash_potion" => ("minecraft:splash_potion", 0.5, 0.05, 0.),
             _ => return None,
@@ -110,7 +118,11 @@ impl Game {
             flame: false,
             monster: None,
             punch: 0,
-            meta: item.meta,
+            meta: match item.identifier() {
+                Some("brown_egg") => 1,
+                Some("blue_egg") => 2,
+                _ => item.meta,
+            },
         };
         pool.insert(
             self.next_actor.fetch_add(1, Ordering::Relaxed),
@@ -129,7 +141,7 @@ impl Slot {
         let (name, speed, gravity) = match item.identifier() {
             Some("bow") if strength > 0. => ("minecraft:arrow", strength * 3., 0.05),
             Some("snowball") => ("minecraft:snowball", 1.5, 0.03),
-            Some("egg") => ("minecraft:egg", 1.5, 0.03),
+            Some("egg" | "brown_egg" | "blue_egg") => ("minecraft:egg", 1.5, 0.03),
             Some("ender_pearl") => ("minecraft:ender_pearl", 1.5, 0.03),
             Some("experience_bottle") => ("minecraft:xp_bottle", 0.7, 0.07),
             Some("splash_potion") => ("minecraft:splash_potion", 0.5, 0.05),
@@ -180,7 +192,11 @@ impl Slot {
             monster: None,
             punch: item.level("punch"),
             flame: bow && item.level("flame") != 0,
-            meta: item.meta,
+            meta: match item.identifier() {
+                Some("brown_egg") => 1,
+                Some("blue_egg") => 2,
+                _ => item.meta,
+            },
         };
         pool.insert(
             game.next_actor.fetch_add(1, Ordering::Relaxed),
@@ -237,12 +253,7 @@ impl Shot {
                 return false;
             }
             let id = g.terrain.get(cell(next));
-            let solid = id != AIR
-                && fluids::liquid(id).is_none()
-                && !matches!(
-                    states::name(id),
-                    Some("fire" | "redstone_wire" | "torch" | "redstone_torch")
-                );
+            let solid = !crate::bedrock::mobs::collision::passable(id);
             if self.name == "minecraft:arrow" {
                 if fluids::liquid(id) == Some(Fluid::Water) {
                     self.flame = false;
@@ -260,7 +271,11 @@ impl Shot {
                 }
             }
             if solid {
-                self.impact(g, players, *pos);
+                if self.monster == Some(Missile::Trident) {
+                    g.emit(*pos, Kind::Play("item.trident.hit_ground"), -1);
+                } else {
+                    self.impact(g, players, *pos);
+                }
                 return false;
             }
             *pos = next;
@@ -340,7 +355,14 @@ impl Shot {
             }
             "minecraft:egg" if getrandom::u32().unwrap_or(1) % 8 == 0 => {
                 let [x, y, z] = cell(pos);
-                g.hatch([x as f32 + 0.5, y as f32, z as f32 + 0.5]);
+                let count = if getrandom::u32().unwrap_or(1) % 32 == 0 {
+                    4
+                } else {
+                    1
+                };
+                for _ in 0..count {
+                    g.hatch([x as f32 + 0.5, y as f32, z as f32 + 0.5], self.meta);
+                }
             }
             "minecraft:xp_bottle" => {
                 let roll = || (getrandom::u32().unwrap_or(0) % 5) as i32;
@@ -371,6 +393,7 @@ impl Shot {
                 }
             }
             "minecraft:arrow" => g.emit(pos, Kind::Play("random.bowhit"), -1),
+            "minecraft:thrown_trident" => g.emit(pos, Kind::Play("item.trident.hit"), -1),
             _ => {}
         }
     }

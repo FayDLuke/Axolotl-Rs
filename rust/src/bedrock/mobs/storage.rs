@@ -14,12 +14,16 @@ use std::{
 struct Herd {
     version: u8,
     animals: Vec<Saved>,
+    #[serde(default)]
+    spawners: Vec<super::spawner::Spawner>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     species: Species,
+    #[serde(default)]
+    traits: super::behavior::Traits,
     position: super::Point,
     yaw: f32,
     health: f32,
@@ -40,6 +44,7 @@ impl From<&Animal> for Saved {
     fn from(a: &Animal) -> Self {
         Self {
             species: a.species,
+            traits: a.traits,
             position: a.position,
             yaw: a.yaw,
             health: a.health,
@@ -67,12 +72,13 @@ impl Saved {
             "invalid animal position"
         );
         ensure!(
-            self.health > 0.
+            self.traits.valid(self.species, self.growth)
+                && self.health > 0.
                 && self.health <= self.species.health()
                 && self.color < 16
                 && (self.species == Species::Sheep || (self.color == 0 && !self.sheared))
                 && (!self.saddled || self.species == Species::Pig)
-                && (!self.trident || self.species == Species::Drowned)
+                && (!self.trident || (self.species.zombie() && !self.traits.rod))
                 && self.fire <= 300
                 && self.growth <= life::GROW
                 && self.rest <= life::REST
@@ -83,6 +89,8 @@ impl Saved {
             "invalid animal state"
         );
         let mut a = Animal::new(self.species, self.position);
+        a.traits = self.traits;
+        a.fuse = u8::from(a.traits.ignited);
         a.yaw = self.yaw;
         a.health = self.health;
         a.color = self.color;
@@ -105,13 +113,32 @@ impl Animals {
         let path = dir.join("axolotl-animals.json");
         if path.try_exists()? || path.is_symlink() {
             let meta = path.symlink_metadata()?;
-            ensure!(meta.is_file() && meta.len() <= 65536, "invalid animal file");
+            ensure!(
+                meta.is_file() && meta.len() <= 131072,
+                "invalid animal file"
+            );
             let herd: Herd = serde_json::from_slice(&fs::read(&path)?)
                 .context("reading axolotl-animals.json")?;
             ensure!(
                 herd.version == 1 && herd.animals.len() <= LIMIT,
                 "unsupported animal data"
             );
+            ensure!(
+                herd.spawners.len() <= super::spawner::MAX,
+                "too many spawners"
+            );
+            let spawners = self.spawners.get_mut().unwrap();
+            for s in herd.spawners {
+                let [x, y, z] = s.pos;
+                ensure!(
+                    x.unsigned_abs() <= 30_000_000
+                        && z.unsigned_abs() <= 30_000_000
+                        && (-64..320).contains(&y)
+                        && s.delay <= 800,
+                    "invalid spawner"
+                );
+                ensure!(spawners.insert(s.pos, s).is_none(), "duplicate spawner");
+            }
             let animals = herd
                 .animals
                 .into_iter()
@@ -139,12 +166,14 @@ impl Animals {
             .filter(|a| a.dying == 0)
             .map(Saved::from)
             .collect();
-        if animals.is_empty() && !path.try_exists()? {
+        let spawners: Vec<_> = self.spawners.lock().unwrap().values().copied().collect();
+        if animals.is_empty() && spawners.is_empty() && !path.try_exists()? {
             return Ok(());
         }
         let bytes = serde_json::to_vec(&Herd {
             version: 1,
             animals,
+            spawners,
         })?;
         crate::bedrock::atomic_write(path, &bytes, path.try_exists()?)
     }
