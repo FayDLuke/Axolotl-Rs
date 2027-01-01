@@ -4,6 +4,7 @@ mod aquifer;
 mod caves;
 mod climate;
 mod features;
+pub(super) mod jigsaw;
 mod loot;
 mod noise;
 mod overworld;
@@ -46,6 +47,11 @@ impl Generator {
     pub fn new(seed: i64) -> Self {
         let mut g = Self::legacy(seed);
         g.current = Some(Box::new(overworld::Overworld::new(g.seed)));
+        g
+    }
+    pub fn with_villages(seed: i64, villages: jigsaw::Villages) -> Self {
+        let mut g = Self::new(seed);
+        g.current.as_mut().unwrap().villages = Some(villages);
         g
     }
     pub fn legacy(seed: i64) -> Self {

@@ -69,10 +69,15 @@ impl Generator {
     }
     pub(in crate::bedrock::terrain) fn loot(&self, pos @ [x, y, z]: Pos) -> Option<Arc<Contents>> {
         let table = self.loot_table(pos)?;
-        Some(roll(
-            table,
-            Random::new(random::position(self.seed, x, y, z)),
-        ))
+        let seed = if self.current.as_ref()?.villages.is_some() && !table.contains('.') {
+            self.seed
+                ^ 0x9E3779B97F4A7C15u64.wrapping_mul(x as u64)
+                ^ 0xC2B2AE3D27D4EB4Fu64.wrapping_mul(y as u64)
+                ^ 0x165667B19E3779F9u64.wrapping_mul(z as u64)
+        } else {
+            random::position(self.seed, x, y, z)
+        };
+        Some(roll(table, Random::new(seed)))
     }
 }
 

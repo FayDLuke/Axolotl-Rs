@@ -39,6 +39,8 @@ pub(super) struct Overworld {
     iceberg: Normal,
     roof: Normal,
     bands: [u16; 192],
+    pub(super) villages: Option<super::jigsaw::Villages>,
+    heights: std::sync::Mutex<std::collections::HashMap<Coords, [i32; 256]>>,
     starts: std::sync::OnceLock<Vec<Coords>>,
 }
 fn clay_bands(seed: u64) -> [u16; 192] {
@@ -98,10 +100,12 @@ impl Overworld {
             iceberg: Normal::seeded(seed, 6, &[1.; 4]),
             roof: Normal::seeded(seed, 3, &[1.]),
             bands: clay_bands(seed),
+            villages: None,
+            heights: Default::default(),
             starts: Default::default(),
         }
     }
-    pub fn generate(&self, climate: &Climate, key @ (cx, cz): Coords) -> Chunk {
+    fn terrain(&self, climate: &Climate, key @ (cx, cz): Coords) -> Chunk {
         let (ox, oz) = (cx * 16, cz * 16);
         let mut grid = Vec::with_capacity(25);
         for i in 0..25 {
@@ -198,9 +202,38 @@ impl Overworld {
                 self.cover(&mut chunk, key, x, z);
             }
         }
+        chunk
+    }
+    pub fn generate(&self, climate: &Climate, key: Coords) -> Chunk {
+        let mut chunk = self.terrain(climate, key);
         features::ores(&mut chunk, self.seed, key);
         features::plants(&mut chunk, self.seed, key);
-        structures::place(&mut chunk, self.seed, key, climate, &self.starts);
+        structures::place(
+            &mut chunk,
+            self.seed,
+            key,
+            climate,
+            &self.starts,
+            self.villages.is_some(),
+        );
+        if let Some(v) = &self.villages {
+            let ground = chunk.ground;
+            structures::native_villages(&mut chunk, self.seed, key, climate, v, |(x, z)| {
+                let k = (x >> 4, z >> 4);
+                let i = ((x & 15) * 16 + (z & 15)) as usize;
+                if k == key {
+                    return ground[i];
+                }
+                // Base terrain only. Generating the full neighbour would recurse.
+                let mut cache = self.heights.lock().unwrap();
+                if cache.len() >= 128 && !cache.contains_key(&k) {
+                    cache.clear();
+                }
+                cache
+                    .entry(k)
+                    .or_insert_with(|| self.terrain(climate, k).ground)[i]
+            });
+        }
         chunk
     }
     fn cover(&self, c: &mut Chunk, key: Coords, x: usize, z: usize) {

@@ -92,27 +92,21 @@ Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak menc
 
 Server menghitung SHA-256 saat startup dan membaca potongan saat diminta. Untuk NetherNet, server mengumumkan ukuran potongan hingga 160 KiB dengan memperhitungkan batas jumlah segmen. RakNet memakai 256 KiB. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**World dari PowerNukkitX.** Untuk mempertahankan bentuk dan posisi bangunan dari world PNX yang sudah jadi, ikuti [panduan impor PNX](POWERNUKKITX.md#memakai-terrain-dan-bangunan-asli-pnx). Gunakan nama world tujuan baru dan salinan world PNX yang sudah berhenti. Hanya area yang selesai dibuat PNX yang tersedia.
+**Desa PNX di Rust.** Untuk world baru, taruh `structures.nbt` milikmu dalam format registry PNX di samping `server.properties`. Pakai nama world yang belum ada di `worlds/`. Server merakit desa ketika chunk dibuat tanpa Java, plugin atau impor world. File template tidak disertakan.
 
 ```properties
-level-type=pnx
-level-name=overworld-pnx
-pnx-source=/home/ubuntu/pnx-world
-```
-
-**Generator Rust.** World baru memakai port Rust [Normal dari PowerNukkitX](POWERNUKKITX.md#generator-normal). Server mencari lokasi spawn di darat. Normal v2 menghitung biome per kolom blok, gua, aquifer air dan lava, urat mineral, vegetasi dan struktur seperti village, mineshaft serta stronghold. Bangunan memakai rancangan prosedural Rust. Tata letak, dekorasi dan isi peti masih berbeda dari PNX. Tidak perlu Java saat menjalankan server.
-
-Untuk mencoba generator Rust Normal v2 di VPS, hentikan server dan gunakan nama yang belum ada di `worlds/` dalam `server.properties`. Contoh berikut memakai seed tetap untuk pengujian.
-
-```properties
-level-name=world-pnx-v2
-level-type=normal
+level-name=desa-baru
+level-type=pnx-native
 level-seed=1977
 ```
 
-Di world baru dengan seed ini, sumur village ada di X 72, Y 68, Z 24. Salah satu peti rumah ada di X 63, Y 69, Z 4. Peti yang dikosongkan tidak terisi lagi saat restart.
+Jalankan `./axolotl-rs` dari direktori server. Cek log `Native Rust jigsaw loaded`. Mode `pnx-native` menolak world lama dengan generator berbeda dan berhenti jika template tidak tersedia saat pembuatan. Server menyimpan salinan template di folder world. Sertakan salinan ini dalam backup. [Detail generator dan batasannya](POWERNUKKITX.md#desa-native-rust).
+
+**Generator otomatis.** Untuk world baru, `level-type=normal` atau konfigurasi bawaan memilih Normal v3 jika ada `structures.nbt`. Tanpa file itu, Normal v2 memakai rancangan desa prosedural Rust. Kedua versi memakai [terrain Normal](POWERNUKKITX.md#generator-normal) dengan biome, gua, aquifer, mineral dan vegetasi. Di v2 dengan seed 1977, sumur desa ada di X 72, Y 68, Z 24 dan peti rumah di X 63, Y 69, Z 4. Koordinat tersebut khusus v2.
 
 Hapus baris seed untuk seed acak. Untuk membuat world datar baru, pilih `level-type=flat`. World yang sudah ada tetap memakai generator dan seed yang tersimpan. Mengganti `level-name` tidak menghapus world lama. Profil dan inventaris pemain masih dibagi antarworld jika memakai direktori pemain yang sama.
+
+**Impor world PNX yang sudah jadi.** Kalau sudah punya world hasil PowerNukkitX dan ingin mempertahankan blok di chunk yang sudah dibuat, tersedia [mode snapshot terpisah](POWERNUKKITX.md#memakai-terrain-dan-bangunan-asli-pnx) lewat `level-type=pnx`.
 
 **Spawn percobaan.** Saat persiapan spawn NetherNet, server dapat menggabungkan hingga empat kelompok berisi empat chunk dalam satu tick jika antrean kirim paling banyak 2048 byte. Penggabungan berhenti ketika data mentah mencapai 16 KiB atau ambang spawn tercapai. Untuk gameplay, RakNet dan antrean yang lebih besar, server mengirim hingga empat chunk per tick. Server menghitung ulang area saat pemain berpindah chunk dan menunggu konfirmasi pemain sebelum memasukkannya ke daftar online. Console, Query dan NetherNet membaca jumlah pemain yang sudah terhubung. Sebelum permintaan radius chunk, klien menerima entri daftar pemain miliknya beserta skin. Server menonaktifkan prediksi gerakan lokal sampai klien mengonfirmasi spawn. Server mengirim posisi pemain lain di chunk yang sudah dimuat dan menghapus entity ketika keluar dari jangkauan. Pemeriksaan posisi masih terbatas dan belum mencakup collision. Untuk skin Persona, server memakai skin klasik 64×64 satu warna acak sesuai LegacySkinAdapter upstream. Model Persona asli, animasi dan pergantian skin setelah login belum didukung.
 

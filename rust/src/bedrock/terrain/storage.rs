@@ -114,6 +114,7 @@ impl Storage {
         name: &str,
         flat: bool,
         source: Option<&Path>,
+        templates: Option<&Path>,
         terrain: &mut Terrain,
     ) -> Result<Self> {
         ensure!(
@@ -128,6 +129,13 @@ impl Storage {
         let env = terrain.environment.get_mut().unwrap();
         let db = directory.join("db");
         let states = states()?;
+        use super::normal::jigsaw::Villages;
+        let mut native = None;
+        if let Some(path) = templates {
+            if !directory.try_exists()? {
+                native = Some(Villages::read(path)?);
+            }
+        }
         let mut imported = None;
         if let Some(source) = source {
             if !directory.try_exists()? {
@@ -146,15 +154,24 @@ impl Storage {
             if let Some(bytes) = imported {
                 pnx::save(&directory, &bytes)?;
                 level::PNX
+            } else if let Some((_, bytes)) = &native {
+                crate::bedrock::atomic_write(&directory.join("structures.nbt"), bytes, false)?;
+                level::NATIVE
             } else if flat {
                 level::MARKER
             } else {
                 level::NORMAL_V2
             }
         } else {
-            let mut markers = [level::MARKER, level::NORMAL, level::NORMAL_V2, level::PNX]
-                .into_iter()
-                .filter(|name| directory.join(name).is_file());
+            let mut markers = [
+                level::MARKER,
+                level::NORMAL,
+                level::NORMAL_V2,
+                level::NATIVE,
+                level::PNX,
+            ]
+            .into_iter()
+            .filter(|name| directory.join(name).is_file());
             let found = markers.next();
             ensure!(
                 !directory.is_symlink()
@@ -171,9 +188,23 @@ impl Storage {
             source.is_none() || marker == level::PNX,
             "level-type=pnx needs a new level-name or a PNX snapshot"
         );
+        ensure!(
+            templates.is_none() || marker == level::NATIVE,
+            "pnx-native needs a new level-name or an existing native village world"
+        );
+        if !new && marker == level::NATIVE {
+            native = Some(Villages::read(&directory.join("structures.nbt"))?);
+        }
+        let digest = native
+            .as_ref()
+            .map(|(_, bytes)| openssl::sha::sha256(bytes));
         let normal = marker != level::MARKER;
         if normal && new && marker != level::PNX {
-            let generator = super::normal::Generator::new(env.seed);
+            let generator = if let Some((v, _)) = native.take() {
+                super::normal::Generator::with_villages(env.seed, v)
+            } else {
+                super::normal::Generator::new(env.seed)
+            };
             env.spawn = generator.spawn()?;
             terrain.normal = Some(generator);
         }
@@ -186,11 +217,13 @@ impl Storage {
             new,
             marker,
             env,
-            terrain.pnx.as_ref().map(|v| v.digest),
+            terrain.pnx.as_ref().map(|v| v.digest).or(digest),
         )?;
         if normal && !new && marker != level::PNX {
             terrain.normal = Some(if marker == level::NORMAL {
                 super::normal::Generator::legacy(env.seed)
+            } else if let Some((v, _)) = native.take() {
+                super::normal::Generator::with_villages(env.seed, v)
             } else {
                 super::normal::Generator::new(env.seed)
             });
@@ -459,6 +492,7 @@ impl Terrain {
     pub fn attach_world(&mut self, root: &Path, name: &str, flat: bool) -> Result<()> {
         self.attach_source(root, name, flat, None)
     }
+    #[cfg(test)]
     pub fn attach_source(
         &mut self,
         root: &Path,
@@ -466,7 +500,17 @@ impl Terrain {
         flat: bool,
         source: Option<&Path>,
     ) -> Result<()> {
-        let mut storage = Storage::open(root, name, flat, source, self)?;
+        self.attach_templates(root, name, flat, source, None)
+    }
+    pub fn attach_templates(
+        &mut self,
+        root: &Path,
+        name: &str,
+        flat: bool,
+        source: Option<&Path>,
+        templates: Option<&Path>,
+    ) -> Result<()> {
+        let mut storage = Storage::open(root, name, flat, source, templates, self)?;
         let mut containers = HashMap::new();
         *self.chunks.get_mut().unwrap() = storage.restore(self, &mut containers)?;
         *self.containers.get_mut().unwrap() = containers;
@@ -549,6 +593,34 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn jigsaw_world_pins_templates_and_checks_digest() -> Result<()> {
+        use super::super::normal::jigsaw::tests::fixture;
+        let root = Root::new()?;
+        let src = root.0.join("templates.nbt");
+        let dir = root.0.join("native");
+        let open = || {
+            let mut world = Terrain::default();
+            world.environment.get_mut().unwrap().seed = 1977;
+            world.attach_templates(&root.0, "native", false, None, Some(&src))?;
+            Ok::<_, anyhow::Error>(world)
+        };
+        assert!(open().is_err() && !dir.exists());
+        fs::write(&src, fixture(1460042000))?;
+        let world = open()?;
+        assert!(dir.join(level::NATIVE).is_file());
+        let pos = [72, 68, 24];
+        let initial = world.get(pos);
+        let edited = if initial == AIR { DIRT } else { AIR };
+        assert!(world.change(pos, initial, edited));
+        world.save()?;
+        drop(world);
+        fs::remove_file(&src)?;
+        assert_eq!(open()?.get(pos), edited);
+        fs::write(dir.join("structures.nbt"), fixture(1549804739))?;
+        assert!(open().is_err());
+        Ok(())
     }
     #[test]
     fn normal_v1_keeps_legacy_blocks_and_rejects_marker_swaps() -> Result<()> {

@@ -262,6 +262,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_pnx_snapshot(self):
         await self.run_server(with_pack=False, scenario="pnx", delays=(0.035, 0.035))
 
+    @unittest.skipUnless(os.environ.get("AXOLOTL_STRUCTURES_NBT"), "set AXOLOTL_STRUCTURES_NBT to a local PNX registry")
+    async def test_native_villages(self):
+        await self.run_server(with_pack=False, scenario="native", delays=(0.035, 0.035))
+
     async def test_normal_world(self):
         await self.run_server(with_pack=False, scenario="normal", delays=(0.035, 0.035))
 
@@ -362,7 +366,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
             mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding", "skeleton") else "creative"
-            world = "level-seed=1977" if scenario == "normal" else "level-type=flat"
+            world = "level-seed=1977" if scenario in ("normal", "native") else "level-type=flat"
+            if scenario == "native":
+                templates = Path(os.environ["AXOLOTL_STRUCTURES_NBT"]).read_bytes()
+                Path(tmp, "structures.nbt").write_bytes(templates)
             if scenario == "pnx":
                 source = Path(os.environ["AXOLOTL_PNX_TEST_WORLD"]).resolve(strict=True)
                 world = f"level-type=pnx\npnx-source={source}"
@@ -400,6 +407,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                             self.fail("server did not start")
                         if scenario == "pnx":
                             print(line.decode().rstrip())
+                if scenario == "native":
+                    folder = Path(tmp, "worlds", "world")
+                    self.assertTrue((folder / ".axolotl-rs-normal-v3").is_file())
+                    self.assertEqual((folder / "structures.nbt").read_bytes(), templates)
                 if scenario == "pnx":
                     folder = Path(tmp, "worlds", "world")
                     self.assertTrue((folder / ".axolotl-rs-pnx-v1").is_file())

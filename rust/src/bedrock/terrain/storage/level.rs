@@ -11,6 +11,7 @@ use std::{
 pub(super) const PNX: &str = ".axolotl-rs-pnx-v1";
 pub(super) const MARKER: &str = ".axolotl-rs-flat-v1";
 
+pub(super) const NATIVE: &str = ".axolotl-rs-normal-v3";
 pub(super) const NORMAL_V2: &str = ".axolotl-rs-normal-v2";
 pub(super) const NORMAL: &str = ".axolotl-rs-normal-v1";
 pub(super) struct Level {
@@ -38,10 +39,14 @@ impl Level {
     ) -> Result<Self> {
         let path = dir.join("level.dat");
         let normal = marker != MARKER;
-        ensure!((marker == PNX) == digest.is_some(), "missing PNX digest");
+        ensure!(
+            matches!(marker, PNX | NATIVE) == digest.is_some(),
+            "missing PNX digest"
+        );
         let expected = match marker {
             NORMAL_V2 => Some(2),
             PNX => Some(3),
+            NATIVE => Some(4),
             _ => None,
         };
         let marker = dir.join(marker);

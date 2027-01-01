@@ -136,11 +136,24 @@ Acuan bagian ini adalah [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX
 * `structures.rs` memakai aturan sebaran, pemeriksaan biome dan seed kandidat PNX. `structures/pieces.rs` membangun village, sumur, piramida, kuil, igloo, gubuk, pos, mansion, reruntuhan, kapal, monumen, portal rusak, fosil, harta terpendam, tambang, stronghold, trial chambers dan ancient city dengan geometri prosedural buatan proyek ini. Rancangan yang melintasi batas chunk dihitung dari titik asal yang sama.
 * `loot.rs` memakai pool berbobot dari RandomizableContainer dan VillageChestLoot. Seed peti berasal dari posisi dan seed world. Tabel yang diekstrak mencakup juga wadah yang belum ditempatkan. Entri yang membutuhkan metadata khusus atau enchantment yang belum didukung bisa menghasilkan slot kosong. Posisi peti yang sudah dijarah tetap disimpan saat blok dihancurkan.
 
+## Desa native Rust
+
+Normal v3 memakai [jigsaw.rs](src/bedrock/terrain/normal/jigsaw.rs) dan [registry.rs](src/bedrock/terrain/normal/jigsaw/registry.rs). Keduanya mengadaptasi `StructureRegistry`, `PNXStructure`, `VillagePopulator`, `JigsawStructure`, `VillageStructure`, `StructureRotationUtil` dan `LegacyBlockStateHashes` dari revisi PNX di atas. Server membaca data lokal dan menghasilkan chunk sesuai permintaan. Tidak ada proses Java atau Python saat bermain.
+
+1. Siapkan `structures.nbt` yang boleh kamu gunakan di direktori kerja server. Formatnya GZIP NBT big-endian seperti registry PNX, dengan cabang `village/.../object`, ukuran, palet hash, indeks blok dan konektor jigsaw. File `.mcstructure` tunggal dan folder LevelDB memakai format lain.
+2. Di `server.properties`, pilih `level-type=pnx-native` dan nama world baru. Mode `normal` mendeteksi file secara otomatis hanya ketika membuat world. Jika tidak ada file, `normal` membuat world v2. Template rusak atau hash yang tidak dikenal menghasilkan error.
+3. Jalankan `./axolotl-rs`. Log startup melaporkan jumlah template dan gaya yang punya pusat desa. Registry parsial bisa membuat sebagian desa atau bagian desa tidak muncul. Server tidak menambalnya dengan desain v2.
+4. Simpan `worlds/<level-name>/structures.nbt` bersama world. Server mencatat SHA-256 di `level.dat` dan membaca salinan itu setiap restart. Mengubah file di direktori kerja tidak mengubah world yang sudah ada.
+
+Tabel build berisi 71 pool berbobot untuk plains, desert, savanna, snowy dan taiga serta pemetaan hash dan rotasi state protokol 2259. Tabel tidak berisi bentuk bangunan. Generator memakai aturan pemilihan, prioritas sambungan, empat rotasi, kedalaman tujuh, penyesuaian jalan per kolom dan loot peti. Perakitan dibatasi 512 bagian dan 250.000 percobaan rotasi per desa. Cache menyimpan maksimal 32 denah dan 128 peta tinggi tambahan. Batas berkas 32 MiB terkompresi, 128 MiB setelah dekompresi, dimensi bagian 64 per sumbu dan 256 konektor per bagian.
+
+Tes `cargo test --locked jigsaw` memakai template sintetis. Untuk uji dua kali join dengan registry lokal dan binary release, jalankan `AXOLOTL_STRUCTURES_NBT=/path/to/structures.nbt python3 rust/tests/webrtc_interop.py -v Interop.test_native_villages` dengan dependensi tes WebRTC.
+
 ## Batas kompatibilitas
 
-Generator belum identik per blok dengan PNX. Tinggi lokasi struktur, pemilihan material, distribusi vegetasi dan sebagian urutan acak masih berbeda. Geometri belum mengikuti semua aturan sambungan jigsaw. Penghuni, perangkap, mekanisme ruang dan pencahayaan struktur belum lengkap. Implementasi ini tidak memuat berkas template game. Seed yang sama di PNX dan Axolotl-Rs bisa memberi hasil berbeda.
+Generator belum identik per blok dengan PNX. Tinggi lokasi struktur, pemilihan material, distribusi vegetasi dan sebagian urutan acak masih berbeda. Geometri belum mengikuti semua aturan sambungan jigsaw. Penghuni, perangkap, mekanisme ruang dan pencahayaan struktur belum lengkap. Normal v3 membaca template desa dari file lokal. Adaptasi lereng, sambungan pada permukaan bertingkat dan rotasi sejumlah state belum setara dengan PNX. Struktur selain desa masih memakai implementasi v2. Seed yang sama di PNX dan Axolotl-Rs bisa memberi hasil berbeda.
 
-World normal hanya menyimpan perubahan terhadap terrain dasar. Pertahankan implementasi v1 untuk world lama. Perubahan yang menggeser blok dasar pada world tersimpan memerlukan versi generator baru atau migrasi. File penanda dan versi di `level.dat` diperiksa saat membuka world.
+World normal hanya menyimpan perubahan terhadap terrain dasar. Pertahankan versi generator dan data asli untuk tiap world. Perubahan yang menggeser blok dasar pada world tersimpan memerlukan versi generator baru atau migrasi. File penanda dan versi di `level.dat` diperiksa saat membuka world.
 
 ## Regenerasi tabel
 
@@ -150,6 +163,7 @@ Gunakan checkout Git PowerNukkitX yang memuat revisi di atas. Skrip pertama menj
 python3 rust/tools/pnx_world.py /path/to/PowerNukkitX
 python3 rust/tools/pnx_ores.py /path/to/PowerNukkitX
 python3 rust/tools/pnx_loot.py /path/to/PowerNukkitX
+python3 rust/tools/pnx_jigsaw.py /path/to/PowerNukkitX
 ```
 ## Memakai terrain dan bangunan asli PNX
 

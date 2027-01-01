@@ -52,6 +52,9 @@ fn biome(c: &Climate, (x, z): Coords, delta: i32) -> u8 {
 }
 impl Spread {
     fn candidate(self, seed: u64, x: i32, z: i32) -> Coords {
+        self.draw(seed, x, z).0
+    }
+    fn draw(self, seed: u64, x: i32, z: i32) -> (Coords, Mt) {
         let Self(_, salt, spacing, min, tri, _) = self;
         let s = (x as u32)
             .wrapping_mul(0x9939f508)
@@ -67,7 +70,7 @@ impl Spread {
                 sample()
             }
         };
-        (x * spacing + offset(), z * spacing + offset())
+        ((x * spacing + offset(), z * spacing + offset()), r)
     }
     fn nearby(self, seed: u64, (x, z): Coords, mut apply: impl FnMut(Coords)) {
         let Self(_, _, spacing, _, _, margin) = self;
@@ -148,12 +151,35 @@ fn far_stronghold(seed: u64, (x, z): Coords) -> Option<Coords> {
     );
     (r.float() < 0.25).then_some(p)
 }
+pub(super) fn native_villages(
+    chunk: &mut Chunk,
+    seed: u64,
+    key: Coords,
+    c: &Climate,
+    v: &super::jigsaw::Villages,
+    mut height: impl FnMut(Coords) -> i32,
+) {
+    let mut spread = VILLAGE;
+    spread.5 = v.range;
+    spread.nearby(seed, key, |start| {
+        let b = biome(c, start, 7);
+        if village(b) {
+            let (_, rng) = spread.draw(
+                seed,
+                start.0.div_euclid(spread.2),
+                start.1.div_euclid(spread.2),
+            );
+            v.place(chunk, key, start, b, rng, &mut height);
+        }
+    });
+}
 pub(super) fn place(
     chunk: &mut Chunk,
     seed: u64,
     key: Coords,
     c: &Climate,
     starts: &OnceLock<Vec<Coords>>,
+    native: bool,
 ) {
     let mut mt = Mt::bedrock(seed as u32);
     let (a, b) = (mt.next() >> 1, mt.next() >> 1);
@@ -201,6 +227,9 @@ pub(super) fn place(
         }
     }
     for spread in SPREADS {
+        if native && spread.0 == Village {
+            continue;
+        }
         spread.nearby(seed, key, |p| {
             let kind = spread.0;
             let b = biome(c, p, 7);

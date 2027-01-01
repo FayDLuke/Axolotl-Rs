@@ -55,6 +55,7 @@ pub struct Settings {
     pub whitelist: bool,
     pub world: String,
     pub flat: bool,
+    pub native: bool,
     pub pnx_source: Option<std::path::PathBuf>,
     pub seed: Option<i64>,
     pub view_distance: i32,
@@ -154,13 +155,14 @@ impl Settings {
                 .clamp(2, 32),
             seed: seed(get("level-seed", "")),
             world: get("level-name", "world").into(),
+            native: get("level-type", "normal").eq_ignore_ascii_case("pnx-native"),
             pnx_source: get("level-type", "normal")
                 .eq_ignore_ascii_case("pnx")
                 .then(|| get("pnx-source", "pnx-world").into()),
             flat: match get("level-type", "normal").to_ascii_lowercase().as_str() {
                 "flat" => true,
-                "normal" | "default" | "pnx" | "" => false,
-                _ => return Err("invalid level-type (normal, flat or pnx)".into()),
+                "normal" | "default" | "pnx-native" | "pnx" | "" => false,
+                _ => return Err("invalid level-type (normal, flat, pnx-native or pnx)".into()),
             },
         })
     }
@@ -174,6 +176,8 @@ mod tests {
         let s = Settings::parse("# motd=skip\r\nmotd=a\n motd = x=y \r\nxbox-auth=OfF\ngamemode=V\nserver-ip=\nwhite-list=YES").unwrap();
         assert!(!s.flat);
         assert!(s.pnx_source.is_none());
+        let native = Settings::parse("level-type=PNX-NATIVE").unwrap();
+        assert!(native.native && !native.flat && native.pnx_source.is_none());
         let pnx = Settings::parse("level-type=PNX\npnx-source=/data/overworld").unwrap();
         assert!(!pnx.flat);
         assert_eq!(
