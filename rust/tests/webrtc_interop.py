@@ -911,7 +911,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         proc.stdin.write(b"clear Interop\ngive Interop wheat 1\nsummon cow 0.5 4 6.5\n")
         await proc.stdin.drain()
         cow = None
-        went_around = False
+        went_around = looked_at_player = False
         while True:
             for pid, body in packets(await batch(rx)):
                 if pid == 0x0d and b"minecraft:cow" in body:
@@ -921,11 +921,14 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 elif pid == 0x12 and cow and body.startswith(uint(cow)):
                     x, y, z = struct.unpack_from("<3f", body, len(uint(cow)) + 1)
                     self.assertAlmostEqual(y, 4.0)
+                    pitch, yaw, head = body[-3:]
+                    looked_at_player |= pitch != 0 and head != yaw
                     if 2.55 < z < 4.45:
                         self.assertGreaterEqual(abs(x - 0.5), 1.949)
                         went_around = True
                     if z < 2.2:
                         self.assertTrue(went_around)
+                        self.assertTrue(looked_at_player)
                         return
 
     async def passive_animals(self, proc, reliable, rx, actor):
@@ -999,14 +1002,23 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     dyed = True
         pig = actors[b"minecraft:pig"]
         use(pig, 1, bytes(8))
-        hurt = moved = False
-        while not (hurt and moved):
+        hurt = moved = pushed = False
+        while not (hurt and moved and pushed):
             for pid, body in packets(await batch(rx)):
                 if pid == 0x1b and body == uint(pig) + bytes([2, 0, 0]):
                     hurt = True
+                if pid == 0x28 and body.startswith(uint(pig)):
+                    dx, dy, dz, tick = struct.unpack("<3fB", body[len(uint(pig)):])
+                    self.assertFalse(pushed)
+                    self.assertGreater(dx, 0.)
+                    self.assertGreater(dz, 0.)
+                    self.assertAlmostEqual(dy, 0.3, places=5)
+                    self.assertEqual(tick, 0)
+                    pushed = True
                 if pid == 0x12 and body.startswith(uint(pig)):
                     self.assertEqual(len(body), len(uint(pig)) + 16)
-                    moved = True
+                    x, _, z = struct.unpack_from("<3f", body, len(uint(pig)) + 1)
+                    moved |= (x - 2.5)**2 + (z - 2.5)**2 >= 1.
 
     def check_last_death(self, body, actor, died):
         data = BytesIO(body)

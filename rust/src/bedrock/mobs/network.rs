@@ -9,7 +9,8 @@ pub(in crate::bedrock) struct Visible(HashMap<u32, Snapshot>);
 #[derive(Clone, Copy)]
 struct Snapshot {
     position: Point,
-    yaw: u8,
+    rotation: [u8; 3],
+    hit_id: u32,
     grounded: bool,
     health: f32,
     burning: bool,
@@ -27,7 +28,13 @@ impl Animal {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             position: self.position,
-            yaw: (self.yaw.rem_euclid(360.) * 256. / 360.) as u8,
+            rotation: [
+                self.motion.steering.pitch,
+                self.yaw,
+                self.yaw + self.motion.steering.neck,
+            ]
+            .map(|angle| (angle.rem_euclid(360.) * 256. / 360.) as u8),
+            hit_id: self.motion.steering.hit_id,
             grounded: self.motion.grounded,
             health: self.health,
             burning: self.fire > 0,
@@ -80,10 +87,11 @@ impl Animal {
         for f in self.position {
             p.float(f);
         }
-        p.raw(&[0; 16]); // motion and pitch
-        for _ in 0..3 {
-            p.float(self.yaw);
-        }
+        p.raw(&[0; 12]); // motion
+        p.float(self.motion.steering.pitch);
+        p.float(self.yaw);
+        p.float(self.yaw + self.motion.steering.neck);
+        p.float(self.yaw);
         p.uint(1);
         p.string("minecraft:health");
         p.float(0.);
@@ -165,6 +173,15 @@ impl Visible {
             if a.dying > 0 {
                 continue;
             }
+            if old.hit_id != now.hit_id {
+                let mut p = Packet::new(0x28); // SetActorMotion
+                p.uint(id);
+                for component in a.motion.steering.hit_velocity {
+                    p.float(component);
+                }
+                p.uint(0);
+                out.push(p);
+            }
             if !old.grazing && now.grazing {
                 out.push(event(id, 10));
             }
@@ -191,14 +208,17 @@ impl Visible {
                 p.raw(&[0; 3]);
                 out.push(p);
             }
-            if old.position != now.position || old.yaw != now.yaw || old.grounded != now.grounded {
+            if old.position != now.position
+                || old.rotation != now.rotation
+                || old.grounded != now.grounded
+            {
                 let mut p = Packet::new(0x12);
                 p.uint(id);
                 p.raw(&[u8::from(now.grounded)]);
                 for f in now.position {
                     p.float(f);
                 }
-                p.raw(&[0, now.yaw, now.yaw]);
+                p.raw(&now.rotation);
                 out.push(p);
             }
         }

@@ -10,13 +10,15 @@ pub(super) struct Motion {
     pub(super) active: bool,
     pub(super) grounded: bool,
     pub(super) grazing: u8,
-    falling: f32,
+    pub(super) falling: f32,
     descent: f32,
     pub(super) goal: Option<Point>,
     pub(super) route: super::navigation::Route,
-    impulse: f32,
-    panic: u8,
-    decision: u8,
+    pub(super) steering: super::locomotion::Steering,
+    hostile_impulse: f32,
+    roaming: u8,
+    pub(super) panic: u8,
+    pub(super) decision: u8,
     pub(super) speed: f32,
     pub(super) attack_delay: u8,
     quiet: u16,
@@ -24,7 +26,9 @@ pub(super) struct Motion {
 
 impl Motion {
     pub(super) fn stop(&mut self) {
-        self.impulse = 0.;
+        self.hostile_impulse = 0.;
+        self.steering.pace = 0.;
+        self.roaming = 0;
         self.speed = 0.;
         self.decision = 0;
     }
@@ -72,7 +76,7 @@ impl Animal {
         true
     }
 
-    pub(super) fn flee(&mut self, from: Point, knockback: u8) {
+    pub(super) fn repel_hostile(&mut self, from: Point, knockback: u8) {
         let [x, _, z] = self.position;
         self.yaw = (from[0] - x).atan2(z - from[2]).to_degrees();
         self.motion.grazing = 0;
@@ -81,7 +85,7 @@ impl Animal {
         self.motion.goal = None;
         self.motion.decision = 0;
         self.motion.falling = 0.25;
-        self.motion.impulse = 0.22 + 0.2 * f32::from(knockback);
+        self.motion.hostile_impulse = 0.22 + 0.2 * f32::from(knockback);
     }
 
     fn grass(&self, terrain: &Terrain) -> bool {
@@ -110,26 +114,35 @@ impl Animal {
                 let bait = self.life.love == 0
                     && (self.species.likes(held)
                         || (self.species == Species::Pig && held == Some(super::riding::STICK)));
-                Some((!bait, d.to_bits(), p.actor, a, b, c))
+                Some((!bait, d.to_bits(), p.actor, a, b, c, p.eye_pose().position))
             })
             .min_by_key(|t| (t.0, t.1, t.2));
-        if let Some((watch, _, _, a, b, c)) = target {
-            if !watch || (self.life.target.is_none() && roll(4) == 0) {
-                self.yaw = (x - a).atan2(c - z).to_degrees();
+        if let Some((watch, _, _, a, b, c, eye)) = target {
+            if !watch || (self.life.target.is_none() && self.motion.roaming == 0 && roll(4) == 0) {
+                self.motion.roaming = 0;
+                self.motion.steering.look = Some(eye);
+                self.motion.steering.heading = Some((x - a).atan2(c - z).to_degrees());
                 self.motion.speed = if !watch && (a - x).hypot(c - z) > 1.6 {
                     0.11
                 } else {
                     0.
                 };
                 self.motion.goal = (!watch).then_some([a, b, c]);
-                self.motion.decision = 4;
+                self.motion.decision = if watch { 12 } else { 3 };
                 return;
             }
         }
+        self.motion.steering.look = None;
         if let Some([a, b, c]) = self.life.target {
-            self.yaw = (x - a).atan2(c - z).to_degrees();
+            self.motion.roaming = 0;
             self.motion.speed = if (a - x).hypot(c - z) > 1.2 { 0.1 } else { 0. };
             self.motion.goal = Some([a, b, c]);
+            self.motion.decision = 3;
+            return;
+        }
+        // Keep a roaming direction across sensor checks, but notice food
+        // or a parent without waiting for the whole walk to finish.
+        if self.motion.roaming > 0 {
             self.motion.decision = 3;
             return;
         }
@@ -144,6 +157,7 @@ impl Animal {
                 50
             }) == 0
         {
+            self.motion.steering.pace = 0.;
             self.motion.grazing = 40;
             self.motion.speed = 0.;
             return;
@@ -151,14 +165,21 @@ impl Animal {
         if roll(3) == 0 {
             self.motion.speed = 0.;
         } else {
-            self.yaw = roll(360) as f32;
-            self.motion.speed = if self.species == Species::Pig {
-                0.065
-            } else {
-                0.055
-            };
+            self.motion.steering.heading = Some(self.yaw + roll(181) as f32 - 90.);
+            // WalkController applies 0.33 of the species' roaming speed.
+            self.motion.speed = 0.33
+                * match self.species {
+                    Species::Pig => 0.25,
+                    Species::Chicken => 0.22,
+                    _ => 0.2,
+                };
         }
-        self.motion.decision = 12 + roll(29) as u8;
+        self.motion.roaming = if self.motion.speed > 0. {
+            40 + roll(61) as u8
+        } else {
+            12 + roll(29) as u8
+        };
+        self.motion.decision = 3;
     }
 
     pub(super) fn nearby(&self, players: &HashMap<uuid::Uuid, Slot>) -> bool {
@@ -187,7 +208,7 @@ impl Animal {
 
         self.motion.falling = (self.motion.falling - 0.08).max(-0.9);
         if self.species == Species::Chicken {
-            self.motion.falling = self.motion.falling.max(-0.12);
+            self.motion.falling = self.motion.falling.max(-0.08);
         }
         let next = [x, y + self.motion.falling, z];
         if next[1] < -64. || self.clear(terrain, next) {
@@ -216,17 +237,35 @@ impl Animal {
             self.motion.falling = 0.;
         }
 
-        if self.species.hostile() {
-            if let Some([a, _, c]) = self.motion.goal {
-                self.yaw = (x - a).atan2(c - z).to_degrees();
-            }
-        } else if let Some((yaw, speed)) = self.seat.drive {
+        if self.recoil(terrain) {
+            return;
+        }
+        self.motion.steering.walked = [0., 0.];
+        if !self.species.hostile() {
+            self.passive_goal(game, players);
+        }
+        self.walk(terrain);
+    }
+
+    fn passive_goal(&mut self, game: &Game, players: &HashMap<uuid::Uuid, Slot>) {
+        let terrain = &game.terrain;
+        let [x, y, z] = self.position;
+        self.motion.roaming = self.motion.roaming.saturating_sub(1);
+        if let Some((yaw, speed)) = self.seat.drive {
+            self.motion.roaming = 0;
+            let steering = &mut self.motion.steering;
+            steering.heading = None;
+            steering.look = None;
+            steering.neck = 0.;
+            steering.pitch = 0.;
+            steering.pace = 0.;
             self.motion.goal = None;
             self.yaw = yaw;
             self.motion.speed = speed;
             self.motion.decision = 0;
         } else if let Some([a, b, c]) = self.life.target.filter(|_| self.holder.is_some()) {
-            self.yaw = (x - a).atan2(c - z).to_degrees();
+            self.motion.roaming = 0;
+            self.motion.steering.look = None;
             self.motion.speed = if (a - x).hypot(c - z) > 6. {
                 0.28
             } else {
@@ -237,6 +276,8 @@ impl Animal {
             self.motion.decision = 0;
         } else if self.motion.panic > 0 || self.fire > 0 {
             self.motion.goal = None;
+            self.motion.steering.look = None;
+            self.motion.roaming = 0;
             self.motion.panic = self.motion.panic.saturating_sub(1);
             self.motion.speed = match self.species {
                 Species::Sheep => 0.16,
@@ -245,6 +286,8 @@ impl Animal {
                 _ => 0.,
             };
         } else if self.motion.grazing > 0 {
+            self.motion.speed = 0.;
+            self.motion.steering.pace = 0.;
             self.motion.grazing -= 1;
             if self.motion.grazing == 0 && self.grass(terrain) {
                 let [bx, by, bz] = self.block();
@@ -256,39 +299,50 @@ impl Animal {
                     game.emit([x, y - 0.5, z], super::Kind::Level(2001), GRASS_BLOCK);
                 }
             }
-            return;
         } else if self.motion.decision == 0 {
             self.decide(terrain, players);
         } else {
             self.motion.decision -= 1;
         }
+    }
 
-        let mut speed = self.motion.speed + self.motion.impulse;
+    fn walk(&mut self, terrain: &Terrain) {
+        let [x, y, z] = self.position;
+        let mut heading = self.motion.steering.heading.unwrap_or(self.yaw);
+        let mut limit = f32::INFINITY;
         if let Some(goal) = self.motion.goal {
             let [a, c] = self
                 .motion
                 .route
                 .waypoint(self.position, goal)
                 .unwrap_or([goal[0], goal[2]]);
-            self.yaw = (x - a).atan2(c - z).to_degrees();
-            speed = speed.min((a - x).hypot(c - z));
+            limit = (a - x).hypot(c - z);
+            if limit > 0.001 {
+                heading = (x - a).atan2(c - z).to_degrees();
+            }
         } else {
             self.motion.route.reset();
         }
-        self.motion.impulse *= 0.55;
-        if self.motion.impulse < 0.003 {
-            self.motion.impulse = 0.;
+        let speed = if self.species.hostile() || self.seat.drive.is_some() {
+            self.yaw = heading;
+            (self.motion.speed + self.motion.hostile_impulse).min(limit)
+        } else {
+            self.steer(heading, self.motion.speed, limit)
+        };
+        self.motion.hostile_impulse *= 0.55;
+        if self.motion.hostile_impulse < 0.003 {
+            self.motion.hostile_impulse = 0.;
         }
         if speed == 0. {
             return;
         }
-        let (sin, cos) = self.yaw.to_radians().sin_cos();
+        let (sin, cos) = heading.to_radians().sin_cos();
         let target = [x - speed * sin, self.position[1], z + speed * cos];
         if self.clear(terrain, target) {
             // Stop ordinary wandering at a drop higher than three blocks.
             if self.motion.grounded
                 && self.seat.drive.is_none()
-                && self.motion.impulse == 0.
+                && self.motion.hostile_impulse == 0.
                 && (1..=4).all(|dy| {
                     terrain.get([
                         target[0].floor() as i32,
@@ -300,6 +354,7 @@ impl Animal {
                 self.reroute(terrain);
                 return;
             }
+            self.motion.steering.walked = [target[0] - x, target[2] - z];
             self.position = target;
         } else if self.motion.grounded
             && self.clear(terrain, [x, y + 1., z])
@@ -310,7 +365,7 @@ impl Animal {
         } else if self.motion.grounded {
             self.reroute(terrain);
             if self.motion.goal.is_none() {
-                self.yaw += 100. + roll(160) as f32;
+                self.motion.steering.heading = Some(self.yaw + 100. + roll(160) as f32);
             }
         }
     }

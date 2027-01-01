@@ -12,6 +12,7 @@ pub(super) struct Shot {
     gravity: f32,
     damage: f32,
     flame: bool,
+    punch: u8,
     meta: u8,
 }
 
@@ -57,6 +58,7 @@ impl Game {
             gravity,
             damage,
             flame: false,
+            punch: 0,
             meta: item.meta,
         };
         pool.insert(
@@ -124,6 +126,7 @@ impl Slot {
             life: 200,
             gravity,
             damage,
+            punch: item.level("punch"),
             flame: bow && item.level("flame") != 0,
             meta: item.meta,
         };
@@ -222,7 +225,14 @@ impl Shot {
                 if damage > 0. && p.hurt(damage, Cause::Projectile) && self.flame {
                     p.ignite(5);
                 }
-            } else if !g.projectile_animal(next, damage, self.flame, self.actor != 0) {
+            } else if !g.projectile_animal(
+                next,
+                self.velocity,
+                self.punch,
+                damage,
+                self.flame,
+                self.actor != 0,
+            ) {
                 continue;
             }
             self.impact(g, players, next);
