@@ -46,6 +46,11 @@ fn neighbor(
     // A walkable neighbour is at most one block up or three down.
     let floor = (y - 4..=y).rev().find(|&h| get([a, h, c]) != AIR)?;
     let next = floor + 1;
+    if crate::bedrock::fluids::liquid(get([a, floor, c]))
+        == Some(crate::bedrock::fluids::Fluid::Lava)
+    {
+        return None;
+    }
     if next < -64 || next + height > 320 || tall(get([a, floor, c])) {
         return None;
     }

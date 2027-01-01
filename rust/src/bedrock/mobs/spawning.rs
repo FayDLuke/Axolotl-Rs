@@ -46,7 +46,12 @@ impl Game {
         let x = px + (sin * distance).round() as i32;
         let z = pz + (cos * distance).round() as i32;
         let species = if night {
-            [Species::Zombie, Species::Spider][roll(2) as usize]
+            [
+                Species::Zombie,
+                Species::Spider,
+                Species::Skeleton,
+                Species::Creeper,
+            ][roll(4) as usize]
         } else {
             [Species::Cow, Species::Sheep, Species::Pig, Species::Chicken][roll(4) as usize]
         };
@@ -55,9 +60,17 @@ impl Game {
             .min(40 - animals.len());
         for (dx, dz) in [(0, 0), (2, 0), (0, 2), (2, 2)].into_iter().take(size) {
             let [x, y, z] = self.terrain.safe_spawn([x + dx, 318, z + dz]).block();
-            if self.terrain.get([x, y - 1, z]) != GRASS_BLOCK {
+            let water = |h| {
+                crate::bedrock::fluids::liquid(self.terrain.get([x, h, z]))
+                    == Some(crate::bedrock::fluids::Fluid::Water)
+            };
+            let (species, y) = if night && water(y - 1) && water(y - 2) {
+                (Species::Drowned, y - 2)
+            } else if self.terrain.get([x, y - 1, z]) == GRASS_BLOCK {
+                (species, y)
+            } else {
                 continue;
-            }
+            };
             let pos = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
             let close = |p: super::Point| (p[0] - pos[0]).hypot(p[2] - pos[2]);
             if eligible.clone().any(|p| close(p.pose.position) < 24.)

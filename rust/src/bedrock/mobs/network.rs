@@ -14,6 +14,7 @@ struct Snapshot {
     grounded: bool,
     health: f32,
     burning: bool,
+    fuse: u8,
     sheared: bool,
     saddled: bool,
     rider: Option<u32>,
@@ -38,6 +39,7 @@ impl Animal {
             grounded: self.motion.grounded,
             health: self.health,
             burning: self.fire > 0,
+            fuse: self.fuse,
             sheared: self.sheared,
             saddled: self.saddled,
             holder: self.holder,
@@ -52,9 +54,14 @@ impl Animal {
 
     fn metadata(&self, p: &mut Packet, reset_lead: bool) {
         let sheep = self.species == Species::Sheep;
-        p.uint(4 + u32::from(sheep) + u32::from(reset_lead || self.holder.is_some()));
+        p.uint(
+            4 + u32::from(self.species == Species::Creeper)
+                + u32::from(sheep)
+                + u32::from(reset_lead || self.holder.is_some()),
+        );
         p.raw(&[0, 7, 7]); // FLAGS, duplicated type tag
         let flags = u64::from(self.fire > 0)
+            | (u64::from(self.fuse > 0) << 10)
             | (u64::from(self.holder.is_some()) << 30)
             | (1u64 << 35)
             | (1 << 48)
@@ -77,6 +84,10 @@ impl Animal {
         p.float(2. * self.species.radius() * self.scale());
         p.raw(&[54, 3, 3]);
         p.float(self.height());
+        if self.species == Species::Creeper {
+            p.raw(&[55, 2, 2]);
+            p.int(i32::from(self.fuse));
+        }
     }
 
     fn spawn(&self, id: u32) -> Packet {
@@ -153,6 +164,17 @@ impl Visible {
             let now = a.snapshot();
             let Some(old) = self.0.insert(id, now) else {
                 out.push(a.spawn(id));
+                if a.species.archer() || a.trident {
+                    use crate::bedrock::inventory::{Hand, Item, Stack};
+                    let weapon = Hand {
+                        slot: 0,
+                        stack: Stack::loose(
+                            Item::by_name(if a.trident { "trident" } else { "bow" }).unwrap(),
+                            1,
+                        ),
+                    };
+                    out.push(weapon.equipment(id));
+                }
                 if let Some(actor) = now.rider {
                     out.push(super::riding::link(id, actor, true));
                 }
@@ -195,6 +217,7 @@ impl Visible {
                 out.push(event(id, 76));
             }
             if old.holder != now.holder
+                || (old.fuse != now.fuse && (old.fuse == 0 || now.fuse % 5 == 0))
                 || old.burning != now.burning
                 || old.sheared != now.sheared
                 || old.color != now.color

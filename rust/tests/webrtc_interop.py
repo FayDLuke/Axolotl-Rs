@@ -288,6 +288,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_fence_navigation(self):
         await self.run_server(False, scenario="fence")
 
+    async def test_mob_fluids(self):
+        await self.run_server(False, scenario="mob_fluids")
+
     async def test_passive_animals(self):
         await self.run_server(False, scenario="animals")
 
@@ -577,6 +580,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         if scenario == "fence":
             async with asyncio.timeout(12):
                 await self.fence_navigation(proc, reliable, rx, actor)
+        if scenario == "mob_fluids":
+            async with asyncio.timeout(12):
+                await self.mob_fluids(proc, reliable, rx, actor)
         if scenario == "animals":
             async with asyncio.timeout(10):
                 await self.passive_animals(proc, reliable, rx, actor)
@@ -930,6 +936,33 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(went_around)
                         self.assertTrue(looked_at_player)
                         return
+
+    async def mob_fluids(self, proc, reliable, rx, actor):
+        receive, equip, click = self.boat_controls(proc, reliable, rx, actor)
+        for item, name, x, z in [(365, "water", 0, 4), (366, "lava", 4, 0)]:
+            held = await equip(name + "_bucket", item)
+            click(x, 3, z, held, 17307)
+            await receive(0x15, bytes([x * 2, 8, z * 2]))
+            proc.stdin.write(f"summon pig {x + 0.5} 5 {z + 0.5}\n".encode())
+            await proc.stdin.drain()
+            pig = None
+            immersed = hurt = False
+            while not immersed or (name == "lava" and not hurt):
+                for pid, body in packets(await batch(rx)):
+                    if pid == 0x0d and b"minecraft:pig" in body:
+                        stream = BytesIO(body)
+                        read_uint(stream)
+                        pig = read_uint(stream)
+                    if pig is None or not body.startswith(uint(pig)):
+                        continue
+                    if pid == 0x12:
+                        flags, px, y, pz = struct.unpack_from("<Bfff", body, len(uint(pig)))
+                        if 4 < y < 4.88 and int(px) == x and int(pz) == z:
+                            self.assertEqual(flags & 1, 0)
+                            immersed = True
+                    if pid == 0x1b and body == uint(pig) + bytes([2, 0, 0]):
+                        hurt = True
+            self.assertEqual(hurt, name == "lava")
 
     async def passive_animals(self, proc, reliable, rx, actor):
         # Verify AddActor data independently of the Rust world and serializer.

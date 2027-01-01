@@ -31,6 +31,8 @@ struct Saved {
     love: u16,
     fire: u16,
     #[serde(default)]
+    trident: bool,
+    #[serde(default)]
     lay_in: u16,
 }
 
@@ -48,6 +50,7 @@ impl From<&Animal> for Saved {
             rest: a.life.rest,
             love: a.life.love,
             fire: a.fire,
+            trident: a.trident,
             lay_in: a.lay_in,
         }
     }
@@ -69,7 +72,8 @@ impl Saved {
                 && self.color < 16
                 && (self.species == Species::Sheep || (self.color == 0 && !self.sheared))
                 && (!self.saddled || self.species == Species::Pig)
-                && self.fire <= 160
+                && (!self.trident || self.species == Species::Drowned)
+                && self.fire <= 300
                 && self.growth <= life::GROW
                 && self.rest <= life::REST
                 && self.love <= life::LOVE
@@ -88,6 +92,7 @@ impl Saved {
         a.life.rest = self.rest;
         a.life.love = self.love;
         a.fire = self.fire;
+        a.trident = self.trident;
         if self.lay_in > 0 {
             a.lay_in = self.lay_in.min(12000);
         }

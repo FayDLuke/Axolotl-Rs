@@ -1,4 +1,4 @@
-//! Passive mob steering and hit motion. Based on PowerNukkitX WalkController,
+//! Mob steering and hit motion. Based on PowerNukkitX WalkController,
 //! LookController, EntityLiving and EntityPhysical (see POWERNUKKITX.md).
 use super::{Animal, Point};
 use crate::bedrock::Terrain;
@@ -89,7 +89,11 @@ impl Animal {
     // while leashed. Sweep each axis so strong hits can slide along walls
     // without skipping a fence or a one-block obstacle.
     pub(super) fn recoil(&mut self, terrain: &Terrain) -> bool {
-        let mut velocity = self.motion.steering.recoil;
+        let mut velocity = self
+            .motion
+            .steering
+            .recoil
+            .map(|v| v * self.motion.contact.drag());
         if velocity == [0., 0.] {
             return false;
         }

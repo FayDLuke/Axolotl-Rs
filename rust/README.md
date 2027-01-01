@@ -287,7 +287,19 @@ Anak berukuran setengah, mengikuti hewan dewasa sejenis dan tumbuh dalam 20 meni
 
 **Kandang.** Cow, Sheep dan Pig bisa memutari pagar saat mengikuti makanan. Coba buat kandang di permukaan datar dengan satu celah selebar satu blok. Pegang makanan di luar kandang dan sisakan ruang bebas di atas jalur. Hewan juga bisa menghindari jurang dan melewati undakan setinggi satu blok. Pencarian rute punya [batas jarak dan bentuk tabrakan](POWERNUKKITX.md#navigasi-cow-sheep-dan-pig).
 
-**Mob bermusuhan.** `spawn-monsters=true` secara bawaan mengaktifkan percobaan spawn zombie dan spider di rumput terbuka pada malam hari. Ubah ke `false` untuk menghentikan spawn alami. Peaceful menghapus monster. Operator bisa mencoba `/summon zombie ~ ~ ~4`, `/summon husk ~ ~ ~4` dan `/summon spider ~ ~ ~4` di luar Peaceful. Mereka mengejar pemain Survival dan Adventure hingga 16 blok. Zombie terbakar di bawah matahari, husk memberi Hunger dan spider netral pada siang hari sampai diserang. AI belum mencakup perhitungan cahaya per blok, pemanjatan atau perlengkapan acak.
+**Air dan lava.** Kaki mob masuk ke cairan sesuai tinggi permukaannya. Arus dan hambatan cairan memengaruhi gerak serta dorongan saat dipukul. Hewan bisa mengapung, mencari tepian dan tenggelam jika kepalanya terjebak di bawah air. Air memadamkan api. Mob menghindari lava saat memilih jalan, tetapi masih bisa terdorong masuk, terbakar dan kehilangan HP.
+
+**Mob bermusuhan.** Di luar Peaceful, coba perintah berikut sebagai operator atau gunakan spawn egg. Monster mengejar pemain Survival dan Adventure dalam jarak 16 blok. Uji ledakan Creeper di salinan world atau gunakan `mob-griefing=false` untuk melindungi blok.
+
+| Perintah | Perilaku yang bisa diuji |
+|---|---|
+| `/summon skeleton ~ ~ ~8` | Menembakkan panah jika jalur ke pemain terbuka. |
+| `/summon stray ~ ~ ~8` | Panah memberi Slowness. |
+| `/summon cave_spider ~ ~ ~4` | Gigitan memberi Poison di Normal dan Hard. Seperti Spider, netral pada siang hari sampai diserang. |
+| `/summon creeper ~ ~ ~4` | Memulai hitung mundur 1,5 detik pada jarak tiga blok. Menjauh lebih dari tujuh blok membatalkannya secara bertahap. |
+| `/summon drowned ~ ~ ~4` | Mengikuti kedalaman pemain di air. Sekitar 15% membawa dan melempar trisula. |
+
+Dengan `spawn-monsters=true`, server mencoba memunculkan Zombie, Spider, Skeleton dan Creeper pada rumput terbuka di malam hari serta Drowned di air sedalam minimal dua blok. Husk, Stray dan Cave Spider masih membutuhkan perintah atau spawn egg. Peaceful menghapus monster. Zombie terbakar di bawah matahari dan Husk memberi Hunger.
 
 **Dunia dan penyimpanan.** Di `server.properties`, `spawn-animals=true` mengaktifkan percobaan spawn kawanan di rumput terbuka pada siang hari setiap 20 detik simulasi dengan pemain. Jarak minimal dari pemain aktif non-spectator adalah 24 blok. Target populasi sekitar pemain adalah 12. Spawn alami berhenti saat jumlah hewan mencapai 40. Batas keseluruhan 64 termasuk anak dan hasil perintah. `mob-griefing=false` mempertahankan blok rumput saat domba makan. Kedua properti bernilai true secara bawaan.
 

@@ -3,6 +3,13 @@
 use super::*;
 use crate::bedrock::{states, vitals::Cause};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::bedrock) enum Missile {
+    Arrow,
+    Slowness,
+    Trident,
+}
+
 pub(super) struct Shot {
     pub(super) name: &'static str,
     pub(super) velocity: Point,
@@ -13,10 +20,53 @@ pub(super) struct Shot {
     damage: f32,
     flame: bool,
     punch: u8,
+    monster: Option<Missile>,
     meta: u8,
 }
 
 impl Game {
+    pub(in crate::bedrock) fn monster_shot(
+        &self,
+        actor: u32,
+        position: Point,
+        target: Point,
+        missile: Missile,
+    ) {
+        let mut pool = self.actors.pool.lock().unwrap();
+        if pool.len() >= LIMIT {
+            return;
+        }
+        let [dx, dy, dz]: Point = std::array::from_fn(|i| target[i] - position[i]);
+        let time = (dx.hypot(dy).hypot(dz) / 1.6).max(1.);
+        let velocity = [dx / time, dy / time + 0.025 * (time - 1.), dz / time];
+        let shot = Shot {
+            name: if missile == Missile::Trident {
+                "minecraft:thrown_trident"
+            } else {
+                "minecraft:arrow"
+            },
+            velocity,
+            owner: Uuid::nil(),
+            actor,
+            life: 200,
+            gravity: 0.05,
+            damage: if missile == Missile::Trident { 5. } else { 2. },
+            flame: false,
+            punch: 0,
+            meta: 0,
+            monster: Some(missile),
+        };
+        pool.insert(
+            self.next_actor.fetch_add(1, Ordering::Relaxed),
+            Actor {
+                position,
+                yaw: (-dx).atan2(dz).to_degrees(),
+                kind: Body::Shot(shot),
+            },
+        );
+        self.emit(position, Kind::Play("random.bow"), -1);
+    }
+
     // None means the dispenser should eject the item as ordinary loot.
     // Some(false) keeps the stack in the dispenser if the actor pool is full.
     pub(in crate::bedrock) fn dispense(&self, from: Pos, to: Pos, item: Item) -> Option<bool> {
@@ -58,6 +108,7 @@ impl Game {
             gravity,
             damage,
             flame: false,
+            monster: None,
             punch: 0,
             meta: item.meta,
         };
@@ -126,6 +177,7 @@ impl Slot {
             life: 200,
             gravity,
             damage,
+            monster: None,
             punch: item.level("punch"),
             flame: bow && item.level("flame") != 0,
             meta: item.meta,
@@ -199,7 +251,11 @@ impl Shot {
                 {
                     self.flame = true;
                 }
-                if self.flame && explosions::is_tnt(id) && g.listeners.is_empty() {
+                if self.flame
+                    && explosions::is_tnt(id)
+                    && g.listeners.is_empty()
+                    && (self.monster.is_none() || g.settings.mob_griefing)
+                {
                     ignitions.push((cell(next), id, self.owner.as_u128()));
                 }
             }
@@ -213,7 +269,7 @@ impl Shot {
                     || p.dead
                     || !p.finite()
                     || p.actor == self.actor
-                    || (damage > 0. && !g.settings.pvp)
+                    || (damage > 0. && self.monster.is_none() && !g.settings.pvp)
                 {
                     return false;
                 }
@@ -222,8 +278,13 @@ impl Shot {
                     && (y - 0.125..=y + p.movement.height() + 0.125).contains(&next[1])
             });
             if let Some(p) = player {
-                if damage > 0. && p.hurt(damage, Cause::Projectile) && self.flame {
-                    p.ignite(5);
+                if damage > 0. && p.hurt(damage, Cause::Projectile) {
+                    if self.flame {
+                        p.ignite(5);
+                    }
+                    if self.monster == Some(Missile::Slowness) {
+                        p.food_effect(2, 600, 0);
+                    }
                 }
             } else if !g.projectile_animal(
                 next,
@@ -231,7 +292,8 @@ impl Shot {
                 self.punch,
                 damage,
                 self.flame,
-                self.actor != 0,
+                self.actor != 0 && self.monster.is_none(),
+                self.actor,
             ) {
                 continue;
             }
@@ -242,7 +304,13 @@ impl Shot {
         if wet {
             self.flame = false;
         }
-        self.velocity = self.velocity.map(|v| v * if wet { 0.8 } else { 0.99 });
+        self.velocity = self.velocity.map(|v| {
+            v * if wet && self.monster != Some(Missile::Trident) {
+                0.8
+            } else {
+                0.99
+            }
+        });
         self.velocity[1] -= self.gravity;
         self.life > 0
     }
