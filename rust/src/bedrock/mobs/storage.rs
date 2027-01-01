@@ -30,6 +30,8 @@ struct Saved {
     rest: u16,
     love: u16,
     fire: u16,
+    #[serde(default)]
+    lay_in: u16,
 }
 
 impl From<&Animal> for Saved {
@@ -46,6 +48,7 @@ impl From<&Animal> for Saved {
             rest: a.life.rest,
             love: a.life.love,
             fire: a.fire,
+            lay_in: a.lay_in,
         }
     }
 }
@@ -85,6 +88,9 @@ impl Saved {
         a.life.rest = self.rest;
         a.life.love = self.love;
         a.fire = self.fire;
+        if self.lay_in > 0 {
+            a.lay_in = self.lay_in.min(12000);
+        }
         Ok(a)
     }
 }

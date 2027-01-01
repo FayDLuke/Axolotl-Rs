@@ -415,12 +415,20 @@ def persisted_states(save_ids):
     items = bytearray()
     index = -1
     variants = {}
+    properties = json.loads(read("block_properties_table.json"))
+    resistance = bytearray()
     # Store canonical runtime IDs for interactions. Do not add alternate
     # in-world states to the Creative item palette or player profiles.
     interactive = set("""wheat carrots potatoes beetroot sweet_berry_bush nether_wart
         melon_stem pumpkin_stem cocoa torchflower_crop cake composter farmland water lava
         powder_snow cauldron snow_layer pumpkin carved_pumpkin campfire soul_campfire
         lever candle fence_gate trapdoor wooden_door respawn_anchor sea_pickle
+        furnace lit_furnace blast_furnace lit_blast_furnace smoker lit_smoker
+        brewing_stand barrel hopper dispenser dropper redstone_wire redstone_block
+        redstone_lamp lit_redstone_lamp unlit_redstone_torch powered_repeater unpowered_repeater
+        tnt fire sand red_sand gravel anvil chipped_anvil damaged_anvil dragon_egg
+        observer piston sticky_piston piston_arm_collision sticky_piston_arm_collision
+        powered_comparator unpowered_comparator daylight_detector daylight_detector_inverted
         redstone_ore lit_redstone_ore deepslate_redstone_ore lit_deepslate_redstone_ore
         bamboo_block stripped_bamboo_block crimson_stem warped_stem stripped_crimson_stem
         stripped_warped_stem bone_block hay_block quartz_pillar basalt polished_basalt
@@ -431,8 +439,12 @@ def persisted_states(save_ids):
         index += 1
         name = Nbt(fields[b"name"], True).text()
         key = name.decode().removeprefix("minecraft:")
+        # The property table uses Bedrock blast resistance (stone = 6).
+        strength = properties.get(name.decode(), {}).get("blastResistance", 3600000)
+        resistance.extend(struct.pack("<f", strength))
         active = key in interactive or key.endswith(("_log", "_wood", "_hyphae", "_slab", "_stairs",
-                "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake"))
+                "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake",
+                "_pressure_plate", "_concrete_powder", "copper_bulb"))
         if not active and index not in save_ids and key not in {"air", "bedrock", "dirt", "grass_block"}:
             continue
         props = list(Nbt(fields[b"states"], True).compound())
@@ -457,6 +469,7 @@ def persisted_states(save_ids):
                           + entry(10, b"Block", block) + b"\0")
     root = b"\x0a\0\0" + entry(9, b"Items", b"\x0a" + struct.pack(">i", len(save_ids)) + items) + b"\0"
     (OUTPUT / "item_states.zlib").write_bytes(zlib.compress(root, 9))
+    (OUTPUT / "resistance.zlib").write_bytes(zlib.compress(resistance, 9))
     (OUTPUT / "variants.zlib").write_bytes(zlib.compress(json.dumps(variants).encode(), 9))
     return zlib.compress(result, 9)
 
@@ -476,3 +489,15 @@ def batch(*packets):
 save_ids = {}
 (OUTPUT / "creative.bin").write_bytes(creative(save_ids))
 (OUTPUT / "states.zlib").write_bytes(persisted_states(save_ids))
+
+brewing = []
+for recipe in json.loads(read("recipes/potion_type.json")):
+    assert recipe["input"]["name"] == recipe["output"]["name"]
+    if recipe["input"]["name"] == "minecraft:potion":
+        brewing.append([recipe["ingredient"]["name"].removeprefix("minecraft:"),
+                        recipe["input"].get("meta", 0), recipe["output"].get("meta", 0)])
+(OUTPUT / "brewing.json").write_text(json.dumps(brewing) + "\n")
+flammable = {name.removeprefix("minecraft:"): data["flammability"]
+             for name, data in json.loads(read("block_properties_table.json")).items()
+             if data["flammability"]}
+(OUTPUT / "flammable.json").write_text(json.dumps(flammable, sort_keys=True) + "\n")

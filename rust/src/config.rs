@@ -48,6 +48,7 @@ pub struct Settings {
     pub hardcore: bool,
     pub pvp: bool,
     pub spawn_animals: bool,
+    pub spawn_monsters: bool,
     pub mob_griefing: bool,
     pub difficulty: u8,
     pub query: bool,
@@ -137,6 +138,7 @@ impl Settings {
             hardcore,
             pvp: flag("pvp", true),
             spawn_animals: flag("spawn-animals", true),
+            spawn_monsters: flag("spawn-monsters", true),
             mob_griefing: flag("mob-griefing", true),
             difficulty: if hardcore {
                 3

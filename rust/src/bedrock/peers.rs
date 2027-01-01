@@ -25,7 +25,7 @@ impl Default for Pose {
     }
 }
 impl Pose {
-    pub fn read(r: &mut Reader<'_>) -> Result<Self> {
+    pub fn read(r: &mut Reader<'_>) -> Result<(Self, [f32; 2])> {
         let pitch = r.float()?;
         let yaw = r.float()?;
         let position = [r.float()?, r.float()?, r.float()?];
@@ -34,13 +34,15 @@ impl Pose {
             x.abs() <= 30_000_000.0 && z.abs() <= 30_000_000.0 && y.abs() <= 4096.0,
             "outside world"
         );
-        r.float()?;
-        r.float()?;
+        let movement = [r.float()?.clamp(-1., 1.), r.float()?.clamp(-1., 1.)];
         let head = r.float()?;
-        Ok(Self {
-            position,
-            rotation: [pitch % 360.0, yaw % 360.0, head % 360.0],
-        })
+        Ok((
+            Self {
+                position,
+                rotation: [pitch % 360.0, yaw % 360.0, head % 360.0],
+            },
+            movement,
+        ))
     }
     pub fn reaches(&self, pos: [i32; 3], distance: f64) -> bool {
         self.position

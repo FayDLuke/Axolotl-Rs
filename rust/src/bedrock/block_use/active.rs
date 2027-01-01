@@ -166,10 +166,12 @@ fn on_block(
         ("water", "glass_bottle") => {
             return Some(edit(id, Exchange("water_potion"), "bottle.fill"))
         }
-        ("water", "bucket") => {
+        ("water", "bucket") if crate::bedrock::fluids::depth(id) == 0 => {
             return Some(edit(AIR, Exchange("water_bucket"), "bucket.fill.water"))
         }
-        ("lava", "bucket") => return Some(edit(AIR, Exchange("lava_bucket"), "bucket.fill.lava")),
+        ("lava", "bucket") if crate::bedrock::fluids::depth(id) == 0 => {
+            return Some(edit(AIR, Exchange("lava_bucket"), "bucket.fill.lava"))
+        }
         ("powder_snow", "bucket") => {
             return Some(edit(
                 AIR,
@@ -179,7 +181,7 @@ fn on_block(
         }
         ("lava", "water_bucket") => {
             return Some(edit(
-                Item::by_name("obsidian")?.block as i32,
+                crate::bedrock::fluids::cooled(id),
                 Exchange("bucket"),
                 "extinguish",
             ))
@@ -255,15 +257,37 @@ fn on_block(
     if matches!(name, "iron_door" | "iron_trapdoor") {
         return None;
     }
+    if let Some(subtract) = number(id, "output_subtract_bit") {
+        return Some(edit(
+            set(id, "output_subtract_bit", 1 - subtract)?,
+            Free,
+            "block.click",
+        ));
+    }
+    if matches!(name, "daylight_detector" | "daylight_detector_inverted") {
+        let target = if name == "daylight_detector" {
+            "daylight_detector_inverted"
+        } else {
+            "daylight_detector"
+        };
+        return Some(edit(states::counterpart(id, target)?, Free, "block.click"));
+    }
+    if let Some(delay) = number(id, "repeater_delay") {
+        return Some(edit(
+            set(id, "repeater_delay", (delay + 1) % 4)?,
+            Free,
+            "block.click",
+        ));
+    }
+    if name == "barrel" {
+        return None;
+    }
     if let Some(open) = number(id, "open_bit") {
         let sound = match (name, open) {
             ("lever", _) => "block.click",
             (_, 0) if name.ends_with("gate") => "fence_gate.open",
             (_, _) if name.ends_with("gate") => "fence_gate.close",
-            (_, 0) if name.ends_with("trapdoor") => "trapdoor.open",
-            (_, _) if name.ends_with("trapdoor") => "trapdoor.close",
-            (_, 0) => "door.open",
-            _ => "door.close",
+            _ => door_sound(name, open == 0),
         };
         let mut action = edit(set(id, "open_bit", 1 - open)?, Free, sound);
         if let Some((other, expected)) = states::door_partner(pos, id) {
@@ -277,6 +301,24 @@ fn on_block(
         return Some(action);
     }
     None
+}
+
+pub(in crate::bedrock) fn door_sound(name: &str, opening: bool) -> &'static str {
+    let trap = name.ends_with("trapdoor");
+    let sounds = match (name.split('_').next().unwrap_or(""), trap) {
+        ("iron", true) => ["open.iron_trapdoor", "close.iron_trapdoor"],
+        ("iron", false) => ["open.iron_door", "close.iron_door"],
+        ("bamboo", true) => ["open.bamboo_wood_trapdoor", "close.bamboo_wood_trapdoor"],
+        ("bamboo", false) => ["open.bamboo_wood_door", "close.bamboo_wood_door"],
+        ("cherry", true) => ["open.cherry_wood_trapdoor", "close.cherry_wood_trapdoor"],
+        ("cherry", false) => ["open.cherry_wood_door", "close.cherry_wood_door"],
+        ("warped" | "crimson", true) => ["open.nether_wood_trapdoor", "close.nether_wood_trapdoor"],
+        ("warped" | "crimson", false) => ["open.nether_wood_door", "close.nether_wood_door"],
+        _ if name.contains("copper") => ["random.door_open", "random.door_close"],
+        (_, true) => ["open.wooden_trapdoor", "close.wooden_trapdoor"],
+        (_, false) => ["open.wooden_door", "close.wooden_door"],
+    };
+    sounds[usize::from(!opening)]
 }
 
 fn place_special(surface: &str, held: &str, target: Pos, face: u8, yaw: f32) -> Option<Use> {
@@ -298,7 +340,13 @@ fn place_special(surface: &str, held: &str, target: Pos, face: u8, yaw: f32) -> 
         {
             ("cocoa", Consume, "place")
         }
+        "flint_and_steel" => ("fire", Wear, "ignite"),
+        "fire_charge" => ("fire", Consume, "ignite"),
         _ if face != 1 => return None,
+        "brewing_stand" => ("brewing_stand", Consume, "place"),
+        "redstone" => ("redstone_wire", Consume, "place"),
+        "repeater" => ("unpowered_repeater", Consume, "place"),
+        "comparator" => ("unpowered_comparator", Consume, "place"),
         "nether_wart" if surface == "soul_sand" => ("nether_wart", Consume, "place"),
         "sweet_berries"
             if matches!(
@@ -398,6 +446,27 @@ fn use_in_air_space(
     face: u8,
     yaw: f32,
 ) -> Option<Use> {
+    if held == "sugar_cane" && face == 1 {
+        let [x, y, z] = target;
+        let base = [x, y - 1, z];
+        if surface == "reeds"
+            || (matches!(
+                surface,
+                "dirt" | "grass_block" | "coarse_dirt" | "podzol" | "sand" | "red_sand" | "mud"
+            ) && crate::bedrock::fluids::adjacent(base)[2..]
+                .iter()
+                .any(|&p| states::name(game.terrain.get(p)) == Some("water")))
+        {
+            return Some(Use::new(
+                target,
+                AIR,
+                first("reeds")?,
+                Cost::Consume,
+                "place",
+            ));
+        }
+        return None;
+    }
     if held == "sponge" {
         return absorb(game, target);
     }
@@ -410,13 +479,19 @@ fn use_in_air_space(
         }
     }
     let mut use_item = place_special(surface, held, target, face, yaw)?;
+    let lower = use_item.edits[0].2;
+    if get(lower, "door_hinge_bit").is_some() {
+        let lower = states::door_hinge(&game.terrain, target, lower, yaw);
+        use_item.edits[0].2 = lower;
+        use_item.edits[1].2 = states::door_partner(target, lower)?.1;
+    }
     if held == "water_bucket" {
         for p in neighbors(target) {
             let id = game.terrain.get(p);
-            if states::name(id) == Some("lava") {
+            if states::name(id) == Some("lava") && p[1] <= target[1] {
                 use_item
                     .edits
-                    .push((p, id, Item::by_name("obsidian")?.block as i32));
+                    .push((p, id, crate::bedrock::fluids::cooled(id)));
             } else if p[1] <= target[1] {
                 if let Some(hard) = Item::by_block(id).and_then(|(_, name)| concrete(name)) {
                     use_item.edits.push((p, id, hard));
@@ -446,12 +521,41 @@ impl Slot {
         }
         let hand = self.inventory.hand();
         let held = hand.stack.item.identifier().unwrap_or("");
+        if self.use_actor_item(game, pos, target, face) {
+            out.push(game.terrain.update(pos));
+            return true;
+        }
         let name = states::name(old)
             .or_else(|| Item::by_block(old).map(|v| v.1))
             .unwrap_or("");
         let mut action = on_block(self, game, pos, old, name, held, face);
-        if action.is_none() && !occupied && game.terrain.get(target) == AIR {
-            if matches!(held, "cow_spawn_egg" | "pig_spawn_egg" | "sheep_spawn_egg") {
+        let previous = game.terrain.get(target);
+        let pouring = matches!(held, "water_bucket" | "lava_bucket");
+        if action.is_none() && pouring && crate::bedrock::fluids::liquid(previous).is_some() {
+            let fluid = states::name(previous).unwrap();
+            if held.strip_suffix("_bucket") == Some(fluid) {
+                if crate::bedrock::fluids::depth(previous) > 0 {
+                    action =
+                        use_in_air_space(game, name, held, target, face, self.pose.rotation[1]);
+                    if let Some(edit) = &mut action {
+                        edit.edits[0].1 = previous;
+                    }
+                }
+            } else {
+                action = on_block(self, game, target, previous, fluid, held, face);
+            }
+        }
+        if action.is_none() && (!occupied || pouring) && previous == AIR {
+            if matches!(
+                held,
+                "cow_spawn_egg"
+                    | "pig_spawn_egg"
+                    | "sheep_spawn_egg"
+                    | "chicken_spawn_egg"
+                    | "zombie_spawn_egg"
+                    | "husk_spawn_egg"
+                    | "spider_spawn_egg"
+            ) {
                 if game.allow_block(self, target, old, true) && game.spawn_egg(held, target) {
                     if self.mode == GameMode::Survival {
                         Arc::make_mut(&mut self.inventory).consume_held();
@@ -532,7 +636,13 @@ impl Slot {
         }
         game.emit(
             center,
-            Event::Sound(action.sound),
+            if number(old, "open_bit") != number(new, "open_bit")
+                && states::name(old).is_some_and(|s| s.ends_with("door"))
+            {
+                Event::Play(action.sound)
+            } else {
+                Event::Sound(action.sound)
+            },
             if action.sound == "place" { new } else { -1 },
         );
         true
@@ -756,6 +866,74 @@ mod tests {
                 Item::by_block(g.terrain.get([7, 4, 0])).unwrap().1,
                 "red_concrete"
             );
+        })
+    }
+
+    #[test]
+    fn bucket_collects_only_sources_and_can_replace_a_stream() -> anyhow::Result<()> {
+        play(|g, s| {
+            let pos = [1, 4, 1];
+            let water = first("water").unwrap();
+            let stream = set(water, "liquid_depth", 3).unwrap();
+            assert!(g.terrain.change(pos, AIR, stream));
+            give(s, "bucket", 1);
+            assert!(!click(s, g, pos));
+            assert_eq!(g.terrain.get(pos), stream);
+            give(s, "water_bucket", 1);
+            assert!(click(s, g, [1, 3, 1]));
+            assert_eq!(g.terrain.get(pos), water);
+            assert_eq!(
+                s.inventory.hand().stack.item,
+                Item::by_name("bucket").unwrap()
+            );
+            assert!(click(s, g, pos));
+            assert_eq!(g.terrain.get(pos), AIR);
+        })
+    }
+
+    #[test]
+    fn doors_and_trapdoors_follow_all_four_yaw_quadrants() -> anyhow::Result<()> {
+        play(|g, s| {
+            let pos = [2, 4, 0];
+            for (yaw, door, trap) in [
+                (0., "west", 3),
+                (90., "north", 0),
+                (180., "east", 2),
+                (-90., "south", 1),
+            ] {
+                s.pose.rotation[1] = yaw;
+                give(s, "cherry_door", 1);
+                assert!(click(s, g, [2, 3, 0]));
+                let lower = g.terrain.get(pos);
+                for p in [pos, [2, 5, 0]] {
+                    assert_eq!(
+                        get(g.terrain.get(p), "minecraft:cardinal_direction"),
+                        Some(door)
+                    );
+                }
+                assert!(click(s, g, [2, 5, 0]));
+                assert_eq!(number(g.terrain.get(pos), "open_bit"), Some(1));
+                assert!(click(s, g, pos));
+                assert!(g.terrain.remove_block(pos, lower));
+                for (face, hit, top) in [(1, 1., 0), (0, 0., 1), (4, 0.7, 1), (5, 0.2, 0)] {
+                    let id = states::orient(first("cherry_trapdoor").unwrap(), face, hit, yaw);
+                    assert_eq!(number(id, "direction"), Some(trap));
+                    assert_eq!(number(id, "upside_down_bit"), Some(top));
+                    assert!(g.terrain.change(pos, AIR, id));
+                    assert!(click(s, g, pos));
+                    assert_eq!(number(g.terrain.get(pos), "direction"), Some(trap));
+                    assert!(click(s, g, pos));
+                    assert!(g.terrain.remove_block(pos, id));
+                }
+            }
+            s.pose.rotation[1] = 0.;
+            give(s, "wooden_door", 2);
+            assert!(click(s, g, [2, 3, 0]));
+            assert!(click(s, g, [1, 3, 0]));
+            for h in [4, 5] {
+                assert_eq!(number(g.terrain.get([1, h, 0]), "door_hinge_bit"), Some(1));
+                assert_eq!(number(g.terrain.get([2, h, 0]), "door_hinge_bit"), Some(0));
+            }
         })
     }
 

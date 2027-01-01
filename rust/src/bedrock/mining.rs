@@ -170,11 +170,12 @@ impl Mining {
 }
 pub(super) fn on_ground(pose: Pose, terrain: &Terrain) -> bool {
     let [x, y, z] = pose.position;
-    terrain.get([
+    let below = terrain.get([
         x.floor() as i32,
         (y - world::EYE_HEIGHT - 0.01).floor() as i32,
         z.floor() as i32,
-    ]) != world::AIR
+    ]);
+    below != world::AIR && super::fluids::liquid(below).is_none()
 }
 impl Slot {
     pub(super) fn wear_tool(&mut self, game: &Game, attack: bool) {
@@ -306,6 +307,16 @@ impl Session<'_> {
         }
         let terrain = &self.game.terrain;
         let block = terrain.get(pos);
+        if action == 0 && matches!(slot.mode, GameMode::Survival | GameMode::Creative) {
+            let fire = super::fluids::adjacent(pos)[[0, 1, 4, 5, 2, 3][face as usize]];
+            let id = terrain.get(fire);
+            if super::states::name(id) == Some("fire")
+                && self.game.allow_block(slot, fire, id, false)
+            {
+                terrain.change(fire, id, super::world::AIR);
+                return;
+            }
+        }
         let hand = slot.inventory.hand();
         if matches!(&slot.pending_break, Some(PendingBreak::Waiting(m, _)) if m.pos == pos) {
             return;
@@ -358,6 +369,17 @@ impl Session<'_> {
             out.push(terrain.update(pos))
         }
     }
+}
+
+pub(super) fn blast_drops(id: i32) -> Vec<super::inventory::Stack> {
+    // TNT has a 1 / power yield. The harvest transaction handles packed boxes separately.
+    if getrandom::u32().unwrap_or(1) % 4 != 0 {
+        return vec![];
+    }
+    let Some((item, _)) = Item::by_block(id) else {
+        return vec![];
+    };
+    catalog::drops(id, Some(item), Item::default())
 }
 
 fn event(id: i32, pos: Pos, speed: i32) -> Packet {

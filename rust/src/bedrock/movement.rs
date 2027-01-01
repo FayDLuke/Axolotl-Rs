@@ -20,7 +20,7 @@ impl InputFlags {
         }
         Ok(Self(flags))
     }
-    fn has(self, flag: u8) -> bool {
+    pub(super) fn has(self, flag: u8) -> bool {
         self.0 & (1 << flag) != 0
     }
     // InGamePacketHandler::resolveOnOffInputFlags ignores both bits set.
@@ -37,6 +37,8 @@ impl InputFlags {
 pub(super) struct Movement {
     last: InputFlags,
     pub vehicle: Option<u32>,
+    pub boat_seat: Option<(u8, bool)>,
+    pub boat_input: (f32, f32, u8),
     pub sprinting: bool,
     pub sneaking: bool,
     pub swimming: bool,
@@ -135,6 +137,7 @@ impl Movement {
 
     pub(super) fn teleported(&mut self) {
         self.vehicle = None;
+        self.boat_seat = None;
         self.origin = None;
     }
 }

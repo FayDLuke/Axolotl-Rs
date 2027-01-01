@@ -56,6 +56,12 @@ impl Prompt {
             })
             .and_then(|a| a.action(player))
             .map_or("", Action::label);
+        let label = if label.is_empty() && self.target != 0 && game.boat_prompt(self.target, player)
+        {
+            "action.interact.ride.boat"
+        } else {
+            label
+        };
         if label != self.sent {
             self.sent = label;
             let mut p = Packet::new(0x27);
@@ -70,6 +76,9 @@ impl Prompt {
 
 impl Animal {
     fn action(&self, p: &Slot) -> Option<Action> {
+        if self.species.hostile() {
+            return None;
+        }
         let held = p.inventory.hand().stack.item.equipment_name();
         if self.holder == Some(p.actor) && p.inventory.hand().stack.count == 0 {
             return Some(Action::Release);

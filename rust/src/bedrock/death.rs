@@ -20,6 +20,8 @@ pub(super) enum Reason {
     Fall,
     LongFall,
     Fire,
+    Lava,
+    Explosion,
     Magic,
 }
 
@@ -28,10 +30,12 @@ impl Reason {
         match cause {
             Cause::Fall if damage > 2. => Self::LongFall,
             Cause::Fall => Self::Fall,
+            Cause::Lava => Self::Lava,
+            Cause::Explosion => Self::Explosion,
             Cause::FireTick => Self::Fire,
             Cause::Magic => Self::Magic,
             Cause::Void => Self::Void,
-            Cause::Melee | Cause::Other => Self::Generic,
+            Cause::Melee | Cause::Projectile | Cause::Other => Self::Generic,
         }
     }
 
@@ -42,6 +46,8 @@ impl Reason {
             Self::Void => "death.attack.outOfWorld",
             Self::Fall => "death.attack.fall",
             Self::LongFall => "death.fell.accident.generic",
+            Self::Lava => "death.attack.lava",
+            Self::Explosion => "death.attack.explosion",
             Self::Fire => "death.attack.inFire",
             Self::Magic => "death.attack.magic",
         }
@@ -125,6 +131,7 @@ impl Game {
         slot.last_death = Some(slot.pose.block());
         slot.vitals.health = 0.0;
         slot.vitals.fire_ticks = 0;
+        slot.submerged_ticks = 0;
         slot.clear_effects(None);
         slot.xp.level = 0;
         slot.xp.progress = 0.0;

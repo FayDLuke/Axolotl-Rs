@@ -7,6 +7,7 @@ pub(super) enum Kind {
     Level(i32),
     Lid(super::Pos),
     Sound(&'static str),
+    Play(&'static str),
     AnimalSound(&'static str, &'static str, bool),
     PlayerSound(&'static str),
     Animation(u32, u8),
@@ -56,6 +57,20 @@ fn sound(name: &str, entity: &str, position: [f32; 3], data: i32, baby: bool) ->
     p
 }
 
+// PlaySoundPacket accepts resource sound names directly. LevelSoundEvent
+// needs a material runtime ID to resolve a generic door event.
+fn play_sound(name: &str, position: [f32; 3]) -> Packet {
+    let mut p = Packet::new(0x56);
+    p.string(name);
+    for f in position {
+        p.int((f * 8.) as i32);
+    }
+    p.float(1.);
+    p.float(1.);
+    p.raw(&[0; 6]); // loop count, range override and four optional fields
+    p
+}
+
 pub(super) fn receive(
     rx: &mut broadcast::Receiver<WorldEvent>,
     view: &View,
@@ -91,6 +106,7 @@ pub(super) fn receive(
                     packet
                 }
                 Kind::Level(id) => level_event(id, position, data),
+                Kind::Play(name) => play_sound(name, position),
                 Kind::Sound(name) => sound(name, ":", position, data, false),
                 Kind::AnimalSound(name, species, baby) => {
                     sound(name, species, position, data, baby)

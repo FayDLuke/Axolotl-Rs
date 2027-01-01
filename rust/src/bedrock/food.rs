@@ -20,11 +20,9 @@ pub(super) struct Eating {
 }
 impl Slot {
     pub(super) fn animate_eating(&self, game: &Game) {
-        if let Some(eat) = self
-            .eating
-            .as_ref()
-            .filter(|eat| eat.ticks % 4 == 0 && eat.ticks != 0)
-        {
+        if let Some(eat) = self.eating.as_ref().filter(|eat| {
+            eat.hand.stack.item.identifier() != Some("bow") && eat.ticks % 4 == 0 && eat.ticks != 0
+        }) {
             game.emit(
                 self.pose.position,
                 Kind::Eating(self.actor),
@@ -33,6 +31,8 @@ impl Slot {
         }
     }
     pub(super) fn tick_food(&mut self) {
+        self.throw_delay = self.throw_delay.saturating_sub(1);
+        self.pearl_delay = self.pearl_delay.saturating_sub(1);
         self.chorus_cooldown = self.chorus_cooldown.saturating_sub(1);
         if let Some(eat) = &mut self.eating {
             if self.dead
@@ -44,6 +44,26 @@ impl Slot {
             } else {
                 eat.ticks += 1;
             }
+        }
+    }
+    pub(super) fn release_bow(&mut self, game: &Game, slot: i32, held: (i16, u32)) {
+        let Some(draw) = self.eating.take() else {
+            return;
+        };
+        let item = draw.hand.stack.item;
+        if self.dead
+            || self.mode == GameMode::Spectator
+            || draw.hand != self.inventory.hand()
+            || i32::from(draw.hand.slot) != slot
+            || held != (item.id, u32::from(item.meta))
+            || item.identifier() != Some("bow")
+        {
+            return;
+        }
+        let t = (f32::from(draw.ticks) / 20.).min(1.);
+        let strength = t * (t + 2.) / 3.;
+        if strength >= 0.1 {
+            self.launch(game, item, strength);
         }
     }
     pub(super) fn click_air(
@@ -68,6 +88,13 @@ impl Slot {
         let name = hand.stack.item.equipment_name();
         if name == Some("minecraft:carrot_on_a_stick") {
             self.boost_pig(game);
+            return;
+        }
+        if name == Some("minecraft:bow") {
+            self.eating = Some(Eating { hand, ticks: 0 });
+            return;
+        }
+        if self.launch(game, hand.stack.item, 0.) {
             return;
         }
         let potion = hand.stack.item.potion_effects();

@@ -81,6 +81,11 @@ impl Session<'_> {
         if critical {
             amount *= 1.5;
         }
+        if self.actors.contains(actor) {
+            self.game
+                .boat_action(actor, players.get_mut(&attacker_id).unwrap(), true);
+            return;
+        }
         if self.animals.contains(actor) {
             let attacker = players.get_mut(&attacker_id).unwrap();
             self.animal_action(actor, attacker, Some(amount));
@@ -196,7 +201,14 @@ impl Slot {
     pub(super) fn move_to(&mut self, pose: Pose, terrain: &Terrain) {
         let descent = self.pose.position[1] - pose.position[1];
         self.pose = pose;
-        if !self.finite() || descent < 0.0 {
+        let feet = pose.feet();
+        let cell = feet.map(|n| n.floor() as i32);
+        let id = terrain.get(cell);
+        if !self.finite()
+            || descent < 0.0
+            || (super::fluids::liquid(id).is_some()
+                && feet[1] < super::fluids::surface(cell[1], id))
+        {
             self.fall_distance = 0.;
             return;
         }

@@ -1,5 +1,6 @@
 //! Common Bedrock session state. No transport-specific headers or socket I/O.
 mod access;
+mod actors;
 mod auth;
 mod block_use;
 mod catalog;
@@ -11,6 +12,7 @@ mod effects;
 mod emote;
 mod encryption;
 mod events;
+mod fluids;
 mod food;
 mod forms;
 mod vitals;
@@ -123,6 +125,9 @@ struct Slot {
     damage: Damage,
     effects: Effects,
     xp_cooldown: u8,
+    submerged_ticks: u16,
+    throw_delay: u8,
+    pearl_delay: u8,
     chorus_cooldown: u8,
     fall_distance: f32,
     movement: movement::Movement,
@@ -151,6 +156,7 @@ pub struct Game {
     open_lids: Mutex<HashMap<Pos, inventory::containers::Container>>,
     drops: drops::Drops,
     animals: mobs::Animals,
+    actors: actors::Actors,
     profiles: Option<profiles::Store>,
     packs: packs::Packs,
     players: Mutex<HashMap<Uuid, Slot>>,
@@ -169,15 +175,12 @@ impl Game {
             Some(seed) => seed,
             None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
-        self.terrain.attach_world(
-            std::path::Path::new("worlds"),
-            &self.settings.world,
-            self.settings.flat,
-        )?;
-        self.animals.attach(
-            &std::path::Path::new("worlds").join(&self.settings.world),
-            &self.next_actor,
-        )?;
+        let root = std::path::Path::new("worlds");
+        self.terrain
+            .attach_world(root, &self.settings.world, self.settings.flat)?;
+        let folder = root.join(&self.settings.world);
+        self.actors.attach(&folder, &self.next_actor)?;
+        self.animals.attach(&folder, &self.next_actor)?;
         if self.settings.hardcore {
             self.terrain.environment.get_mut().unwrap().difficulty = 3;
         }
@@ -187,6 +190,7 @@ impl Game {
         let _span = self.timings.measure("save");
         let chunks = self.terrain.save();
         self.animals.save()?;
+        self.actors.save()?;
         if let Some(store) = &self.profiles {
             store.save(self)?;
         }
@@ -212,6 +216,7 @@ impl Game {
             terrain,
             drops: Default::default(),
             animals: Default::default(),
+            actors: Default::default(),
             profiles: None,
             open_lids: Default::default(),
             packs: packs::Packs::load(std::path::Path::new("resource_packs"))?,
@@ -287,6 +292,9 @@ impl Game {
                 damage: Default::default(),
                 effects: Default::default(),
                 xp_cooldown: 0,
+                submerged_ticks: 0,
+                throw_delay: 0,
+                pearl_delay: 0,
                 chorus_cooldown: 0,
                 fall_distance: 0.,
                 movement: Default::default(),
@@ -325,6 +333,7 @@ pub struct Session<'a> {
     peers: Peers,
     items: drops::Visible,
     animals: mobs::Visible,
+    actors: actors::Visible,
     animal_prompt: mobs::Prompt,
     cracks: mining::Cracks,
     inbox: Arc<Mutex<Inbox>>,
@@ -400,6 +409,7 @@ impl<'a> Session<'a> {
             peers: Default::default(),
             items: Default::default(),
             animals: Default::default(),
+            actors: Default::default(),
             animal_prompt: Default::default(),
             cracks: Default::default(),
             inbox: Default::default(),
@@ -724,6 +734,8 @@ impl<'a> Session<'a> {
             );
             self.animals
                 .update(&self.game.animals, &self.view, &mut output);
+            self.actors
+                .update(&self.game.actors, &self.view, &mut output);
         } else {
             output.extend(self.view.tick(terrain));
         }
@@ -914,11 +926,11 @@ impl<'a> Session<'a> {
                     if action == 4 {
                         self.animal_prompt.target = u32::try_from(target)
                             .ok()
-                            .filter(|&id| self.animals.contains(id))
+                            .filter(|&id| self.animals.contains(id) || self.actors.contains(id))
                             .unwrap_or(0);
                     }
                     if action == 3 {
-                        self.leave_pig(target);
+                        self.leave_vehicle(target);
                     }
                     // InteractPacket::ACTION_OPEN_INVENTORY targets the local actor.
                     if action == 6 && target == u64::from(self.actor) {

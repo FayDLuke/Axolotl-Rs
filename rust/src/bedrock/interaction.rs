@@ -101,13 +101,15 @@ fn use_item(r: &mut Reader<'_>) -> Result<Option<Placement>> {
 struct Input {
     pose: Pose,
     flags: InputFlags,
+    movement: [f32; 2],
+    vehicle_id: Option<u64>,
     placement: Option<Placement>,
     request: Option<Request>,
     breaks: Vec<(i32, Pos, i32)>,
 }
 impl Input {
     fn read(r: &mut Reader<'_>) -> Result<Self> {
-        let pose = Pose::read(r)?;
+        let (pose, movement) = Pose::read(r)?;
         let flags = InputFlags::read(r)?;
         r.uint()?;
         r.uint()?;
@@ -146,14 +148,14 @@ impl Input {
             floats(r, 2)?
         }
         ensure!(vehicle == r.flag()?, "incomplete vehicle data");
-        if vehicle {
-            r.ulong()?;
-        }
+        let vehicle_id = if vehicle { Some(r.ulong()?) } else { None };
         floats(r, 7)?;
         r.end()?;
         Ok(Self {
             pose,
             flags,
+            movement,
+            vehicle_id,
             placement,
             request,
             breaks,
@@ -279,18 +281,22 @@ impl Session<'_> {
         }
         let block = hand
             .placement(slot, item)
-            .map(|id| super::states::orient(id, face, hit_y, player.pose.rotation[1]));
+            .map(|id| super::states::orient_from(id, face, hit_y, player.eye_pose(), target));
+        let previous = terrain.get(target);
         if !player.dead
             && matches!(player.mode, GameMode::Creative | GameMode::Survival)
             && !occupied
             && terrain.get(pos) != AIR
-            && terrain.get(target) == AIR
+            && (previous == AIR
+                || (super::fluids::liquid(previous).is_some()
+                    && hand.stack.packed.is_none()
+                    && self.game.allow_block(player, target, previous, false)))
             && block.is_some_and(|block| {
                 !self.game.animals.occupies(target, block)
                     && self.game.allow_block(player, target, block, true)
                     && match &hand.stack.packed {
                         Some(contents) => terrain.move_shulker(target, block, contents, true),
-                        None => terrain.change(target, AIR, block),
+                        None => terrain.change(target, previous, block),
                     }
             })
         {
@@ -344,7 +350,23 @@ impl Session<'_> {
             return Ok(());
         }
         if kind == 4 {
-            self.cancel_food();
+            predicted_changes(r)?;
+            let action = r.int()?;
+            let slot = r.int()?;
+            let held = wrapper(r)?;
+            floats(r, 3)?;
+            let main = r.byte()? == 0;
+            r.end()?;
+            if main && action == 0 {
+                let mut players = self.game.players.lock().unwrap();
+                players
+                    .get_mut(&self.player.as_ref().unwrap().uuid)
+                    .unwrap()
+                    .release_bow(self.game, slot, held);
+            } else {
+                self.cancel_food();
+            }
+            return Ok(());
         }
         if kind != 2 {
             // Other transaction types have their own payloads.
@@ -389,6 +411,19 @@ impl Session<'_> {
                 slot.apply_input(input.flags, self.game);
                 if slot.movement.vehicle.is_some() {
                     slot.pose.rotation = input.pose.rotation;
+                    if matches!(slot.movement.boat_seat, Some((0, _)))
+                        && input.vehicle_id.is_none_or(|rid| {
+                            Some(rid) == slot.movement.vehicle.map(|id| u64::from(id) << 1)
+                        })
+                    {
+                        let [x, z] = match (input.flags.has(46), input.flags.has(47)) {
+                            (true, true) => [0., 1.],
+                            (true, false) => [-1., 0.],
+                            (false, true) => [1., 0.],
+                            _ => input.movement,
+                        };
+                        slot.movement.boat_input = (x, z, 5);
+                    }
                 } else {
                     slot.move_to(input.pose, &self.game.terrain);
                 }

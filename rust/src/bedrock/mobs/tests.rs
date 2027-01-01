@@ -8,7 +8,7 @@ use crate::{
 };
 use uuid::Uuid;
 
-fn setup() -> anyhow::Result<Game> {
+pub(super) fn setup() -> anyhow::Result<Game> {
     let game = Game::new(&Settings::parse("gamemode=survival\npvp=off").unwrap())?;
     let player = Arc::new(Player {
         name: "Alice".into(),
@@ -34,7 +34,7 @@ fn summon_validates_permissions_arguments_and_capacity() -> anyhow::Result<()> {
         .contains("permission"));
     for args in [
         "",
-        "chicken",
+        "not_a_mob",
         "pig 1",
         "cow 1 2 3 extra",
         "pig NaN 4 1",
@@ -71,6 +71,7 @@ fn animals_follow_only_matching_food_and_stop_at_walls() -> anyhow::Result<()> {
         (Species::Cow, "wheat"),
         (Species::Sheep, "wheat"),
         (Species::Pig, "carrot"),
+        (Species::Chicken, "wheat_seeds"),
     ] {
         game.targeted(None, "clear", "Alice");
         game.targeted(None, "give", &format!("Alice {bait} 1"));
@@ -89,7 +90,7 @@ fn animals_follow_only_matching_food_and_stop_at_walls() -> anyhow::Result<()> {
         for _ in 0..60 {
             animal.step(&game, &players);
         }
-        assert!(animal.position[2] >= 3.45 - 0.001);
+        assert!(animal.position[2] >= 3. + kind.radius() - 0.001);
         assert!(!animal.reachable(&game, &players[&Uuid::nil()]));
         for x in -8..=8 {
             for y in 4..=5 {
@@ -377,6 +378,7 @@ fn natural_herds_respect_daylight_player_distance_and_toggle() -> anyhow::Result
     let mut game = setup()?;
     let players = game.players.lock().unwrap();
     let mut animals = BTreeMap::new();
+    game.settings.spawn_monsters = false;
     for (enabled, time, spawn) in [
         (false, 1000, false),
         (true, 15000, false),
@@ -564,6 +566,7 @@ fn herds_cannot_jump_fences_but_can_exit_through_a_gap() -> anyhow::Result<()> {
         (Species::Cow, "wheat"),
         (Species::Sheep, "wheat"),
         (Species::Pig, "carrot"),
+        (Species::Chicken, "wheat_seeds"),
     ] {
         let game = setup()?;
         game.targeted(None, "give", &format!("Alice {bait}"));
@@ -583,7 +586,7 @@ fn herds_cannot_jump_fences_but_can_exit_through_a_gap() -> anyhow::Result<()> {
             for _ in 0..80 {
                 a.step(&game, &players);
                 assert_eq!(a.position[1], 4.);
-                assert!(a.position[2] >= 3. + 0.45 * a.scale() - 0.001);
+                assert!(a.position[2] >= 3. + kind.radius() * a.scale() - 0.001);
             }
             // The only exit faces away from the player. A greedy first
             // step toward the target gets stuck inside this enclosure.
@@ -693,5 +696,24 @@ fn fences_cannot_be_placed_through_an_animal_above_the_block() -> anyhow::Result
     game.summon(None, "pig 0.5 5 2.5").unwrap();
     assert!(!game.animals.occupies([0, 4, 2], DIRT));
     assert!(game.animals.occupies([0, 4, 2], fence()));
+    Ok(())
+}
+
+#[test]
+fn chickens_lay_eggs_and_hatch_as_babies() -> anyhow::Result<()> {
+    let g = setup()?;
+    g.summon(None, "chicken 1 4 1").unwrap();
+    g.hatch([2.5, 4., 1.5]);
+    {
+        let mut animals = g.animals.actors.lock().unwrap();
+        assert_eq!(animals.len(), 2);
+        for a in animals.values_mut() {
+            a.lay_in = 1;
+        }
+    }
+    g.tick_entities();
+    let animals = g.animals.actors.lock().unwrap();
+    assert!(animals.values().any(|a| a.baby() && a.lay_in == 1));
+    assert!(animals.values().any(|a| !a.baby() && a.lay_in >= 6000));
     Ok(())
 }

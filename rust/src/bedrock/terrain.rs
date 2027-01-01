@@ -42,7 +42,7 @@ pub(super) struct BlockChange {
 impl BlockChange {
     pub fn append(self, out: &mut Vec<Packet>) {
         out.push(block_update(self.pos, self.after));
-        if self.after == AIR {
+        if self.after == AIR && super::fluids::liquid(self.before).is_none() {
             // LevelEvent::PARTICLE_DESTROY plays both the material sound
             // and the debris effect. A separate break sound would double it.
             out.push(super::world_event::level_event(
@@ -186,7 +186,7 @@ impl Terrain {
         let coord = coords(pos);
         let mut containers = self.containers.lock().unwrap();
         let chunk = containers.entry(coord).or_default();
-        let value = if contents.empty() {
+        let value = if contents.empty() && contents.1.idle() {
             chunk.remove(&pos);
             if chunk.is_empty() {
                 containers.remove(&coord);
@@ -201,7 +201,9 @@ impl Terrain {
     }
 
     pub(super) fn dependent(&self, pos: Pos, id: i32) -> Option<(Pos, i32)> {
-        if let Some(pair) = super::states::door_partner(pos, id) {
+        if let Some(pair) =
+            super::states::piston_pair(pos, id).or_else(|| super::states::door_partner(pos, id))
+        {
             return (self.get(pair.0) == pair.1).then_some(pair);
         }
         let above = [pos[0], pos[1] + 1, pos[2]];
@@ -257,6 +259,18 @@ impl Terrain {
         }
     }
 
+    // Keep the inventory attached while switching lit states or bottle bits.
+    pub(super) fn machine_state(
+        &self,
+        pos: Pos,
+        old: i32,
+        new: i32,
+        items: &Arc<Contents>,
+    ) -> bool {
+        Container::machine(old).is_some()
+            && Container::machine(old) == Container::machine(new)
+            && self.edit(&[(pos, old, new)], Some((items, items)))
+    }
     fn edit(
         &self,
         edits: &[(Pos, i32, i32)],
@@ -280,6 +294,9 @@ impl Terrain {
             self.set_container(edits[0].0, after.clone());
         }
         for &(pos, expected, new) in edits {
+            if storage.is_none() && Container::machine(expected).is_some() {
+                self.set_container(pos, EMPTY.clone());
+            }
             let coord = coords(pos);
             let sy = pos[1] >> 4;
             let chunk = chunks.entry(coord).or_default();
@@ -307,7 +324,38 @@ impl Terrain {
                 before: expected,
                 after: new,
             });
-            self.ticking.lock().unwrap().track(pos, new);
+            let mut ticks = self.ticking.lock().unwrap();
+            ticks.track(pos, new);
+            // A stepped dust connection spans two axes. Wake both levels
+            // on signal changes and when removing a segment at either end.
+            if [expected, new]
+                .iter()
+                .any(|&id| super::states::name(id) == Some("redstone_wire"))
+            {
+                for &[x, y, z] in &super::fluids::adjacent(pos)[2..] {
+                    for at in [[x, y - 1, z], [x, y + 1, z]] {
+                        let id = self.lookup(chunks.get(&coords(at)), at);
+                        if super::states::name(id) == Some("redstone_wire") {
+                            ticks.wake(at, id);
+                        }
+                    }
+                }
+            }
+            for p in super::fluids::adjacent(pos) {
+                let neighbor = self.lookup(chunks.get(&coords(p)), p);
+                ticks.neighbor(p, neighbor, pos);
+                if ticks.feeds_support(pos, p, expected, new) {
+                    for other in super::fluids::adjacent(p) {
+                        let id = self.lookup(chunks.get(&coords(other)), other);
+                        if matches!(
+                            super::states::name(id),
+                            Some("redstone_torch" | "unlit_redstone_torch")
+                        ) {
+                            ticks.wake(other, id);
+                        }
+                    }
+                }
+            }
         }
         true
     }

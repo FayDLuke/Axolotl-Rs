@@ -186,8 +186,7 @@ impl Slot {
         match (self.container, self.slot) {
             (12 | 29, 0..=35) | (28, 0..=8) => Ok(self.slot as usize),
             (59, 0) => Ok(CURSOR),
-            (7, 0..=26) if container.is_some() => Ok(PERSONAL + self.slot as usize),
-            (30, 0..=26) if container == Some(Container::Shulker) => {
+            (ui, slot) if container.is_some_and(|kind| kind.slot(ui, slot)) => {
                 Ok(PERSONAL + self.slot as usize)
             }
             (13, _) if container.is_some() => anyhow::bail!("crafting grid not open"),
@@ -291,7 +290,7 @@ impl Window {
         match self {
             Self::Main => 255, // WindowTypes::INVENTORY (-1 on the wire)
             Self::Workbench(_) => 1,
-            Self::Storage(..) => 0,
+            Self::Storage(_, kind) => kind.window(),
         }
     }
 }
@@ -325,6 +324,19 @@ impl Default for Inventory {
 }
 type Changes = BTreeMap<u8, BTreeMap<u8, usize>>;
 impl Inventory {
+    pub(super) fn take_arrow(&mut self, infinity: bool) -> bool {
+        let Some(i) = std::iter::once(OFFHAND).chain(0..MAIN).find(|&i| {
+            let s = &self.slots[i];
+            s.count > 0 && s.item.identifier() == Some("arrow") && s.item.meta == 0
+        }) else {
+            return false;
+        };
+        if !infinity {
+            self.slots[i].remove(1).unwrap();
+            self.slots[i].request = 0;
+        }
+        true
+    }
     // Call only after placement succeeds, while holding the same player lock
     // used to validate the selected slot.
     pub(super) fn consume_held(&mut self) {
@@ -544,8 +556,15 @@ impl Inventory {
             if !changed[index] {
                 continue;
             }
-            if index >= PERSONAL && container == Some(Container::Shulker) {
-                ensure!(!slot.item.is_shulker(), "nested shulker box");
+            if index >= PERSONAL && slot.count > 0 {
+                let old = &self.slots[index];
+                ensure!(
+                    container.is_some_and(|kind| kind.accepts(index - PERSONAL, slot.item))
+                        || (slot.item == old.item
+                            && slot.count <= old.count
+                            && slot.packed == old.packed),
+                    "invalid container input"
+                );
             }
             ensure!(slot.fits(index), "item in wrong equipment slot");
             slot.request = req.id;

@@ -77,3 +77,11 @@ for label, table in [("blocks", blocks), ("compost", compost)]:
     lines = [f'  "{key}": {json.dumps(value)}' for key, value in sorted(table.items())]
     (output / f"pnx_{label}.json").write_text("{\n" + ",\n".join(lines) + "\n}\n")
     print(label, len(table))
+
+fuel = {}
+for source, key, duration in re.findall(r'register0\((ItemID|BlockID)\.(\w+), (\d+)\)',
+                                        (src / "registry/FuelRegistry.java").read_text()):
+    name = (items if source == "ItemID" else ids).get(key)
+    if name and "minecraft:" + name in vanilla:
+        fuel[name] = int(duration)
+(output / "pnx_fuel.json").write_text(json.dumps(fuel, sort_keys=True) + "\n")

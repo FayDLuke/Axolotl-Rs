@@ -1,4 +1,4 @@
-//! Steering and physics for the three passive species. See navigation.rs for routes.
+//! Steering and physics for living mobs. See navigation.rs for routes.
 use super::{roll, Animal, Game, GameMode, HashMap, Point, Slot, Species};
 use crate::bedrock::{
     world::{AIR, GRASS_BLOCK},
@@ -17,7 +17,8 @@ pub(super) struct Motion {
     impulse: f32,
     panic: u8,
     decision: u8,
-    speed: f32,
+    pub(super) speed: f32,
+    pub(super) attack_delay: u8,
     quiet: u16,
 }
 
@@ -51,7 +52,7 @@ impl Animal {
         if x.abs() > 30_000_000. || z.abs() > 30_000_000. || y < -64. || top > 320. {
             return false;
         }
-        let half = 0.45 * self.scale();
+        let half = self.species.radius() * self.scale();
         let blocks = |v: f32| (v - half).floor() as i32..=(v + half - 0.0001).floor() as i32;
         for bx in blocks(x) {
             for bz in blocks(z) {
@@ -185,6 +186,9 @@ impl Animal {
         }
 
         self.motion.falling = (self.motion.falling - 0.08).max(-0.9);
+        if self.species == Species::Chicken {
+            self.motion.falling = self.motion.falling.max(-0.12);
+        }
         let next = [x, y + self.motion.falling, z];
         if next[1] < -64. || self.clear(terrain, next) {
             self.motion.descent += (y - next[1]).max(0.);
@@ -202,7 +206,7 @@ impl Animal {
                 self.position[1] = landing;
                 let damage = (self.motion.descent + y - landing - 3.0001).ceil();
                 self.motion.descent = 0.;
-                if damage > 0. {
+                if damage > 0. && self.species != Species::Chicken {
                     self.damage(game, damage, 0);
                     if self.dying != 0 {
                         return;
@@ -212,7 +216,11 @@ impl Animal {
             self.motion.falling = 0.;
         }
 
-        if let Some((yaw, speed)) = self.seat.drive {
+        if self.species.hostile() {
+            if let Some([a, _, c]) = self.motion.goal {
+                self.yaw = (x - a).atan2(c - z).to_degrees();
+            }
+        } else if let Some((yaw, speed)) = self.seat.drive {
             self.motion.goal = None;
             self.yaw = yaw;
             self.motion.speed = speed;
@@ -233,7 +241,8 @@ impl Animal {
             self.motion.speed = match self.species {
                 Species::Sheep => 0.16,
                 Species::Cow => 0.14,
-                Species::Pig => 0.12,
+                Species::Pig | Species::Chicken => 0.12,
+                _ => 0.,
             };
         } else if self.motion.grazing > 0 {
             self.motion.grazing -= 1;
@@ -313,7 +322,7 @@ pub(super) fn separate(animals: &mut super::BTreeMap<u32, Animal>, terrain: &Ter
     let bodies: Vec<_> = animals
         .iter()
         .filter(|(_, a)| a.dying == 0 && a.motion.active)
-        .map(|(&id, a)| (id, a.position, a.height(), 0.45 * a.scale()))
+        .map(|(&id, a)| (id, a.position, a.height(), a.species.radius() * a.scale()))
         .collect();
     for &(id, [x, y, z], height, radius) in &bodies {
         let a = animals.get_mut(&id).unwrap();
