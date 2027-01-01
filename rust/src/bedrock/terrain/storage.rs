@@ -405,18 +405,27 @@ impl Terrain {
         let Some(storage) = storage.as_mut() else {
             return Ok(0);
         };
-        let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
-        let result = (|| -> Result<()> {
-            for coords in &dirty {
-                let (snapshot, boxes) = {
-                    let chunks = self.chunks.lock().unwrap();
-                    let boxes = self.containers.lock().unwrap();
+        // Capture both halves of a cross-chunk transaction at one point
+        // in time. Release all world locks before touching LevelDB.
+        let (dirty, snapshots) = {
+            let chunks = self.chunks.lock().unwrap();
+            let boxes = self.containers.lock().unwrap();
+            let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
+            let snapshots = dirty
+                .iter()
+                .map(|coords| {
                     (
+                        *coords,
                         chunks.get(coords).cloned().unwrap_or_default(),
                         boxes.get(coords).cloned().unwrap_or_default(),
                     )
-                };
-                storage.write(*coords, &snapshot, boxes)?;
+                })
+                .collect::<Vec<_>>();
+            (dirty, snapshots)
+        };
+        let result = (|| -> Result<()> {
+            for (coords, snapshot, boxes) in snapshots {
+                storage.write(coords, &snapshot, boxes)?;
             }
             if !dirty.is_empty() {
                 storage.db.flush()?

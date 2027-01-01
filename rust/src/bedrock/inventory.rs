@@ -4,6 +4,8 @@ mod commands;
 pub(super) mod containers;
 use containers::{Container, Contents, CAPACITY};
 mod crafting;
+mod stations;
+pub(super) use stations::Station;
 mod enchant;
 mod equipment;
 mod pick;
@@ -25,7 +27,7 @@ const OFFHAND: usize = ARMOR + 4;
 const GRID: usize = OFFHAND + 1;
 // Slots after PERSONAL are a session-local view, never owned by the player.
 const PERSONAL: usize = GRID + 9;
-const SIZE: usize = PERSONAL + CAPACITY;
+const SIZE: usize = PERSONAL + 2 * CAPACITY;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -203,6 +205,7 @@ impl Slot {
 enum Action {
     Create(u32),
     Craft(u32, u8, bool),
+    Grind,
     Consume(u8, Slot),
     Result(u8),
     Prediction,
@@ -249,6 +252,12 @@ impl Request {
                     crafting::predictions(r, false)?;
                     action
                 }
+                (14, 16) => {
+                    r.take(4)?; // The grindstone recipe and XP are computed by the server.
+                    ensure!(r.byte()? == 1, "invalid grindstone count");
+                    r.int()?;
+                    Action::Grind
+                }
                 (18, 20) => {
                     crafting::predictions(r, true)?;
                     Action::Prediction
@@ -282,7 +291,9 @@ impl Request {
 enum Window {
     Main,
     Workbench(super::Pos),
+    Station(super::Pos, Station),
     Storage(super::Pos, Container),
+    Double(super::Pos, super::Pos),
 }
 
 impl Window {
@@ -290,7 +301,9 @@ impl Window {
         match self {
             Self::Main => 255, // WindowTypes::INVENTORY (-1 on the wire)
             Self::Workbench(_) => 1,
+            Self::Station(_, s) => s.window(),
             Self::Storage(_, kind) => kind.window(),
+            Self::Double(..) => 0,
         }
     }
 }
@@ -300,6 +313,7 @@ pub struct Inventory {
     slots: [Stack; SIZE],
     ender: std::sync::Arc<Contents>,
     viewed: Option<std::sync::Arc<Contents>>,
+    second: Option<std::sync::Arc<Contents>>,
     selected: u8,
     next_id: i32,
     open: Option<Window>,
@@ -313,6 +327,7 @@ impl Default for Inventory {
             slots: std::array::from_fn(|_| Stack::default()),
             ender: Default::default(),
             viewed: None,
+            second: None,
             selected: 0,
             next_id: 1,
             open: None,
@@ -457,7 +472,7 @@ impl Inventory {
         req: &Request,
         creative: bool,
         capacity: usize,
-    ) -> Result<(Changes, Vec<Stack>)> {
+    ) -> Result<(Changes, Vec<Stack>, i32)> {
         let mut dropped = Vec::new();
         ensure!(req.id < 0 && req.id & 1 != 0, "invalid stack request ID");
         let container = self.container().map(|(_, kind)| kind);
@@ -469,7 +484,18 @@ impl Inventory {
         let mut updates = Changes::new();
         let mut changed = [false; SIZE];
         let mut check = |slot: Slot| -> Result<usize> {
-            let index = slot.index(self.table().is_some(), container)?;
+            let index = if let Some(s) = self.station() {
+                ensure!(slot.container != 13, "craft grid not open");
+                if let Some(i) = s.input(slot.container, slot.slot) {
+                    GRID + i
+                } else {
+                    slot.index(false, None)?
+                }
+            } else if self.second.is_some() && slot.container == 7 && slot.slot < 54 {
+                PERSONAL + slot.slot as usize
+            } else {
+                slot.index(self.table().is_some(), container)?
+            };
             let old = &self.slots[index];
             ensure!(
                 old.id == slot.expected
@@ -487,18 +513,60 @@ impl Inventory {
         };
         let mut created = None;
         let mut craft: Option<crafting::Craft> = None;
-        for action in &req.actions {
+        let mut grind = None;
+        for (ordinal, action) in req.actions.iter().enumerate() {
+            if grind.is_some() {
+                ensure!(
+                    matches!(
+                        action,
+                        Action::Prediction
+                            | Action::Consume(..)
+                            | Action::Result(0)
+                            | Action::Transfer(
+                                _,
+                                Slot {
+                                    container: 60,
+                                    slot: 50,
+                                    ..
+                                },
+                                _
+                            )
+                    ),
+                    "invalid grindstone action"
+                );
+            }
             match *action {
                 Action::Craft(id, reps, auto)
                     if container.is_none() && craft.is_none() && created.is_none() =>
                 {
-                    craft = Some(crafting::Craft::begin(
-                        id,
-                        reps,
-                        auto,
-                        &staged,
-                        self.table().is_some(),
-                    )?);
+                    craft = Some(crafting::Craft::begin(id, reps, auto, &staged, self.open)?);
+                }
+                Action::Grind if ordinal == 0 && self.station() == Some(Station::Grind) => {
+                    let (output, xp) = stations::grind(&staged[GRID..GRID + 2])?;
+                    for i in 0..2 {
+                        if staged[GRID + i].count > 0 {
+                            let index = check(Slot {
+                                container: 50 + i as u8,
+                                slot: 16 + i as u8,
+                                expected: staged[GRID + i].id,
+                            })?;
+                            staged[index].remove(1)?;
+                        }
+                    }
+                    created = Some(Stack::loose(output, 1));
+                    grind = Some((xp, [false; 2]));
+                }
+                Action::Consume(n, source) if grind.is_some() => {
+                    // PNX consumes these inputs server-side. Some clients also
+                    // send predictions. Acknowledge each at most once.
+                    let index = check(source)?;
+                    ensure!(
+                        n == 1 && (GRID..GRID + 2).contains(&index) && self.slots[index].count == 1,
+                        "bad grindstone input"
+                    );
+                    let used = &mut grind.as_mut().unwrap().1[index - GRID];
+                    ensure!(!*used, "duplicate consume");
+                    *used = true;
                 }
                 Action::Consume(n, source) => {
                     let index = check(source)?;
@@ -512,7 +580,7 @@ impl Inventory {
                         .context("no craft")?
                         .consume(index, item, n)?;
                 }
-                Action::Result(0) if craft.is_some() => {}
+                Action::Result(0) if craft.is_some() || grind.is_some() => {}
                 Action::Prediction => {}
                 Action::Create(index) if creative && craft.is_none() => {
                     let item = CATALOG
@@ -550,11 +618,23 @@ impl Inventory {
                 _ => anyhow::bail!("unavailable action"),
             }
         }
+        ensure!(
+            grind.is_none() || created.is_some_and(|s| s.count == 0),
+            "unclaimed grindstone result"
+        );
         ensure!(craft.is_none_or(|c| c.complete()), "incomplete craft");
         let mut next_id = self.next_id;
         for (index, slot) in staged.iter_mut().enumerate() {
             if !changed[index] {
                 continue;
+            }
+            if (GRID..PERSONAL).contains(&index) && slot.count > 0 {
+                if let Some(s) = self.station() {
+                    ensure!(
+                        slot.packed.is_none() && s.accepts(index - GRID, slot.item),
+                        "invalid station input"
+                    );
+                }
             }
             if index >= PERSONAL && slot.count > 0 {
                 let old = &self.slots[index];
@@ -581,7 +661,7 @@ impl Inventory {
         }
         self.slots = staged;
         self.next_id = next_id;
-        Ok((updates, dropped))
+        Ok((updates, dropped, grind.map_or(0, |v| v.0)))
     }
     fn response(
         &mut self,
@@ -590,12 +670,12 @@ impl Inventory {
         p: &mut Packet,
         drops: &mut Vec<Stack>,
         capacity: usize,
-    ) {
-        let Ok((changes, items)) = self.stage(&req, creative, capacity - drops.len()) else {
+    ) -> i32 {
+        let Ok((changes, items, xp)) = self.stage(&req, creative, capacity - drops.len()) else {
             p.raw(&[1]);
             p.int(req.id);
             p.raw(&[0]);
-            return;
+            return 0;
         };
         drops.extend(items);
         p.raw(&[0]);
@@ -613,20 +693,22 @@ impl Inventory {
                 p.int(i32::from(slot.item.damage));
             }
         }
+        xp
     }
     pub fn batch(
         &mut self,
         requests: Vec<Request>,
         creative: bool,
         capacity: usize,
-    ) -> (Packet, Vec<Stack>) {
+    ) -> (Packet, Vec<Stack>, i32) {
         let mut p = Packet::new(0x94);
         p.uint(requests.len() as u32);
         let mut drops = Vec::new();
+        let mut xp = 0;
         for req in requests {
-            self.response(req, creative, &mut p, &mut drops, capacity);
+            xp += self.response(req, creative, &mut p, &mut drops, capacity);
         }
-        (p, drops)
+        (p, drops, xp)
     }
 }
 
@@ -687,7 +769,7 @@ mod tests {
                     .map(|n| Action::Drop(n, slot(0, 1)))
                     .collect(),
             };
-            let (packet, items) = inv.batch(vec![req], false, limit);
+            let (packet, items, _) = inv.batch(vec![req], false, limit);
             assert_eq!(packet.0[3], 1);
             assert!(items.is_empty());
             assert_eq!(inv.hand().stack.count, 5);

@@ -435,8 +435,8 @@ impl Session<'_> {
         };
         let creative = self.playing() && !slot.dead && slot.mode == GameMode::Creative;
         let inv = Arc::make_mut(&mut slot.inventory);
-        let (packet, thrown) = inv.batch(requests, creative, capacity);
-        let xp = inv.commit_container(&self.game.terrain);
+        let (packet, thrown, reward) = inv.batch(requests, creative, capacity);
+        let xp = reward + inv.commit_container(&self.game.terrain);
         if xp > 0 {
             slot.pickup_xp(self.game, xp);
         }

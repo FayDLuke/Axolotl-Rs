@@ -202,12 +202,16 @@ impl Contents {
         if kind == Ender || self.empty() {
             return 0;
         }
+        let sum = self.fill_ratio(kind);
+        1 + (14. * sum).floor().min(14.) as u8
+    }
+    fn fill_ratio(&self, kind: Container) -> f64 {
         let sum: f64 = self.0[..kind.size()]
             .iter()
             .filter(|s| s.count > 0)
             .map(|s| f64::from(s.count) / f64::from(s.item.limit()))
             .sum();
-        1 + (14. * sum / kind.size() as f64).floor().min(14.) as u8
+        sum / kind.size() as f64
     }
     pub(in crate::bedrock) fn collect_drop(&mut self, stack: &Stack) -> u8 {
         let mut remaining = stack.count;
@@ -345,11 +349,9 @@ impl Terrain {
         let changed = self.container(pos).0 != contents.0;
         let result = self.set_container(pos, contents);
         if changed {
-            for near in crate::bedrock::fluids::adjacent(pos) {
-                let id = self.get(near);
-                if number(id, "output_subtract_bit").is_some() {
-                    self.ticking.lock().unwrap().wake(near, id);
-                }
+            self.notify_comparators(pos);
+            if let Some(pair) = self.chest_pair(pos) {
+                self.notify_comparators(if pos == pair[0] { pair[1] } else { pair[0] });
             }
         }
         let id = self.get(pos);
@@ -357,6 +359,24 @@ impl Terrain {
             self.ticking.lock().unwrap().wake(pos, id);
         }
         result
+    }
+    pub(in crate::bedrock) fn signal_from_inventory(&self, pos: Pos, kind: Container) -> u8 {
+        if let Some([a, b]) = self.chest_pair(pos) {
+            let sum = self.container(a).fill_ratio(kind) + self.container(b).fill_ratio(kind);
+            if sum == 0. {
+                return 0;
+            }
+            return 1 + (7. * sum).floor().min(14.) as u8;
+        }
+        self.container(pos).fullness(kind)
+    }
+    pub(in crate::bedrock) fn notify_comparators(&self, pos: Pos) {
+        for near in crate::bedrock::fluids::adjacent(pos) {
+            let id = self.get(near);
+            if number(id, "output_subtract_bit").is_some() {
+                self.ticking.lock().unwrap().wake(near, id);
+            }
+        }
     }
 
     // Called under the same player lock as Inventory::commit_container.
@@ -367,6 +387,23 @@ impl Terrain {
         let Some(target) = Container::at(self.get(to)).filter(|k| *k != Ender) else {
             return false;
         };
+        let sources = self.chest_pair(from);
+        let targets = self.chest_pair(to);
+        if from == to || sources.is_some_and(|pair| pair.contains(&to)) {
+            return false;
+        }
+        let halves =
+            |pair: Option<[Pos; 2]>, pos| pair.map_or([Some(pos), None], |ab| ab.map(Some));
+        for a in halves(sources, from).into_iter().flatten() {
+            for b in halves(targets, to).into_iter().flatten() {
+                if self.pipe_between(a, source, b, target) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn pipe_between(&self, from: Pos, source: Container, to: Pos, target: Container) -> bool {
         let mut input = self.container(from);
         let mut output = self.container(to);
         for i in 0..source.size() {
@@ -809,5 +846,34 @@ mod tests {
         assert_eq!(inv.commit_container(w), 0);
         assert_eq!(w.container(pos).1.xp_tenths, 0);
         Ok(())
+    }
+
+    #[test]
+    fn hopper_uses_both_halves_of_double_chest() {
+        let g = game();
+        let w = &g.terrain;
+        let id = set(
+            states::first("chest").unwrap(),
+            "minecraft:cardinal_direction",
+            "north",
+        )
+        .unwrap();
+        let a = [0, 4, 0];
+        let b = [1, 4, 0];
+        let h = [0, 5, 0];
+        w.change(a, AIR, id);
+        w.change(b, AIR, id);
+        let mut full = Contents::default();
+        full.0
+            .fill(Stack::loose(Item::by_name("stone").unwrap(), 64));
+        w.publish(a, Arc::new(full));
+        assert_eq!(w.signal_from_inventory(b, Chest), 8);
+        place(&g, h, "hopper", &[(0, "diamond")]);
+        assert!(w.pipe(h, a));
+        assert_eq!(w.container(b).0[0].item.identifier(), Some("diamond"));
+        w.publish(a, EMPTY.clone());
+        assert!(w.pipe(a, h));
+        assert_eq!(w.container(h).0[0].item.identifier(), Some("diamond"));
+        assert!(w.container(b).empty());
     }
 }

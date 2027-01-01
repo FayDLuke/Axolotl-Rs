@@ -6,6 +6,7 @@ use crate::config::GameMode;
 use anyhow::{ensure, Context, Result};
 use std::sync::{Arc, LazyLock};
 
+pub(in crate::bedrock) mod chests;
 mod machines;
 pub(in crate::bedrock) use machines::Progress;
 pub(super) const CAPACITY: usize = 27;
@@ -51,6 +52,13 @@ impl Container {
 
     pub(in crate::bedrock) fn accessible(self, terrain: &Terrain, [x, y, z]: Pos) -> bool {
         // Placed shulkers currently face up. The flat world treats solid blocks as cubes.
+        if self == Self::Chest && y < 319 {
+            if let Some(pair) = terrain.chest_pair([x, y, z]) {
+                return pair
+                    .into_iter()
+                    .all(|[a, b, c]| terrain.get([a, b + 1, c]) == AIR);
+            }
+        }
         !matches!(self, Self::Chest | Self::Ender | Self::Shulker)
             || y == 319
             || terrain.get([x, y + 1, z]) == AIR
@@ -130,11 +138,13 @@ impl Inventory {
     pub(in crate::bedrock) fn container(&self) -> Option<(Pos, Container)> {
         match self.open {
             Some(Window::Storage(pos, kind)) => Some((pos, kind)),
+            Some(Window::Double(a, _)) => Some((a, Container::Chest)),
             _ => None,
         }
     }
     pub(super) fn forget_container(&mut self) {
         self.viewed = None;
+        self.second = None;
         self.slots[PERSONAL..].fill(Stack::default());
     }
     pub(in crate::bedrock) fn open_container(
@@ -145,7 +155,16 @@ impl Inventory {
         actor: u32,
         out: &mut Vec<Packet>,
     ) -> Result<()> {
-        self.request_window(Window::Storage(pos, kind), actor, out)?;
+        ensure!(kind.accessible(terrain, pos), "blocked container");
+        let window =
+            if let Some([a, b]) = terrain.chest_pair(pos).filter(|_| kind == Container::Chest) {
+                out.push(terrain.chest_update(a));
+                out.push(terrain.chest_update(b));
+                Window::Double(a, b)
+            } else {
+                Window::Storage(pos, kind)
+            };
+        self.request_window(window, actor, out)?;
         if self.container().is_some() {
             self.refresh_container(terrain, out)?;
         }
@@ -163,15 +182,24 @@ impl Inventory {
             return Ok(());
         };
         let source = self.current(terrain, pos, kind);
-        if self
-            .viewed
-            .as_ref()
-            .is_some_and(|old| Arc::ptr_eq(old, &source))
+        let other = if let Some(Window::Double(_, b)) = self.open {
+            Some(terrain.container(b))
+        } else {
+            None
+        };
+        if other == self.second
+            && self
+                .viewed
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, &source))
         {
             return Ok(());
         }
         let mut next_id = self.next_id;
-        let mut slots = source.0.clone();
+        let mut slots = source.0.to_vec();
+        if let Some(second) = &other {
+            slots.extend_from_slice(&second.0);
+        }
         for s in &mut slots {
             if s.count > 0 {
                 s.id = next_id;
@@ -179,10 +207,18 @@ impl Inventory {
                 next_id = next_id.checked_add(1).context("stack ID limit")?;
             }
         }
-        self.slots[PERSONAL..].clone_from_slice(&slots);
+        self.slots[PERSONAL..PERSONAL + slots.len()].clone_from_slice(&slots);
+        self.second = other;
         self.next_id = next_id;
         self.viewed = Some(source);
-        out.push(self.contents(self.window, kind.size()));
+        out.push(self.contents(
+            self.window,
+            if self.second.is_some() {
+                54
+            } else {
+                kind.size()
+            },
+        ));
         Ok(())
     }
 
@@ -194,6 +230,27 @@ impl Inventory {
         };
         let Some(old) = &self.viewed else { return 0 };
         let slots = &self.slots[PERSONAL..];
+        if let (Some(Window::Double(a, b)), Some(second)) = (self.open, &self.second) {
+            let build = |part: &[Stack]| {
+                Arc::new(Contents(
+                    std::array::from_fn(|i| Stack {
+                        item: part[i].item,
+                        count: part[i].count,
+                        packed: part[i].packed.clone(),
+                        ..Stack::default()
+                    }),
+                    Progress::default(),
+                ))
+            };
+            let first = build(slots);
+            let last = build(&slots[CAPACITY..]);
+            if first.0 != old.0 || last.0 != second.0 {
+                let [first, last] = terrain.publish_pair([a, b], [first, last]);
+                self.viewed = Some(first);
+                self.second = Some(last);
+            }
+            return 0;
+        }
         if slots
             .iter()
             .zip(&old.0)
@@ -240,7 +297,14 @@ impl Slot {
         let Some((pos, kind)) = self.inventory.container() else {
             return;
         };
+        let pair_changed = kind == Container::Chest
+            && terrain.chest_pair(pos)
+                != match self.inventory.open {
+                    Some(Window::Double(a, b)) => Some([a, b]),
+                    _ => None,
+                };
         if self.dead
+            || pair_changed
             || self.mode == GameMode::Spectator
             || !self.pose.reaches(pos, 8.)
             || Container::at(terrain.get(pos)) != Some(kind)
@@ -253,11 +317,13 @@ impl Slot {
             let _ = self.inbox.lock().unwrap().deliver(close, false);
         } else {
             let current = self.inventory.current(terrain, pos, kind);
-            if self
-                .inventory
-                .viewed
-                .as_ref()
-                .is_some_and(|old| !Arc::ptr_eq(old, &current) && old.0 != current.0)
+            let stale_second = matches!(self.inventory.open,Some(Window::Double(_,b)) if self.inventory.second.as_ref().is_some_and(|old|old.0!=terrain.container(b).0));
+            if stale_second
+                || self
+                    .inventory
+                    .viewed
+                    .as_ref()
+                    .is_some_and(|old| !Arc::ptr_eq(old, &current) && old.0 != current.0)
             {
                 Arc::make_mut(&mut self.inventory).forget_container();
             }
@@ -280,16 +346,33 @@ impl Slot {
 
 impl crate::bedrock::Game {
     pub(in crate::bedrock) fn tick_lids<'a>(&self, players: impl Iterator<Item = &'a Slot>) {
+        let mut trapped = std::collections::HashMap::new();
         let current: std::collections::HashMap<_, _> = players
             .filter(|slot| slot.active && !slot.dead)
-            .filter_map(|slot| slot.inventory.container())
+            .flat_map(|slot| {
+                let second = if let Some(Window::Double(_, b)) = slot.inventory.open {
+                    Some((b, Container::Chest))
+                } else {
+                    None
+                };
+                slot.inventory.container().into_iter().chain(second)
+            })
             .filter(|(_, kind)| {
                 matches!(
                     kind,
                     Container::Chest | Container::Ender | Container::Shulker
                 )
             })
+            .inspect(|&(pos, kind)| {
+                if kind == Container::Chest
+                    && crate::bedrock::states::name(self.terrain.get(pos)) == Some("trapped_chest")
+                {
+                    let count = trapped.entry(pos).or_insert(0u8);
+                    *count = (*count + 1).min(15);
+                }
+            })
             .collect();
+        self.terrain.trapped_power(trapped);
         let mut previous = self.open_lids.lock().unwrap();
         for (&pos, &kind) in previous.iter() {
             if current.get(&pos) != Some(&kind) {
@@ -519,7 +602,7 @@ mod tests {
                 id: -3,
                 actions: vec![Action::Drop(1, source)],
             };
-            let (_, drops) = inv.stage(&req, false, 1)?;
+            let (_, drops, _) = inv.stage(&req, false, 1)?;
             assert_eq!(drops, vec![stack.clone()]);
             assert_eq!(inv.hand().stack.count, 0);
             inv.collect_stack(&drops[0]).unwrap();

@@ -18,6 +18,7 @@ pub(super) struct Ticks {
     clock: u64,
     powered: HashSet<Pos>,
     analog: HashMap<Pos, u8>,
+    trapped: HashMap<Pos, u8>,
     deadlines: HashMap<Pos, u64>,
     queue: BTreeMap<(u64, Pos), i32>,
 }
@@ -54,6 +55,33 @@ pub(super) fn grow(id: i32, amount: u8) -> Option<i32> {
         return (flower != 0).then_some(flower as i32);
     }
     set(id, key, next)
+}
+impl Terrain {
+    // Viewer counts are session-local. Reevaluate adjacent circuits only
+    // when a chest's actual output changes, including its last viewer leaving.
+    pub(super) fn trapped_power(&self, counts: HashMap<Pos, u8>) {
+        let old = {
+            let mut ticks = self.ticking.lock().unwrap();
+            if ticks.trapped == counts {
+                return;
+            }
+            std::mem::replace(&mut ticks.trapped, counts.clone())
+        };
+        let changed = old
+            .keys()
+            .chain(counts.keys())
+            .copied()
+            .collect::<HashSet<_>>();
+        for pos in changed {
+            if old.get(&pos) == counts.get(&pos) {
+                continue;
+            }
+            for p in super::fluids::adjacent(pos) {
+                let id = self.get(p);
+                self.ticking.lock().unwrap().wake(p, id);
+            }
+        }
+    }
 }
 impl Ticks {
     #[cfg(test)]

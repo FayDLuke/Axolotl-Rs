@@ -601,7 +601,10 @@ impl<'a> Session<'a> {
     fn flush_changes(&mut self, output: &mut Vec<Packet>) {
         for _ in 0..256 {
             match self.updates.try_recv() {
-                Ok(change) if self.view.contains(change.pos) => change.append(output),
+                Ok(change) if self.view.contains(change.pos) => {
+                    change.append(output);
+                    change.append_chests(&self.game.terrain, output);
+                }
                 Ok(_) => {}
                 Err(broadcast::error::TryRecvError::Lagged(_)) => {
                     self.view.refresh();

@@ -148,6 +148,24 @@ pub(super) fn orient(id: i32, face: u8, hit_y: f32, yaw: f32) -> i32 {
         return set(id, "lever_direction", direction).unwrap_or(id);
     }
     match name(id) {
+        Some("grindstone") => {
+            let (attachment, dir) = match face {
+                0 => ("hanging", (quarter + 2) % 4),
+                1 => ("standing", (quarter + 2) % 4),
+                _ => ("side", [0, 0, 2, 0, 1, 3][face as usize]),
+            };
+            return set(id, "attachment", attachment)
+                .and_then(|v| set(v, "direction", dir))
+                .unwrap_or(id);
+        }
+        Some(n) if n.ends_with("chest") || n == "stonecutter_block" => {
+            return set(
+                id,
+                "minecraft:cardinal_direction",
+                ["north", "east", "south", "west"][quarter],
+            )
+            .unwrap_or(id)
+        }
         Some("hopper") => {
             return set(id, "facing_direction", [0, 0, 3, 2, 5, 4][face as usize]).unwrap_or(id)
         }
