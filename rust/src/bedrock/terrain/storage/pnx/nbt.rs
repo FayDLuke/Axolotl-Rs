@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Hash, PartialEq, Eq)]
 pub(super) struct State<'a>(&'a str, Fields<'a>);
 impl State<'_> {
+    pub(super) fn open(&self) -> bool {
+        matches!(self.1.get("open_bit"), Some((1, [1])))
+    }
     pub(super) fn name(&self) -> &str {
         self.0
     }

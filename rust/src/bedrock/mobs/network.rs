@@ -9,17 +9,16 @@ pub(in crate::bedrock) struct Visible(HashMap<u32, Snapshot>, HashMap<super::Pos
 #[derive(Clone, Copy)]
 struct Snapshot {
     species: Species,
-    climbing: bool,
+    flags: u64,
+    aim: Option<u32>,
+    velocity: Point,
     armor: u8,
     position: Point,
     rotation: [u8; 3],
     hit_id: u32,
     grounded: bool,
     health: f32,
-    burning: bool,
     fuse: u8,
-    sheared: bool,
-    saddled: bool,
     rider: Option<u32>,
     holder: Option<u32>,
     color: u8,
@@ -32,7 +31,9 @@ impl Animal {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             species: self.species,
-            climbing: self.motion.climbing,
+            flags: self.flags(),
+            aim: self.motion.draw.map(|(id, _)| id),
+            velocity: self.motion.velocity,
             armor: self.traits.gear.mask(),
             position: self.position,
             rotation: [
@@ -44,10 +45,7 @@ impl Animal {
             hit_id: self.motion.steering.hit_id,
             grounded: self.motion.grounded,
             health: self.health,
-            burning: self.fire > 0,
             fuse: self.fuse,
-            sheared: self.sheared,
-            saddled: self.saddled,
             holder: self.holder,
             rider: self.seat.rider.map(|(_, actor)| actor),
             color: self.color,
@@ -58,15 +56,14 @@ impl Animal {
         }
     }
 
-    fn metadata(&self, p: &mut Packet, reset_lead: bool) {
-        let sheep = self.species == Species::Sheep;
-        p.uint(
-            4 + u32::from(self.species == Species::Creeper)
-                + u32::from(sheep)
-                + u32::from(reset_lead || self.holder.is_some()),
-        );
-        p.raw(&[0, 7, 7]); // FLAGS, duplicated type tag
-        let flags = u64::from(self.fire > 0)
+    fn flags(&self) -> u64 {
+        let [dx, _, dz] = self.motion.velocity;
+        let converting = match self.species {
+            Species::Zombie | Species::Husk => self.traits.conversion >= 600,
+            Species::Drowned => self.traits.conversion >= 140,
+            _ => false,
+        };
+        u64::from(self.fire > 0)
             | (u64::from(self.fuse > 0) << 10)
             | (u64::from(self.species.spider()) << 19)
             | (u64::from(self.motion.climbing) << 18)
@@ -77,8 +74,30 @@ impl Animal {
             | (u64::from(self.sheared) << 31)
             | (u64::from(self.baby()) << 11)
             | (u64::from(self.saddled) << 8)
-            | (u64::from(self.life.love > 0) << 7);
-        p.ulong(flags << 1);
+            | (u64::from(self.life.love > 0) << 7)
+            | (u64::from(converting) << 12)
+            | (u64::from(dx.abs() + dz.abs() > 0.001) << 34)
+            | (u64::from(self.motion.contact.submerged && !self.motion.grounded) << 57)
+    }
+
+    fn metadata(&self, p: &mut Packet, reset_lead: bool) {
+        let ranged = self.species.archer() || self.trident;
+        let sheep = self.species == Species::Sheep;
+        p.uint(
+            4 + 2 * u32::from(ranged)
+                + u32::from(self.species == Species::Creeper)
+                + u32::from(sheep)
+                + u32::from(reset_lead || self.holder.is_some()),
+        );
+        p.raw(&[0, 7, 7]); // FLAGS, duplicated type tag
+        p.ulong(self.flags() << 1);
+        if ranged {
+            // TARGET_EID and FLAGS2. Reset both on release or interrupted draw.
+            p.raw(&[6, 7, 7]);
+            p.ulong(self.motion.draw.map_or(0, |(id, _)| u64::from(id) << 1));
+            p.raw(&[92, 7, 7]);
+            p.ulong(u64::from(self.motion.draw.is_some()) << (88 - 64 + 1));
+        }
         if sheep {
             p.raw(&[3, 0, 0, self.color]);
         }
@@ -122,7 +141,9 @@ impl Animal {
         for f in self.position {
             p.float(f);
         }
-        p.raw(&[0; 12]); // motion
+        for component in self.motion.velocity {
+            p.float(component);
+        }
         p.float(self.motion.steering.pitch);
         p.float(self.yaw);
         p.float(self.yaw + self.motion.steering.neck);
@@ -244,14 +265,40 @@ impl Visible {
             if a.dying > 0 {
                 continue;
             }
-            if old.hit_id != now.hit_id {
+            // Keep impulse packets distinct from walking. Supply the horizontal
+            // velocity when a walk starts, stops or changes direction/speed.
+            let hit = old.hit_id != now.hit_id;
+            if !hit
+                && old.grounded
+                && !now.grounded
+                && a.motion.falling > 0.
+                && a.motion.contact.kind.is_none()
+                && !a.motion.climbing
+            {
+                out.push(event(id, 1)); // JUMP
+            }
+            let velocity = if hit {
+                a.motion.steering.hit_velocity
+            } else {
+                now.velocity
+            };
+            let walking = now.grounded && old.grounded && a.motion.contact.kind.is_none();
+            let changed = [0, 2]
+                .into_iter()
+                .any(|i| (old.velocity[i] - velocity[i]).abs() > 0.015);
+            let moving_changed = (old.flags ^ now.flags) & (1 << 34) != 0;
+            if hit || (walking && (moving_changed || changed)) {
                 let mut p = Packet::new(0x28); // SetActorMotion
                 p.uint(id);
-                for component in a.motion.steering.hit_velocity {
+                for component in velocity {
                     p.float(component);
                 }
                 p.uint(0);
                 out.push(p);
+            } else if walking {
+                // Compare gradual turns and acceleration against the last
+                // velocity the viewer received, not just the preceding tick.
+                self.0.get_mut(&id).unwrap().velocity = old.velocity;
             }
             if !old.grazing && now.grazing {
                 out.push(event(id, 10));
@@ -265,15 +312,11 @@ impl Visible {
             if old.baby && !now.baby {
                 out.push(event(id, 76));
             }
-            if old.climbing != now.climbing
+            if old.flags != now.flags
+                || old.aim != now.aim
                 || old.holder != now.holder
                 || (old.fuse != now.fuse && (old.fuse == 0 || now.fuse % 5 == 0))
-                || old.burning != now.burning
-                || old.sheared != now.sheared
                 || old.color != now.color
-                || old.baby != now.baby
-                || old.saddled != now.saddled
-                || (old.love == 0) != (now.love == 0)
             {
                 let mut p = Packet::new(0x27);
                 p.uint(id);

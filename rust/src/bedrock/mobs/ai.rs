@@ -31,6 +31,10 @@ pub(super) struct Motion {
     pub(super) decision: u8,
     pub(super) speed: f32,
     pub(super) attack_delay: u8,
+    // Target actor and uninterrupted ticks spent drawing a bow or trident.
+    pub(super) draw: Option<(u32, u8)>,
+    pub(super) velocity: Point,
+    stride: f32,
     quiet: u16,
 }
 
@@ -67,22 +71,24 @@ impl Animal {
         }
         let half = self.radius();
         let blocks = |v: f32| (v - half).floor() as i32..=(v + half - 0.0001).floor() as i32;
-        for bx in blocks(x) {
-            for bz in blocks(z) {
-                // Fences and walls extend half a block above their own cell.
-                if y - y.floor() < 0.5
-                    && super::navigation::tall(terrain.get([bx, y.floor() as i32 - 1, bz]))
-                {
-                    return false;
-                }
-                for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
-                    if !super::liquid::passable(terrain.get([bx, by, bz])) {
+        terrain.read_blocks(|get| {
+            for bx in blocks(x) {
+                for bz in blocks(z) {
+                    // Fences and walls extend half a block above their own cell.
+                    if y - y.floor() < 0.5
+                        && super::collision::tall(get([bx, y.floor() as i32 - 1, bz]))
+                    {
                         return false;
+                    }
+                    for by in y.floor() as i32..=(top - 0.0001).floor() as i32 {
+                        if !super::collision::passable(get([bx, by, bz])) {
+                            return false;
+                        }
                     }
                 }
             }
-        }
-        true
+            true
+        })
     }
 
     fn grass(&self, terrain: &Terrain) -> Option<(super::Pos, i32, i32)> {
@@ -184,6 +190,36 @@ impl Animal {
         })
     }
 
+    // Measure actual displacement after collisions, not the AI's desired speed.
+    pub(super) fn record_motion(&mut self, game: &Game, before: Point) {
+        self.motion.velocity = std::array::from_fn(|i| self.position[i] - before[i]);
+        let [dx, _, dz] = self.motion.velocity;
+        let swimming = self.motion.contact.kind == Some(crate::bedrock::fluids::Fluid::Water);
+        if !swimming && (!self.motion.grounded || self.motion.contact.kind.is_some()) {
+            return;
+        }
+        let distance = dx.hypot(dz);
+        if !(0.001..=1.).contains(&distance) {
+            return;
+        }
+        self.motion.stride += distance;
+        let interval = if swimming { 1.5 } else { 1. };
+        if self.motion.stride >= interval {
+            self.motion.stride -= interval;
+            if swimming {
+                self.sound(game, "swim");
+            } else {
+                let [x, y, z] = self.block();
+                let floor = game.terrain.get([x, y - 1, z]);
+                game.emit(
+                    self.position,
+                    super::Kind::AnimalSound("step", self.species.name(), self.baby()),
+                    floor,
+                );
+            }
+        }
+    }
+
     pub(super) fn step(&mut self, game: &Game, players: &HashMap<uuid::Uuid, Slot>) {
         let [x, y, z] = self.position;
         if !self.nearby(players) {
@@ -232,6 +268,14 @@ impl Animal {
                 };
                 self.motion.descent = 0.;
                 if damage > 0. && self.species != Species::Chicken {
+                    self.sound(
+                        game,
+                        if damage > 4. {
+                            "fall.big"
+                        } else {
+                            "fall.small"
+                        },
+                    );
                     self.damage(game, damage, 0);
                     if self.dying != 0 {
                         return;
@@ -241,7 +285,14 @@ impl Animal {
             self.motion.falling = 0.;
         }
 
-        self.motion.contact = self.contact(terrain);
+        let contact = self.contact(terrain);
+        if self.motion.contact.kind.is_none()
+            && contact.kind == Some(crate::bedrock::fluids::Fluid::Water)
+            && self.motion.falling < -0.1
+        {
+            self.sound(game, "splash");
+        }
+        self.motion.contact = contact;
         if self.motion.contact.kind.is_some() {
             self.motion.descent = 0.;
         }
@@ -323,6 +374,7 @@ impl Animal {
                 if let Some((pos, from, _)) = self.grass(terrain).filter(|(p, id, new)| {
                     !game.settings.mob_griefing || terrain.change(*p, *id, *new)
                 }) {
+                    self.sound(game, "eat");
                     self.sheared = false;
                     self.grow(terrain, 1200);
                     if game.settings.mob_griefing {
@@ -397,11 +449,11 @@ impl Animal {
             if self.motion.grounded
                 && self.seat.drive.is_none()
                 && (1..=4).all(|dy| {
-                    terrain.get([
+                    super::collision::empty(terrain.get([
                         target[0].floor() as i32,
                         target[1].floor() as i32 - dy,
                         target[2].floor() as i32,
-                    ]) == AIR
+                    ]))
                 })
             {
                 self.reroute(terrain);

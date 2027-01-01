@@ -11,6 +11,7 @@ pub(super) enum Kind {
     AnimalSound(&'static str, &'static str, bool),
     PlayerSound(&'static str),
     Animation(u32, u8),
+    ArmSwing(u32),
     Eating(u32),
 }
 
@@ -88,6 +89,12 @@ pub(super) fn receive(
         };
         if view.contains(position.map(|v| v.floor() as i32)) {
             out.push(match kind {
+                Kind::ArmSwing(actor) => {
+                    let mut packet = Packet::new(0x1b);
+                    packet.uint(actor);
+                    packet.raw(&[4, 0, 0]);
+                    packet
+                }
                 Kind::Eating(actor) => {
                     let mut packet = Packet::new(0x1b);
                     packet.uint(actor);

@@ -2,11 +2,7 @@
 use super::{
     roll, spawning, Animal, BTreeMap, Game, GameMode, HashMap, Ordering, Pos, Slot, Species, LIMIT,
 };
-use crate::bedrock::{
-    environment::Environment,
-    wire::Packet,
-    world::{AIR, GRASS_BLOCK},
-};
+use crate::bedrock::{environment::Environment, wire::Packet, world::GRASS_BLOCK};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -118,15 +114,15 @@ impl Game {
                 let j = y + roll(3) as i32 - 1;
                 let k = z + roll(9) as i32 - 4;
                 let below = self.terrain.get([i, j - 1, k]);
-                if super::liquid::passable(below)
-                    || super::navigation::tall(below)
-                    || self.terrain.get([i, j, k]) != AIR
+                if super::collision::passable(below)
+                    || super::collision::tall(below)
+                    || !super::collision::empty(self.terrain.get([i, j, k]))
                 {
                     continue;
                 }
                 let sky = day
                     && self.terrain.read_blocks(|at| {
-                        (j + 1..320).all(|h| super::liquid::passable(at([i, h, k])))
+                        (j + 1..320).all(|h| super::collision::passable(at([i, h, k])))
                     });
                 let bright = sky || spawning::lit(&self.terrain, [i, j, k]);
                 if hostile == bright || (!hostile && below != GRASS_BLOCK) {

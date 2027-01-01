@@ -90,6 +90,8 @@ impl Animal {
         env: Environment,
         id: u32,
     ) -> Option<Attack> {
+        // Only a visible, in-range target can keep a draw in progress.
+        let draw = self.motion.draw.take();
         let day = !(12000..23000).contains(&env.time.rem_euclid(24000));
         self.motion.attack_delay = self.motion.attack_delay.saturating_sub(1);
         self.motion.leap = self.motion.leap.saturating_sub(1);
@@ -109,7 +111,7 @@ impl Animal {
         let exposed = || {
             let [a, b, c] = origin.map(|v| v.floor() as i32);
             g.terrain
-                .read_blocks(|at| (b + 1..320).all(|h| liquid::passable(at([a, h, c]))))
+                .read_blocks(|at| (b + 1..320).all(|h| super::collision::passable(at([a, h, c]))))
         };
         if day
             && self.species.undead()
@@ -170,12 +172,14 @@ impl Animal {
                 let eye = p.eye_pose().position;
                 let steps = (dist * 8.).ceil().max(16.) as i32;
                 let visible = g.terrain.read_blocks(|at| {
+                    // The ray advances in eighths of a block. Query each cell once.
+                    let mut previous = None;
                     (1..steps).all(|i| {
                         let cell = std::array::from_fn(|k| {
                             (origin[k] + (eye[k] - origin[k]) * i as f32 / steps as f32).floor()
                                 as i32
                         });
-                        liquid::passable(at(cell))
+                        previous.replace(cell) == Some(cell) || super::collision::passable(at(cell))
                     })
                 });
                 // Remember a target briefly around corners. Never attack through walls.
@@ -229,7 +233,7 @@ impl Animal {
         self.motion.speed = 0.;
         if self.species == Species::Creeper {
             if self.fuse == 0 {
-                g.emit(self.position, Kind::Sound("fuse"), -1);
+                self.sound(g, "fuse");
             }
             self.fuse += 1;
             return (self.fuse >= 30).then_some(Attack::Blast(self.position));
@@ -238,13 +242,24 @@ impl Animal {
             return None;
         }
         if bow || trident {
-            self.motion.attack_delay = if trident {
+            const DRAW_TICKS: u8 = 20;
+            let held = draw
+                .filter(|(actor, _)| *actor == p.actor)
+                .map_or(0, |(_, ticks)| ticks);
+            if held < DRAW_TICKS {
+                self.motion.draw = Some((p.actor, held + 1));
+                return None;
+            }
+            // The next draw counts towards the interval between shots.
+            let interval = if trident {
+                g.emit(self.position, Kind::ArmSwing(id), 0);
                 20 + roll(41) as u8
             } else if env.difficulty == 3 {
                 40
             } else {
                 60
             };
+            self.motion.attack_delay = (interval - DRAW_TICKS).max(1);
             let mut aim = p.eye_pose().position;
             aim[1] -= 0.55;
             let projectile = match self.species {
@@ -255,7 +270,7 @@ impl Animal {
             return Some(Attack::Shot(id, origin, aim, projectile));
         }
         self.motion.attack_delay = 20;
-        g.emit(self.position, Kind::Animation(id, 4), 0);
+        g.emit(self.position, Kind::ArmSwing(id), 0);
         let base: f32 = if spider || self.species == Species::Skeleton {
             2.
         } else {

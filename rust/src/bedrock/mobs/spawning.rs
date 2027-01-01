@@ -25,32 +25,14 @@ pub(super) fn edible(id: i32) -> bool {
     )
 }
 
-pub(super) fn thin(id: i32) -> bool {
-    edible(id)
-        || matches!(
-            block(id),
-            Some(
-                "powder_snow"
-                    | "torch"
-                    | "fire"
-                    | "soul_fire"
-                    | "redstone_wire"
-                    | "wheat"
-                    | "carrots"
-                    | "potatoes"
-                    | "beetroot"
-                    | "dandelion"
-                    | "poppy"
-                    | "web"
-            )
-        )
-}
-
 // Find block light above seven. A level-15 source cannot exceed that
 // threshold farther than seven steps through transparent cells.
 pub(super) fn lit(terrain: &Terrain, pos: Pos) -> bool {
     terrain.read_blocks(|at| {
-        let mut visited = std::collections::HashSet::from([pos]);
+        // The whole flood is inside a 15³ cube. Avoid a hash allocation
+        // per light check when several spiders share a dark area.
+        let mut visited = [[0u16; 15]; 15];
+        visited[7][7] = 1 << 7;
         let mut queue = std::collections::VecDeque::from([(pos, 0)]);
         while let Some(([x, y, z], d)) = queue.pop_front() {
             let id = at([x, y, z]);
@@ -67,7 +49,7 @@ pub(super) fn lit(terrain: &Terrain, pos: Pos) -> bool {
                 if light > d + 7 {
                     return true;
                 }
-                if !super::liquid::passable(id) {
+                if !super::collision::passable(id) {
                     continue;
                 }
             }
@@ -82,7 +64,10 @@ pub(super) fn lit(terrain: &Terrain, pos: Pos) -> bool {
                 [x, y, z - 1],
                 [x, y, z + 1],
             ] {
-                if visited.insert(p) {
+                let row = &mut visited[(p[0] - pos[0] + 7) as usize][(p[1] - pos[1] + 7) as usize];
+                let bit = 1u16 << (p[2] - pos[2] + 7);
+                if *row & bit == 0 {
+                    *row |= bit;
                     queue.push_back((p, d + 1));
                 }
             }
@@ -196,7 +181,16 @@ impl Game {
         let distance = 29. + roll(12) as f32;
         let x = px + (sin * distance).round() as i32;
         let z = pz + (cos * distance).round() as i32;
-        let start = self.terrain.safe_spawn([x, 318, z]).block();
+        let surface = |x, z| {
+            let [x, mut y, z] = self.terrain.safe_spawn([x, 318, z]).block();
+            self.terrain.read_blocks(|get| {
+                while y > -64 && super::collision::empty(get([x, y - 1, z])) {
+                    y -= 1;
+                }
+            });
+            [x, y, z]
+        };
+        let start = surface(x, z);
         let water = |x, y, z| {
             crate::bedrock::fluids::liquid(self.terrain.get([x, y, z]))
                 == Some(crate::bedrock::fluids::Fluid::Water)
@@ -208,7 +202,7 @@ impl Game {
         let (species, size) = group(night, biome, water(x, start[1] - 1, z));
         let size = size.min(12 - nearby).min(40 - animals.len());
         for (dx, dz) in [(0, 0), (2, 0), (0, 2), (2, 2)].into_iter().take(size) {
-            let [x, y, z] = self.terrain.safe_spawn([x + dx, 318, z + dz]).block();
+            let [x, y, z] = surface(x + dx, z + dz);
             if !self.terrain.populated([x, y, z]) {
                 continue;
             }
@@ -228,7 +222,7 @@ impl Game {
                 if !night && floor != GRASS_BLOCK {
                     continue;
                 }
-                if super::liquid::passable(floor) || super::navigation::tall(floor) {
+                if super::collision::passable(floor) || super::collision::tall(floor) {
                     continue;
                 }
                 y

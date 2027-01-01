@@ -194,7 +194,7 @@ impl Animal {
             Action::Ignite => {
                 self.traits.ignited = true;
                 self.fuse = 1;
-                game.emit(self.position, super::Kind::Sound("fuse"), -1);
+                self.sound(game, "fuse");
                 if player.finite() {
                     player.wear_tool(game, false);
                 }

@@ -2,6 +2,7 @@
 mod normal;
 mod storage;
 use super::inventory::containers::{chests::chest, Container, Contents, EMPTY};
+pub(super) use storage::pnx::visit_states;
 type Containers = HashMap<Pos, Arc<Contents>>;
 use super::environment::Environment;
 use super::{

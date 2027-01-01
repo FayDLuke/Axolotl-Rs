@@ -3,13 +3,10 @@
 use super::{Animal, Game, Point, Species};
 use crate::bedrock::{
     fluids::{self, Fluid},
-    world::AIR,
     Terrain,
 };
 
-pub(super) fn passable(id: i32) -> bool {
-    id == AIR || fluids::liquid(id).is_some() || super::spawning::thin(id)
-}
+use super::collision::{empty, passable};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Contact {
@@ -72,6 +69,12 @@ impl Animal {
 
     pub(super) fn tick_contact(&mut self, game: &Game) {
         let wet = self.contact(&game.terrain);
+        if wet.kind == Some(Fluid::Water)
+            && self.motion.contact.kind.is_none()
+            && self.motion.velocity[1] < -0.1
+        {
+            self.sound(game, "splash");
+        }
         self.motion.contact = wet;
         if wet.kind.is_none() {
             let id = game.terrain.get(self.block());
@@ -144,7 +147,7 @@ impl Animal {
                     let h = y.floor() as i32;
                     for by in (h - 3..=h).rev() {
                         let id = column(by);
-                        if id != AIR {
+                        if !empty(id) {
                             return fluids::liquid(id) == Some(Fluid::Lava);
                         }
                     }
@@ -172,7 +175,7 @@ impl Animal {
                 let other = at([x + dx, y, z + dz]);
                 let difference = if fluids::liquid(other) == Some(kind) {
                     depth(other) - depth(id)
-                } else if other == AIR {
+                } else if empty(other) {
                     let below = at([x + dx, y - 1, z + dz]);
                     if fluids::liquid(below) != Some(kind) {
                         continue;
@@ -207,11 +210,11 @@ impl Animal {
                 for z in [z - dz, z + dz] {
                     for h in (y - 1..=y + 1).rev() {
                         let floor = terrain.get([x + dx, h, z]);
-                        if passable(floor) || super::navigation::tall(floor) {
+                        if passable(floor) || super::collision::tall(floor) {
                             continue;
                         }
                         let p = [(x + dx) as f32 + 0.5, (h + 1) as f32, z as f32 + 0.5];
-                        if terrain.get([x + dx, h + 1, z]) == AIR && self.clear(terrain, p) {
+                        if empty(terrain.get([x + dx, h + 1, z])) && self.clear(terrain, p) {
                             return Some(p);
                         }
                     }

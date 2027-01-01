@@ -2,6 +2,7 @@
 //! EntityCow, EntitySheep, EntityChicken and EntityPig (LGPL-3.0, see rust/POWERNUKKITX.md).
 mod ai;
 mod behavior;
+pub(super) mod collision;
 mod equipment;
 mod hostile;
 mod interaction;
@@ -258,6 +259,16 @@ impl Animal {
     }
 
     fn sound(&self, game: &Game, name: &'static str) {
+        let name = if self.species == Species::Drowned && self.motion.contact.submerged {
+            match name {
+                "ambient" => "ambient.in.water",
+                "hurt" => "hurt.in.water",
+                "death" => "death.in.water",
+                _ => name,
+            }
+        } else {
+            name
+        };
         game.emit(
             self.position,
             Kind::AnimalSound(name, self.species.name(), self.baby()),
@@ -326,7 +337,7 @@ impl Animal {
             let pos = std::array::from_fn(|i| {
                 (from[i] + delta[i] * n as f32 / steps as f32).floor() as i32
             });
-            liquid::passable(game.terrain.get(pos))
+            collision::passable(game.terrain.get(pos))
         })
     }
 
@@ -406,7 +417,10 @@ pub(super) struct Animals {
 
 impl Animals {
     pub(super) fn occupies(&self, [x, y, z]: Pos, block: i32) -> bool {
-        let top = y as f32 + if navigation::tall(block) { 1.5 } else { 1. };
+        if collision::empty(block) {
+            return false;
+        }
+        let top = y as f32 + if collision::tall(block) { 1.5 } else { 1. };
         self.actors.lock().unwrap().values().any(|a| {
             let [px, py, pz] = a.position;
             a.dying == 0
@@ -571,6 +585,9 @@ impl Game {
         }
         for a in animals.values_mut() {
             a.motion.active = a.nearby(players);
+            if !a.motion.active || a.dying > 0 {
+                a.motion.draw = None;
+            }
             if a.dying == 0 && a.motion.active {
                 a.tick_contact(self);
                 if a.dying != 0 {
@@ -587,7 +604,7 @@ impl Game {
                             0,
                         )
                     {
-                        self.emit(a.position, Kind::Play("mob.chicken.plop"), -1);
+                        a.sound(self, "plop");
                         a.lay_in = 6000 + roll(6001) as u16;
                     }
                 }
@@ -619,7 +636,9 @@ impl Game {
                     }
                 }
             }
+            let before = animal.position;
             animal.step(self, players);
+            animal.record_motion(self, before);
             animal.carry(players);
             animal.position[1] >= -64.
         });

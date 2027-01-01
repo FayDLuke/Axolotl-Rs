@@ -10,6 +10,29 @@ mod nbt;
 mod palette;
 use palette::Column;
 
+// Together the two built-in palettes cover every runtime ID, including
+// orientations and growth stages that have no creative inventory entry.
+pub(in crate::bedrock) fn visit_states(mut visit: impl FnMut(i32, &str, bool)) -> Result<()> {
+    for bytes in [
+        &include_bytes!("../../../../protocol/2259/states.zlib")[..],
+        &include_bytes!("../../../../protocol/2259/pnx_states.zlib")[..],
+    ] {
+        let mut raw = Vec::new();
+        ZlibDecoder::new(bytes).read_to_end(&mut raw)?;
+        let mut r = Reader(&raw);
+        while !r.0.is_empty() {
+            let id = r.uint()? as i32;
+            let state = nbt::state(&mut Reader(r.bytes()?))?;
+            visit(
+                id,
+                state.name().trim_start_matches("minecraft:"),
+                state.open(),
+            );
+        }
+    }
+    Ok(())
+}
+
 const MAX: usize = 256 * 1024 * 1024;
 const FILE: &str = "pnx-overworld.zlib";
 

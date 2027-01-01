@@ -297,6 +297,8 @@ Anak berukuran setengah, mengikuti hewan dewasa sejenis dan tumbuh dalam 20 meni
 
 **Kandang.** Cow, Sheep dan Pig bisa memutari pagar saat mengikuti makanan. Coba buat kandang di permukaan datar dengan satu celah selebar satu blok. Pegang makanan di luar kandang dan sisakan ruang bebas di atas jalur. Hewan juga bisa menghindari jurang dan melewati undakan setinggi satu blok. Pencarian rute punya [batas jarak dan bentuk tabrakan](POWERNUKKITX.md#navigasi-cow-sheep-dan-pig).
 
+**Gerakan dan suara.** Di world datar, buat jalur berisi torch, rumput pendek, rumput tinggi dan bunga. Pancing sapi dengan gandum dari seberang jalur. Kakinya harus tetap di tanah saat melewati tanaman dan terdengar langkah saat bergerak. Bandingkan dengan pagar tertutup yang harus diputar dan gerbang terbuka yang bisa dilewati.
+
 **Air dan lava.** Kaki mob masuk ke cairan sesuai tinggi permukaannya. Arus dan hambatan cairan memengaruhi gerak serta dorongan saat dipukul. Hewan bisa mengapung, mencari tepian dan tenggelam jika kepalanya terjebak di bawah air. Air memadamkan api. Mob menghindari lava saat memilih jalan, tetapi masih bisa terdorong masuk, terbakar dan kehilangan HP.
 
 **Mob bermusuhan.** Coba perintah berikut di luar Peaceful. Pakai Survival atau Adventure agar monster bisa memilih pemain sebagai target. Jarak deteksi awal mencapai 35 blok untuk Zombie dan Husk, 20 untuk Drowned dan 16 untuk monster lain. Gunakan salinan world atau `mob-griefing=false` saat menguji Creeper.
@@ -305,7 +307,7 @@ Anak berukuran setengah, mengikuti hewan dewasa sejenis dan tumbuh dalam 20 meni
 |---|---|
 | `/summon zombie ~ ~ ~8` | Terbakar saat terkena sinar matahari. Rendam kepala selama 30 detik untuk memulai perubahan menjadi Drowned yang memakan waktu 15 detik lagi. |
 | `/summon husk ~ ~ ~4` | Kebal matahari. Serangan memberi Hunger selama 30 detik. Jika terendam, berubah menjadi Zombie dengan waktu yang sama. |
-| `/summon skeleton ~ ~ ~8` | Menembak setiap 3 detik, atau 2 detik di Hard. Bertarung jarak dekat saat terendam. Berubah menjadi Stray di powder snow setelah 20 detik. |
+| `/summon skeleton ~ ~ ~8` | Menarik busur selama 1 detik. Pasang dinding saat membidik untuk membatalkan tembakan. Jeda antarpanah 3 detik, atau 2 detik di Hard. Bertarung jarak dekat saat terendam. Berubah menjadi Stray di powder snow setelah 20 detik. |
 | `/summon stray ~ ~ ~8` | Panah dan pukulan saat terendam memberi Slowness. |
 | `/summon spider ~ ~ ~4` | Coba di tempat gelap. Spider melompat ke arah target dan memanjat saat menabrak dinding. |
 | `/summon cave_spider ~ ~ ~4` | Bisa memanjat. Gigitan memberi Poison selama 7 detik di Normal dan 15 detik di Hard. |

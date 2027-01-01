@@ -253,12 +253,7 @@ impl Shot {
                 return false;
             }
             let id = g.terrain.get(cell(next));
-            let solid = id != AIR
-                && fluids::liquid(id).is_none()
-                && !matches!(
-                    states::name(id),
-                    Some("fire" | "redstone_wire" | "torch" | "redstone_torch")
-                );
+            let solid = !crate::bedrock::mobs::collision::passable(id);
             if self.name == "minecraft:arrow" {
                 if fluids::liquid(id) == Some(Fluid::Water) {
                     self.flame = false;
@@ -276,7 +271,11 @@ impl Shot {
                 }
             }
             if solid {
-                self.impact(g, players, *pos);
+                if self.monster == Some(Missile::Trident) {
+                    g.emit(*pos, Kind::Play("item.trident.hit_ground"), -1);
+                } else {
+                    self.impact(g, players, *pos);
+                }
                 return false;
             }
             *pos = next;
@@ -394,6 +393,7 @@ impl Shot {
                 }
             }
             "minecraft:arrow" => g.emit(pos, Kind::Play("random.bowhit"), -1),
+            "minecraft:thrown_trident" => g.emit(pos, Kind::Play("item.trident.hit"), -1),
             _ => {}
         }
     }

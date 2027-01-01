@@ -949,7 +949,7 @@ fn skeleton_and_stray_shoot_through_open_space_only_with_pvp_off() -> anyhow::Re
         }
         assert_eq!(players[&Uuid::nil()].vitals.health, 20.);
         assert!(g.terrain.change([0, 5, 3], DIRT, AIR));
-        for _ in 0..10 {
+        for _ in 0..30 {
             g.tick_animals(&mut players);
             g.tick_actors(&mut players);
         }
@@ -1072,7 +1072,7 @@ fn drowned_can_throw_a_trident_underwater_and_remains_unburned() -> anyhow::Resu
     let player = players.get_mut(&Uuid::nil()).unwrap();
     player.pose.position[1] = 1. + crate::bedrock::world::EYE_HEIGHT;
     player.damage.protection = 0;
-    for _ in 0..8 {
+    for _ in 0..28 {
         g.tick_animals(&mut players);
         g.tick_actors(&mut players);
     }
@@ -1318,6 +1318,9 @@ fn bedrock_target_ranges_and_monster_attack_modes() -> anyhow::Result<()> {
     assert!(drowned.hunt(&g, &mut players, env, 1).is_none());
     assert!(drowned.motion.target.is_none());
     env.time = 15000;
+    for _ in 0..20 {
+        assert!(drowned.hunt(&g, &mut players, env, 1).is_none());
+    }
     assert!(matches!(
         drowned.hunt(&g, &mut players, env, 1),
         Some(hostile::Attack::Shot(..))
@@ -1326,8 +1329,13 @@ fn bedrock_target_ranges_and_monster_attack_modes() -> anyhow::Result<()> {
         for (difficulty, delay) in [(1, 60), (2, 60), (3, 40)] {
             env.difficulty = difficulty;
             let mut a = Animal::new(kind, [0.5, 4., 6.5]);
+            for tick in 1..=20 {
+                assert!(a.hunt(&g, &mut players, env, 1).is_none());
+                assert_eq!(a.motion.draw, Some((players[&Uuid::nil()].actor, tick)));
+            }
             assert!(a.hunt(&g, &mut players, env, 1).is_some());
-            assert_eq!(a.motion.attack_delay, delay);
+            assert!(a.motion.draw.is_none());
+            assert_eq!(a.motion.attack_delay + 20, delay);
             a.motion.attack_delay = 0;
             a.motion.contact.submerged = true;
             assert!(a.hunt(&g, &mut players, env, 1).is_none());
@@ -1396,5 +1404,55 @@ fn egg_configured_spawners_persist_wait_and_stop_when_broken() -> anyhow::Result
     game.tick_animals(&mut players);
     assert!(game.animals.spawners.lock().unwrap().is_empty());
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn mobs_cross_torches_grass_and_flowers_at_ground_level() -> anyhow::Result<()> {
+    let g = setup()?;
+    g.targeted(None, "give", "Alice wheat");
+    let players = g.players.lock().unwrap();
+    let mut cow = Animal::new(Species::Cow, [0.5, 4., 6.5]);
+    for (z, name) in [
+        (5, "torch"),
+        (4, "short_grass"),
+        (3, "blue_orchid"),
+        (2, "cornflower"),
+    ] {
+        let id = Item::by_name(name).unwrap().block as i32;
+        assert!(g.terrain.change([0, 4, z], AIR, id));
+        assert!(cow.clear(&g.terrain, [0.5, 4., z as f32 + 0.5]));
+    }
+    for _ in 0..100 {
+        cow.step(&g, &players);
+        assert_eq!(cow.position[1], 4.);
+        assert!(cow.motion.grounded);
+    }
+    assert!(cow.position[2] < 2.2);
+    Ok(())
+}
+
+#[test]
+fn blocked_draw_cancels_and_restarts_from_zero() -> anyhow::Result<()> {
+    let g = setup()?;
+    let mut players = g.players.lock().unwrap();
+    let mut env = *g.terrain.environment.lock().unwrap();
+    env.time = 15000;
+    let mut a = Animal::new(Species::Skeleton, [0.5, 4., 6.5]);
+    for _ in 0..19 {
+        assert!(a.hunt(&g, &mut players, env, 1).is_none());
+    }
+    assert!(a.motion.draw.is_some());
+    assert!(g.terrain.change([0, 5, 3], AIR, DIRT));
+    assert!(a.hunt(&g, &mut players, env, 1).is_none());
+    assert!(a.motion.draw.is_none());
+    assert!(g.terrain.change([0, 5, 3], DIRT, AIR));
+    for _ in 0..20 {
+        assert!(a.hunt(&g, &mut players, env, 1).is_none());
+    }
+    assert!(matches!(
+        a.hunt(&g, &mut players, env, 1),
+        Some(hostile::Attack::Shot(..))
+    ));
     Ok(())
 }

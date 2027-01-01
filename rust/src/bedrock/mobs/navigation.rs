@@ -1,32 +1,18 @@
 //! Terrain-aware walking, adapted from PowerNukkitX SimpleFlatAStarRouteFinder
 //! and WalkingPosEvaluator. Only plan when direct movement is blocked.
 //! Search a bounded number of positions, then validate movement live at each tick.
+use super::collision::{empty, passable, tall};
 use super::{Animal, Point, Pos};
-use crate::bedrock::{inventory::Item, world::AIR, Terrain};
+use crate::bedrock::Terrain;
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet},
-    sync::LazyLock,
+    collections::{BinaryHeap, HashMap},
 };
 
 const SEARCH_LIMIT: usize = 100;
 const DIRECT: u32 = 10;
 const DIAGONAL: u32 = 14;
 const SIDES: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-
-pub(super) fn tall(block: i32) -> bool {
-    static BARRIERS: LazyLock<HashSet<i32>> = LazyLock::new(|| {
-        Item::block_names()
-            .filter_map(|(id, name)| {
-                ["_fence", "_fence_gate", "_wall"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-                    .then_some(id)
-            })
-            .collect()
-    });
-    block != AIR && BARRIERS.contains(&block)
-}
 
 fn estimate([x, y, z]: Pos, [a, b, c]: Pos) -> u32 {
     let dx = x.abs_diff(a);
@@ -44,20 +30,15 @@ fn neighbor(
 ) -> Option<Pos> {
     let (a, c) = (x + dx, z + dz);
     // A walkable neighbour is at most one block up or three down.
-    let floor = (y - 4..=y).rev().find(|&h| get([a, h, c]) != AIR)?;
+    let floor = (y - 4..=y).rev().find(|&h| !passable(get([a, h, c])))?;
     let next = floor + 1;
-    if crate::bedrock::fluids::liquid(get([a, floor, c]))
-        == Some(crate::bedrock::fluids::Fluid::Lava)
-    {
-        return None;
-    }
     if next < -64 || next + height > 320 || tall(get([a, floor, c])) {
         return None;
     }
-    if next > y && get([x, y + height, z]) != AIR {
+    if next > y && !empty(get([x, y + height, z])) {
         return None;
     }
-    if (next..next.max(y) + height).any(|h| get([a, h, c]) != AIR) {
+    if (next..next.max(y) + height).any(|h| !empty(get([a, h, c]))) {
         return None;
     }
     Some([a, next, c])
@@ -170,4 +151,40 @@ impl Animal {
             retry: 15,
         };
     }
+}
+
+#[test]
+fn waypoints_ignore_both_halves_of_plants_and_respect_open_gates() -> anyhow::Result<()> {
+    use crate::bedrock::{
+        terrain,
+        world::{AIR, DIRT},
+    };
+    let mut torches = 0;
+    let mut grass = 0;
+    let mut gates = [0; 2];
+    terrain::visit_states(|id, name, open| {
+        let get = |[_, y, _]: Pos| match y {
+            3 => DIRT,
+            4 | 5 => id,
+            _ => AIR,
+        };
+        let step = || neighbor(&get, [0, 4, 0], [1, 0], 2);
+        match name {
+            "torch" | "soul_torch" | "redstone_torch" => torches += 1,
+            "tall_grass" | "large_fern" | "rose_bush" | "sunflower" => grass += 1,
+            "fence_gate" => {
+                gates[open as usize] += 1;
+                assert_eq!(step().is_some(), open);
+                return;
+            }
+            "grass_block" | "glass" | "stone" | "oak_fence" | "water" | "lava" => {
+                assert!(step().is_none(), "{name} {id}");
+                return;
+            }
+            _ => return,
+        }
+        assert_eq!(step(), Some([1, 4, 0]), "{name} {id}");
+    })?;
+    assert!(torches > 3 && grass >= 8 && gates.iter().all(|n| *n > 0));
+    Ok(())
 }

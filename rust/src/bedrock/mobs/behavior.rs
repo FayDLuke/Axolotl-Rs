@@ -196,10 +196,10 @@ impl Animal {
             return;
         }
         *t = 0;
+        self.sound(game, sound);
+        self.motion.draw = None;
         self.species = target;
         self.motion.route.reset();
         self.motion.attack_delay = 0;
-        // Conversions preserve the existing gear and age group.
-        game.emit(self.position, super::Kind::Play(sound), -1);
     }
 }
