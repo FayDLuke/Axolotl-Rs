@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(super) const PNX: &str = ".axolotl-rs-pnx-v1";
 pub(super) const MARKER: &str = ".axolotl-rs-flat-v1";
 
 pub(super) const NORMAL_V2: &str = ".axolotl-rs-normal-v2";
@@ -33,13 +34,19 @@ impl Level {
         new: bool,
         marker: &str,
         env: &mut Environment,
+        digest: Option<[u8; 32]>,
     ) -> Result<Self> {
         let path = dir.join("level.dat");
         let normal = marker != MARKER;
-        let v2 = marker == NORMAL_V2;
+        ensure!((marker == PNX) == digest.is_some(), "missing PNX digest");
+        let expected = match marker {
+            NORMAL_V2 => Some(2),
+            PNX => Some(3),
+            _ => None,
+        };
         let marker = dir.join(marker);
         let bytes = if new {
-            level_dat(name, *env, normal, v2)?
+            level_dat(name, *env, normal, expected, digest)?
         } else {
             ensure!(
                 !path.is_symlink() && !marker.is_symlink(),
@@ -51,6 +58,7 @@ impl Level {
         };
 
         // The v1 writer groups all TAG_Int and TAG_Long fields at the front.
+        let mut stored_digest = Vec::new();
         let mut generator = None;
         let mut version = None;
         let mut r = Reader(&bytes);
@@ -76,6 +84,9 @@ impl Level {
             let offset = bytes.len() - r.0.len();
             let value = r.take(width)?;
             match key {
+                b"AxolotlPNX0" | b"AxolotlPNX1" | b"AxolotlPNX2" | b"AxolotlPNX3" if width == 8 => {
+                    stored_digest.extend_from_slice(value)
+                }
                 b"AxolotlTerrainVersion" if width == 4 => {
                     version = Some(i32::from_le_bytes(value.try_into()?))
                 }
@@ -103,7 +114,9 @@ impl Level {
             }
         }
         ensure!(
-            generator == Some(if normal { 1 } else { 2 }) && version == v2.then_some(2),
+            generator == Some(if normal { 1 } else { 2 })
+                && version == expected
+                && stored_digest.as_slice() == digest.as_ref().map_or(&[][..], |v| v.as_slice()),
             "world generator marker mismatch"
         );
         let [Some(x), Some(y), Some(z)] = spawn else {
@@ -168,7 +181,13 @@ impl Level {
     }
 }
 
-fn level_dat(name: &str, env: Environment, normal: bool, v2: bool) -> Result<Vec<u8>> {
+fn level_dat(
+    name: &str,
+    env: Environment,
+    normal: bool,
+    version: Option<i32>,
+    digest: Option<[u8; 32]>,
+) -> Result<Vec<u8>> {
     fn string(value: &str) -> Vec<u8> {
         let mut data = (value.len() as u16).to_le_bytes().to_vec();
         data.extend(value.bytes());
@@ -196,8 +215,13 @@ fn level_dat(name: &str, env: Environment, normal: bool, v2: bool) -> Result<Vec
     ] {
         tag(3, k, &v.to_le_bytes());
     }
-    if v2 {
-        tag(3, "AxolotlTerrainVersion", &2i32.to_le_bytes());
+    if let Some(v) = version {
+        tag(3, "AxolotlTerrainVersion", &v.to_le_bytes());
+    }
+    if let Some(bytes) = digest {
+        for (i, part) in bytes.as_chunks::<8>().0.iter().enumerate() {
+            tag(4, &format!("AxolotlPNX{i}"), part);
+        }
     }
     let now = now()?;
     for (k, v) in [
@@ -263,7 +287,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("axolotl-meta-{}", getrandom::u64().unwrap()));
         fs::create_dir(&dir)?;
         let mut env = Environment::new(12, 2);
-        let mut level = Level::prepare(&dir, "world", true, MARKER, &mut env)?;
+        let mut level = Level::prepare(&dir, "world", true, MARKER, &mut env, None)?;
         level.create()?;
         let old = level.bytes.clone();
         env.time_command("stop").unwrap();
@@ -276,7 +300,7 @@ mod tests {
         for (bytes, time, difficulty) in [(&old, 12, 2), (&next, 24000, 3)] {
             fs::write(&level.path, bytes)?;
             let mut restored = Environment::new(0, 0);
-            Level::prepare(&dir, "world", false, MARKER, &mut restored)?;
+            Level::prepare(&dir, "world", false, MARKER, &mut restored, None)?;
             assert_eq!(restored.time, time);
             assert_eq!(restored.difficulty, difficulty);
             restored.tick();
@@ -284,7 +308,7 @@ mod tests {
         }
         fs::write(&level.path, b"external")?;
         assert!(level.save(env).is_err());
-        assert!(Level::prepare(&dir, "world", false, MARKER, &mut env).is_err());
+        assert!(Level::prepare(&dir, "world", false, MARKER, &mut env, None).is_err());
         assert_eq!(fs::read(&level.path)?, b"external");
         fs::remove_dir_all(dir)?;
         Ok(())

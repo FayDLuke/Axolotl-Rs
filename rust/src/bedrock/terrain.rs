@@ -79,6 +79,7 @@ impl BlockChange {
 
 pub struct Terrain {
     normal: Option<normal::Generator>,
+    pnx: Option<storage::pnx::Snapshot>,
     pub(super) environment: Mutex<Environment>,
     chunks: Mutex<HashMap<Coords, Edits>>,
     updates: broadcast::Sender<BlockChange>,
@@ -91,6 +92,7 @@ impl Default for Terrain {
     fn default() -> Self {
         Self {
             normal: None,
+            pnx: None,
             environment: Mutex::new(Environment::new(0, 2)),
             chunks: Mutex::default(),
             dirty: Mutex::default(),
@@ -116,7 +118,15 @@ fn index([x, y, z]: Pos) -> u16 {
     (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as u16
 }
 impl Terrain {
+    pub(super) fn populated(&self, pos: Pos) -> bool {
+        self.pnx
+            .as_ref()
+            .is_none_or(|base| base.contains(coords(pos)))
+    }
     fn original(&self, pos: Pos) -> i32 {
+        if let Some(world) = &self.pnx {
+            return world.get(pos);
+        }
         self.normal
             .as_ref()
             .map_or_else(|| generated(pos[1]), |g| g.get(pos))
@@ -345,6 +355,7 @@ impl Terrain {
         let mut chunks = self.chunks.lock().unwrap();
         for (i, &(pos, expected, new)) in edits.iter().enumerate() {
             if !(-64..320).contains(&pos[1])
+                || !self.populated(pos)
                 || new == expected
                 || edits[..i].iter().any(|e| e.0 == pos)
                 || self.lookup(chunks.get(&coords(pos)), pos) != expected
@@ -435,7 +446,19 @@ impl Terrain {
         p.int(z);
         p.int(0);
         let mut data = Packet::default();
-        let (count, bytes) = if let Some(generator) = &self.normal {
+        let (count, bytes) = if let Some(world) = &self.pnx {
+            let count = world.encode((x, z), &mut data, edits.as_ref());
+            for &pos in world.chests((x, z)) {
+                let changed = edits
+                    .as_ref()
+                    .and_then(|sections| sections.get(&(pos[1] >> 4)))
+                    .is_some_and(|s| s.binary_search_by_key(&index(pos), |e| e.0).is_ok());
+                if !changed {
+                    self.chest_nbt(pos, &mut data);
+                }
+            }
+            (count, data.0.as_slice())
+        } else if let Some(generator) = &self.normal {
             let count = generator.chunk((x, z)).encode(&mut data, edits.as_ref());
             (count, data.0.as_slice())
         } else if let Some(edits) = &edits {

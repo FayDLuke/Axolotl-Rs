@@ -416,6 +416,10 @@ impl Session<'_> {
                 return Ok(());
             }
             self.awaiting_move = false;
+            if !self.game.terrain.populated(pos) {
+                slot.teleport(slot.pose);
+                return Ok(());
+            }
             if self.view.contains(pos) {
                 slot.apply_input(input.flags, self.game);
                 if slot.movement.vehicle.is_some() {

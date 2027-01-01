@@ -1,0 +1,6 @@
+name: AxolotlPrepare
+main: axolotl.tools.PrepareOverworld
+version: "1.0.0"
+api: ["3.0.8"]
+load: POSTWORLD
+description: Request chunks from the installed PowerNukkitX Overworld generator for offline import.

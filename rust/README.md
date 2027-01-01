@@ -92,9 +92,17 @@ Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak menc
 
 Server menghitung SHA-256 saat startup dan membaca potongan saat diminta. Untuk NetherNet, server mengumumkan ukuran potongan hingga 160 KiB dengan memperhitungkan batas jumlah segmen. RakNet memakai 256 KiB. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**Generator world.** World baru memakai port Rust [Normal dari PowerNukkitX](POWERNUKKITX.md#generator-normal). Server mencari lokasi spawn di darat. Normal v2 menghitung biome per kolom blok, gua, aquifer air dan lava, urat mineral, vegetasi dan struktur seperti village, mineshaft serta stronghold. Bangunan memakai rancangan prosedural Rust. Tata letak, dekorasi dan isi peti masih berbeda dari PNX. Tidak perlu Java saat menjalankan server.
+**World dari PowerNukkitX.** Untuk mempertahankan bentuk dan posisi bangunan dari world PNX yang sudah jadi, ikuti [panduan impor PNX](POWERNUKKITX.md#memakai-terrain-dan-bangunan-asli-pnx). Gunakan nama world tujuan baru dan salinan world PNX yang sudah berhenti. Hanya area yang selesai dibuat PNX yang tersedia.
 
-Untuk mencoba di VPS, hentikan server dan gunakan nama yang belum ada di `worlds/` dalam `server.properties`. Contoh berikut memakai seed tetap untuk pengujian.
+```properties
+level-type=pnx
+level-name=overworld-pnx
+pnx-source=/home/ubuntu/pnx-world
+```
+
+**Generator Rust.** World baru memakai port Rust [Normal dari PowerNukkitX](POWERNUKKITX.md#generator-normal). Server mencari lokasi spawn di darat. Normal v2 menghitung biome per kolom blok, gua, aquifer air dan lava, urat mineral, vegetasi dan struktur seperti village, mineshaft serta stronghold. Bangunan memakai rancangan prosedural Rust. Tata letak, dekorasi dan isi peti masih berbeda dari PNX. Tidak perlu Java saat menjalankan server.
+
+Untuk mencoba generator Rust Normal v2 di VPS, hentikan server dan gunakan nama yang belum ada di `worlds/` dalam `server.properties`. Contoh berikut memakai seed tetap untuk pengujian.
 
 ```properties
 level-name=world-pnx-v2

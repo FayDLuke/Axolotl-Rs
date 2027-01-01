@@ -425,6 +425,7 @@ def persisted_states(save_ids):
     items = bytearray()
     index = -1
     variants = {}
+    imported = bytearray()
     properties = json.loads(read("block_properties_table.json"))
     resistance = bytearray()
     # Store canonical runtime IDs for interactions. Do not add alternate
@@ -456,8 +457,10 @@ def persisted_states(save_ids):
         active = key in interactive or key.endswith(("_log", "_wood", "_hyphae", "_slab", "_stairs",
                 "_fence_gate", "_trapdoor", "_door", "_candle", "_button", "_candle_cake",
                 "_pressure_plate", "_concrete_powder", "copper_bulb", "copper_chest"))
-        if not active and index not in save_ids and key not in {"air", "bedrock", "dirt", "grass_block"}:
-            continue
+        # PNX terrain can contain non-creative states such as leaf decay flags,
+        # waterlogged vegetation and oriented decorations. Keep those separate
+        # from the set accepted by the normal player-edit database.
+        editable = active or index in save_ids or key in {"air", "bedrock", "dirt", "grass_block"}
         props = list(Nbt(fields[b"states"], True).compound())
         if active:
             values = {k.decode(): (Nbt(v, True).text().decode() if t == 8 else
@@ -473,7 +476,8 @@ def persisted_states(save_ids):
                      + entry(10, b"states", states)
                      + entry(4, b"PMMPDataVersion", struct.pack(endian + "q", 1)) + b"\0")
             if endian == "<":
-                result += uint(index) + blob(b"\x0a\0\0" + block)
+                target = result if editable else imported
+                target += uint(index) + blob(b"\x0a\0\0" + block)
             elif index in save_ids:
                 items += (entry(3, b"Id", struct.pack(">i", index))
                           + entry(8, b"Name", text(save_ids[index].encode()))
@@ -481,6 +485,7 @@ def persisted_states(save_ids):
     root = b"\x0a\0\0" + entry(9, b"Items", b"\x0a" + struct.pack(">i", len(save_ids)) + items) + b"\0"
     (OUTPUT / "item_states.zlib").write_bytes(zlib.compress(root, 9))
     (OUTPUT / "resistance.zlib").write_bytes(zlib.compress(resistance, 9))
+    (OUTPUT / "pnx_states.zlib").write_bytes(zlib.compress(imported, 9))
     (OUTPUT / "variants.zlib").write_bytes(zlib.compress(json.dumps(variants).encode(), 9))
     return zlib.compress(result, 9)
 

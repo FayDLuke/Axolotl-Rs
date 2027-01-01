@@ -258,6 +258,10 @@ class Relay(asyncio.DatagramProtocol):
 
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.environ.get("AXOLOTL_PNX_TEST_WORLD"), "set AXOLOTL_PNX_TEST_WORLD to a stopped PNX world")
+    async def test_pnx_snapshot(self):
+        await self.run_server(with_pack=False, scenario="pnx", delays=(0.035, 0.035))
+
     async def test_normal_world(self):
         await self.run_server(with_pack=False, scenario="normal", delays=(0.035, 0.035))
 
@@ -356,6 +360,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 port = listener.getsockname()[1]
             mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding") else "creative"
             world = "level-seed=1977" if scenario == "normal" else "level-type=flat"
+            if scenario == "pnx":
+                source = Path(os.environ["AXOLOTL_PNX_TEST_WORLD"]).resolve(strict=True)
+                world = f"level-type=pnx\npnx-source={source}"
             Path(tmp, "server.properties").write_text(
                 f"server-ip=127.0.0.1\nserver-port={port}\nenable-ipv6=false\n"
                 f"{world}\ngamemode={mode}\nview-distance=6\nmax-players=5\nenable-query=false\nxbox-auth=off\n")
@@ -384,10 +391,16 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 *args, cwd=tmp, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "AXOLOTL_JOIN_TRACE": "1"})
             try:
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(120 if scenario == "pnx" else 10):
                     while b"NetherNet LAN UDP" not in (line := await proc.stderr.readline()):
                         if not line:
                             self.fail("server did not start")
+                        if scenario == "pnx":
+                            print(line.decode().rstrip())
+                if scenario == "pnx":
+                    folder = Path(tmp, "worlds", "world")
+                    self.assertTrue((folder / ".axolotl-rs-pnx-v1").is_file())
+                    self.assertTrue((folder / "pnx-overworld.zlib").is_file())
                 protocol = json.loads(query(port)[2])["protocol"]
                 login = signed_login(protocol)
                 for attempt, delay in enumerate(delays, 1):

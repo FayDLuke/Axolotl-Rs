@@ -37,6 +37,7 @@ struct StoredBox<B> {
 const VERSION: u8 = 42;
 const RAW_DEFLATE: u8 = 4;
 mod level;
+pub(super) mod pnx;
 use level::Level;
 struct RawDeflate;
 impl Compressor for RawDeflate {
@@ -92,8 +93,29 @@ fn biome_data() -> Vec<u8> {
     data
 }
 
+fn options(new: bool) -> Options {
+    let mut compressors = CompressorList::default();
+    compressors.set_with_id(RAW_DEFLATE, RawDeflate);
+    Options {
+        block_size: 65536,
+        compressor: RAW_DEFLATE,
+        compressor_list: Rc::new(compressors),
+        paranoid_checks: true,
+        create_if_missing: new,
+        // create_dir above reserves a new world exclusively. The library's
+        // logger creates db/ before it checks error_if_exists.
+        error_if_exists: false,
+        ..Default::default()
+    }
+}
 impl Storage {
-    fn open(root: &Path, name: &str, flat: bool, terrain: &mut Terrain) -> Result<Self> {
+    fn open(
+        root: &Path,
+        name: &str,
+        flat: bool,
+        source: Option<&Path>,
+        terrain: &mut Terrain,
+    ) -> Result<Self> {
         ensure!(
             matches!(
                 Path::new(name).components().collect::<Vec<_>>().as_slice(),
@@ -105,19 +127,32 @@ impl Storage {
         let directory = root.join(name);
         let env = terrain.environment.get_mut().unwrap();
         let db = directory.join("db");
+        let states = states()?;
+        let mut imported = None;
+        if let Some(source) = source {
+            if !directory.try_exists()? {
+                let (snapshot, bytes) =
+                    pnx::import(source, root, &states, env).context("PNX import failed")?;
+                terrain.pnx = Some(snapshot);
+                imported = Some(bytes);
+            }
+        }
         let new = match fs::create_dir(&directory) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
         };
         let marker = if new {
-            if flat {
+            if let Some(bytes) = imported {
+                pnx::save(&directory, &bytes)?;
+                level::PNX
+            } else if flat {
                 level::MARKER
             } else {
                 level::NORMAL_V2
             }
         } else {
-            let mut markers = [level::MARKER, level::NORMAL, level::NORMAL_V2]
+            let mut markers = [level::MARKER, level::NORMAL, level::NORMAL_V2, level::PNX]
                 .into_iter()
                 .filter(|name| directory.join(name).is_file());
             let found = markers.next();
@@ -132,40 +167,55 @@ impl Storage {
             );
             found.unwrap()
         };
+        ensure!(
+            source.is_none() || marker == level::PNX,
+            "level-type=pnx needs a new level-name or a PNX snapshot"
+        );
         let normal = marker != level::MARKER;
-        if normal && new {
+        if normal && new && marker != level::PNX {
             let generator = super::normal::Generator::new(env.seed);
             env.spawn = generator.spawn()?;
             terrain.normal = Some(generator);
         }
-        let level = Level::prepare(&directory, name, new, marker, env)?;
-        if normal && !new {
+        if marker == level::PNX && !new {
+            terrain.pnx = Some(pnx::Snapshot::reopen(&directory, &states, env)?);
+        }
+        let level = Level::prepare(
+            &directory,
+            name,
+            new,
+            marker,
+            env,
+            terrain.pnx.as_ref().map(|v| v.digest),
+        )?;
+        if normal && !new && marker != level::PNX {
             terrain.normal = Some(if marker == level::NORMAL {
                 super::normal::Generator::legacy(env.seed)
             } else {
                 super::normal::Generator::new(env.seed)
             });
         }
-        let mut compressors = CompressorList::default();
-        compressors.set_with_id(RAW_DEFLATE, RawDeflate);
-        let options = Options {
-            block_size: 65536,
-            compressor: RAW_DEFLATE,
-            compressor_list: Rc::new(compressors),
-            paranoid_checks: true,
-            create_if_missing: new,
-            // create_dir above reserves a new world exclusively. The library's
-            // logger creates db/ before it checks error_if_exists.
-            error_if_exists: false,
-            ..Default::default()
-        };
-        let storage = Self {
+        if marker == level::PNX {
+            let base = terrain.pnx.as_ref().context("missing PNX snapshot")?;
+            ensure!(
+                base.contains(super::coords(env.spawn)),
+                "spawn outside PNX snapshot"
+            );
+        }
+        let options = options(new);
+        let mut storage = Self {
             normal,
             db: DB::open(db, options)?,
             level,
-            states: states()?,
+            states,
         };
         if new {
+            if let Some(base) = &mut terrain.pnx {
+                for (coord, items) in std::mem::take(&mut base.initial) {
+                    storage.write(coord, &Edits::new(), items)?;
+                }
+                storage.db.flush()?;
+            }
             storage.level.create()?;
         } else {
             storage.level.verify()?;
@@ -405,8 +455,18 @@ impl Terrain {
     pub fn attach(&mut self, root: &Path, name: &str) -> Result<()> {
         self.attach_world(root, name, true)
     }
+    #[cfg(test)]
     pub fn attach_world(&mut self, root: &Path, name: &str, flat: bool) -> Result<()> {
-        let mut storage = Storage::open(root, name, flat, self)?;
+        self.attach_source(root, name, flat, None)
+    }
+    pub fn attach_source(
+        &mut self,
+        root: &Path,
+        name: &str,
+        flat: bool,
+        source: Option<&Path>,
+    ) -> Result<()> {
+        let mut storage = Storage::open(root, name, flat, source, self)?;
         let mut containers = HashMap::new();
         *self.chunks.get_mut().unwrap() = storage.restore(self, &mut containers)?;
         *self.containers.get_mut().unwrap() = containers;
@@ -476,9 +536,9 @@ mod tests {
     use crate::bedrock::world::{AIR, DIRT, GRASS_BLOCK};
     use std::path::PathBuf;
 
-    struct Root(PathBuf);
+    pub(super) struct Root(pub(super) PathBuf);
     impl Root {
-        fn new() -> Result<Self> {
+        pub(super) fn new() -> Result<Self> {
             let id = getrandom::u64().map_err(|e| anyhow::anyhow!(e.to_string()))?;
             let path = std::env::temp_dir().join(format!("axolotl-world-{id}"));
             fs::create_dir(&path)?;
@@ -499,7 +559,7 @@ mod tests {
         env.seed = 1977;
         let generator = super::super::normal::Generator::legacy(env.seed);
         env.spawn = generator.spawn()?;
-        Level::prepare(&dir, "legacy", true, level::NORMAL, &mut env)?.create()?;
+        Level::prepare(&dir, "legacy", true, level::NORMAL, &mut env, None)?.create()?;
         drop(DB::open(dir.join("db"), Options::default())?);
         let pos = [72, 68, 24];
         let original = generator.get(pos);

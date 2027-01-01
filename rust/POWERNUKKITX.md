@@ -139,3 +139,46 @@ python3 rust/tools/pnx_world.py /path/to/PowerNukkitX
 python3 rust/tools/pnx_ores.py /path/to/PowerNukkitX
 python3 rust/tools/pnx_loot.py /path/to/PowerNukkitX
 ```
+## Memakai terrain dan bangunan asli PNX
+
+Pilih `level-type=pnx` untuk membaca **hasil generator PowerNukkitX**. [PNXStructureParser](https://github.com/PowerNukkitX/PNXStructureParser) membuat data template. PNX memuatnya lewat `StructureRegistry` dan menentukan potongan jigsaw, rotasi, material, jalan, pondasi serta posisi blok. Axolotl-Rs membaca blok akhir dari world PNX yang sudah disimpan. File `structures.nbt` saja tidak berisi hasil penempatan di suatu seed.
+
+1. Siapkan Overworld di instalasi PNX milikmu. Kunjungi wilayah yang ingin dipakai atau gunakan helper di bawah. Jalankan `stop` dan tunggu PNX keluar.
+2. Salin folder world yang berisi `level.dat` dan `db/CURRENT` ke VPS. Jangan arahkan `level-name` ke folder tersebut.
+3. Hentikan Axolotl-Rs. Cadangkan world dan profil. Pilih nama tujuan yang belum ada di `worlds/`. Sesuaikan `pnx-source` di `server.properties`.
+
+```properties
+level-type=pnx
+level-name=overworld-pnx
+pnx-source=/home/ubuntu/pnx-world
+```
+
+4. Jalankan `./axolotl-rs`. Periksa pesan `PNX Overworld loaded` untuk jumlah chunk, seed, dan spawn. Bandingkan koordinat bangunan dengan world sumber. Seed mengikuti `level.dat` PNX. Koordinat contoh Normal v2 tidak berlaku di mode ini.
+
+Path relatif dihitung dari direktori kerja. Default `pnx-source` ialah `pnx-world`. Saat impor pertama, Rust menyalin database ke direktori sementara untuk pemulihan jurnal, membaca chunk Overworld dengan status DONE, lalu menyimpan `pnx-overworld.zlib` di world baru. Sisakan ruang untuk salinan database. Sesudah impor berhasil, restart memakai snapshot dan perubahan pemain di LevelDB Axolotl-Rs. Simpan seluruh folder tujuan termasuk penanda tersembunyi saat membuat cadangan. World sumber bisa dipindahkan. Server tidak menyinkronkan perubahan dari PNX secara langsung.
+
+**Batas wilayah.** Hanya chunk yang selesai dibuat PNX yang bisa dimainkan. Ada batas tak terlihat di luar area itu. Untuk wilayah lebih luas, buat lebih banyak chunk di PNX dan impor ke nama baru. Perubahan pemain di snapshot lama tidak digabung otomatis. Batas snapshot saat ini 256 MiB sebelum kompresi, di luar salinan DB sementara. Mulai dengan radius kecil di VPS 2 GB.
+
+**Kompatibilitas.** Segment blok versi 9, kedua lapisan blok, arah dan properti blok serta biome tiga dimensi dibaca dari penyimpanan PNX. State yang tidak ada di protokol 2259 membatalkan impor. Chest, barrel dan shulker dapat memuat item biasa. Sebagian data block entity, item khusus, isi bersarang, enchantment dan metadata khusus hanya tersimpan dalam snapshot mentah. Mob, profil, jadwal tick, dimensi lain dan simulasi PNX tidak diimpor. Simulasi setelah impor mengikuti Axolotl-Rs.
+
+**World lama.** Sebelumnya `pnx` merupakan alias `normal`. Bila world lama sudah dibuat oleh generator Rust, gunakan `level-type=normal` untuk membukanya. Mode `pnx` menolak nama world Rust yang sudah ada agar tidak menampilkan bangunan prosedural sebagai hasil PNX.
+
+### Helper opsional untuk menyiapkan chunk
+
+Lewati langkah ini bila wilayah sudah siap. Gunakan salinan instalasi PNX dengan world yang ingin disiapkan sebagai Overworld default. Helper memakai API 3.0.8 dari revisi acuan di atas. Build dari root Axolotl-Rs dengan JDK 21 dan berkas PNX milikmu.
+
+```sh
+sh rust/tools/pnx/build.sh '/path/to/pnx/PowerNukkitX.jar:/path/to/pnx/libs/*'
+```
+
+Tempatkan `AxolotlPrepare.jar` di `plugins/` milik PNX. Tambahkan `-Daxolotl.pnx.radius=8` sebelum `-jar` pada command Java PNX yang biasa digunakan. Tanpa opsi ini helper tidak melakukan apa pun. Radius 8 berarti 17 × 17 chunk di sekitar spawn, radius yang diterima 0 hingga 24. PNX bisa menghasilkan tetangga tambahan untuk menyelesaikan populasi. Helper meminta satu chunk pada satu waktu lewat `Level.generateChunk(x, z, true)`, memeriksa `isChunkPopulated`, lalu memanggil `save(true)`. Setelah muncul `Overworld saved`, jalankan `stop`, tunggu proses berhenti, lalu impor seperti langkah di atas. Hapus opsi JVM setelah selesai. Server Rust tidak memerlukan Java.
+
+### Pengujian
+
+`cargo test --locked storage::pnx` menguji data sintetis dengan dua lapisan, koordinat negatif, properti blok, isi peti, perubahan setelah restart, verifikasi snapshot dan penolakan state asing. Untuk uji join pada salinan world PNX yang sudah berhenti, build rilis dan jalankan dari root repo dengan aiortc 1.14.
+
+```sh
+AXOLOTL_PNX_TEST_WORLD=/path/to/world python3 rust/tests/webrtc_interop.py -v Interop.test_pnx_snapshot
+```
+
+Implementasi format mengacu pada `LevelDBChunkSerializer`, `LevelDBKeyUtil`, `Palette`, `LevelDBProvider` dan `ChunkFinalizationState` PowerNukkitX. Tabel tambahan `pnx_states.zlib` dihasilkan dari BedrockData CC0 oleh `rust/tools/registries.py`. Template dan world PNX tidak didistribusikan bersama server.

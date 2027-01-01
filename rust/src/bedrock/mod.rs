@@ -176,8 +176,12 @@ impl Game {
             None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
         let root = std::path::Path::new("worlds");
-        self.terrain
-            .attach_world(root, &self.settings.world, self.settings.flat)?;
+        self.terrain.attach_source(
+            root,
+            &self.settings.world,
+            self.settings.flat,
+            self.settings.pnx_source.as_deref(),
+        )?;
         let folder = root.join(&self.settings.world);
         self.actors.attach(&folder, &self.next_actor)?;
         self.animals.attach(&folder, &self.next_actor)?;
@@ -496,7 +500,7 @@ impl<'a> Session<'a> {
                 slot.effects = profile.effects.clone();
                 slot.recalculate_effects();
             }
-            slot.spawn = profile.spawn;
+            slot.spawn = profile.spawn.filter(|&p| self.game.terrain.populated(p));
             slot.last_death = profile.death_in(&self.game.settings.world);
             // Player::doFirstSpawn forces respawn after logout on the death screen.
             let pose = if profile.dead {
@@ -505,7 +509,7 @@ impl<'a> Session<'a> {
                 pose
             };
             slot.profile = Some(Arc::new(profile));
-            if let Some(pose) = pose {
+            if let Some(pose) = pose.filter(|p| self.game.terrain.populated(p.block())) {
                 slot.pose = pose;
             }
             slot.inventory = Arc::new(inventory);
