@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use fastnbt::{ByteArray, IntArray, Value};
 use flate2::read::{GzDecoder, ZlibDecoder};
 use serde::Deserialize;
-use std::{io::Read, path::Path};
+use std::{borrow::Cow, io::Read, path::Path};
 
 type Row = (i32, u16, u16, i8, u8);
 type Pools = HashMap<String, HashMap<String, Vec<String>>>;
@@ -206,7 +206,7 @@ fn collect(
 }
 
 impl Villages {
-    pub(in crate::bedrock::terrain) fn read(path: &Path) -> Result<(Self, Vec<u8>)> {
+    pub(in crate::bedrock::terrain) fn read(path: &Path) -> Result<(Self, Cow<'static, [u8]>)> {
         let meta = std::fs::symlink_metadata(path)
             .with_context(|| format!("missing local {}", path.display()))?;
         ensure!(
@@ -215,9 +215,9 @@ impl Villages {
         );
         let data = std::fs::read(path)?;
         let r = Self::parse(&data).with_context(|| format!("loading {}", path.display()))?;
-        Ok((r, data))
+        Ok((r, Cow::Owned(data)))
     }
-    pub(super) fn parse(data: &[u8]) -> Result<Self> {
+    pub(in crate::bedrock::terrain) fn parse(data: &[u8]) -> Result<Self> {
         const LIMIT: u64 = 128 << 20;
         let mut bytes = Vec::new();
         GzDecoder::new(data)

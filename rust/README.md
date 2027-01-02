@@ -92,19 +92,13 @@ Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak menc
 
 Server menghitung SHA-256 saat startup dan membaca potongan saat diminta. Untuk NetherNet, server mengumumkan ukuran potongan hingga 160 KiB dengan memperhitungkan batas jumlah segmen. RakNet memakai 256 KiB. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**Desa PNX di Rust.** Untuk world baru, taruh `structures.nbt` milikmu dalam format registry PNX di samping `server.properties`. Pakai nama world yang belum ada di `worlds/`. Server merakit desa ketika chunk dibuat tanpa Java, plugin atau impor world. File template tidak disertakan.
+**Desa PNX di Rust.** Jika binary sudah berisi template, cukup jalankan `./axolotl-rs`. World normal baru otomatis memakai desa Normal v3. Log pertama menampilkan `Using embedded structures.nbt`. Tidak perlu mengatur `level-type`, menjalankan Java atau menyalin file ke VPS.
 
-```properties
-level-name=desa-baru
-level-type=pnx-native
-level-seed=1977
-```
+Saat membangun binary sendiri, letakkan registry milikmu di [`rust/assets/structures.nbt`](assets/README.md) sekali sebelum build. Cargo menyertakannya pada setiap build selama file itu ada. Repo publik tidak menyertakan template game. [Detail generator dan batasannya](POWERNUKKITX.md#desa-native-rust).
 
-Jalankan `./axolotl-rs` dari direktori server. Cek log `Native Rust jigsaw loaded`. Mode `pnx-native` menolak world lama dengan generator berbeda dan berhenti jika template tidak tersedia saat pembuatan. Server menyimpan salinan template di folder world. Sertakan salinan ini dalam backup. [Detail generator dan batasannya](POWERNUKKITX.md#desa-native-rust).
+**World lama.** Update binary mempertahankan generator dan seed yang tersimpan. Untuk membuat world baru tanpa menghapus yang lama, ganti `level-name` ke nama yang belum dipakai, misalnya `level-name=desa-baru`. Cadangkan seluruh folder world termasuk `structures.nbt` yang otomatis disimpan oleh v3. Profil dan inventaris pemain masih dibagi antarworld jika direktori pemain sama.
 
-**Generator otomatis.** Untuk world baru, `level-type=normal` atau konfigurasi bawaan memilih Normal v3 jika ada `structures.nbt`. Tanpa file itu, Normal v2 memakai rancangan desa prosedural Rust. Kedua versi memakai [terrain Normal](POWERNUKKITX.md#generator-normal) dengan biome, gua, aquifer, mineral dan vegetasi. Di v2 dengan seed 1977, sumur desa ada di X 72, Y 68, Z 24 dan peti rumah di X 63, Y 69, Z 4. Koordinat tersebut khusus v2.
-
-Hapus baris seed untuk seed acak. Untuk membuat world datar baru, pilih `level-type=flat`. World yang sudah ada tetap memakai generator dan seed yang tersimpan. Mengganti `level-name` tidak menghapus world lama. Profil dan inventaris pemain masih dibagi antarworld jika memakai direktori pemain yang sama.
+**Pilihan lain.** File `structures.nbt` di direktori kerja server mengesampingkan template dalam binary untuk world baru. Tanpa keduanya, mode normal memakai desa prosedural v2. Gunakan `level-type=pnx-native` untuk mewajibkan template, atau `level-type=flat` untuk world datar baru. Atur `level-seed` jika ingin seed tertentu.
 
 **Impor world PNX yang sudah jadi.** Kalau sudah punya world hasil PowerNukkitX dan ingin mempertahankan blok di chunk yang sudah dibuat, tersedia [mode snapshot terpisah](POWERNUKKITX.md#memakai-terrain-dan-bangunan-asli-pnx) lewat `level-type=pnx`.
 

@@ -140,10 +140,12 @@ Acuan bagian ini adalah [PowerNukkitX 9ac06e126](https://github.com/PowerNukkitX
 
 Normal v3 memakai [jigsaw.rs](src/bedrock/terrain/normal/jigsaw.rs) dan [registry.rs](src/bedrock/terrain/normal/jigsaw/registry.rs). Keduanya mengadaptasi `StructureRegistry`, `PNXStructure`, `VillagePopulator`, `JigsawStructure`, `VillageStructure`, `StructureRotationUtil` dan `LegacyBlockStateHashes` dari revisi PNX di atas. Server membaca data lokal dan menghasilkan chunk sesuai permintaan. Tidak ada proses Java atau Python saat bermain.
 
-1. Siapkan `structures.nbt` yang boleh kamu gunakan di direktori kerja server. Formatnya GZIP NBT big-endian seperti registry PNX, dengan cabang `village/.../object`, ukuran, palet hash, indeks blok dan konektor jigsaw. File `.mcstructure` tunggal dan folder LevelDB memakai format lain.
-2. Di `server.properties`, pilih `level-type=pnx-native` dan nama world baru. Mode `normal` mendeteksi file secara otomatis hanya ketika membuat world. Jika tidak ada file, `normal` membuat world v2. Template rusak atau hash yang tidak dikenal menghasilkan error.
-3. Jalankan `./axolotl-rs`. Log startup melaporkan jumlah template dan gaya yang punya pusat desa. Registry parsial bisa membuat sebagian desa atau bagian desa tidak muncul. Server tidak menambalnya dengan desain v2.
-4. Simpan `worlds/<level-name>/structures.nbt` bersama world. Server mencatat SHA-256 di `level.dat` dan membaca salinan itu setiap restart. Mengubah file di direktori kerja tidak mengubah world yang sudah ada.
+Dengan binary yang berisi template, jalankan `./axolotl-rs` untuk membuat world normal baru. Server melaporkan `Using embedded structures.nbt` saat memakai salinan di dalam binary.
+
+* **Build lokal.** Letakkan registry PNX yang boleh kamu gunakan di `rust/assets/structures.nbt` sebelum `cargo build --release --locked`. Cargo mendeteksi penambahan, perubahan dan penghapusan file. Git mengabaikan file ini. Binary hasil build memuat seluruh data file sehingga pembagian binary juga perlu mengikuti izin penggunaan data.
+* **Format.** Gunakan GZIP NBT big-endian dengan cabang `village/.../object`, ukuran, palet hash, indeks blok dan konektor jigsaw. File `.mcstructure` tunggal dan folder LevelDB memakai format lain.
+* **Pemilihan.** Saat membuat world normal, server memprioritaskan `structures.nbt` di direktori kerja, lalu data di dalam binary. Jika keduanya tidak ada, mode normal membuat v2 dan mode `pnx-native` berhenti. Template rusak atau hash tidak dikenal menghasilkan error. Registry parsial bisa membuat desa atau bagian desa tidak muncul.
+* **Restart.** World v3 memakai salinan di `worlds/<level-name>/structures.nbt` dan memeriksa SHA-256 di `level.dat`. Perubahan binary maupun file di direktori kerja tidak mengubah world lama. Cadangkan seluruh folder world.
 
 Tabel build berisi 71 pool berbobot untuk plains, desert, savanna, snowy dan taiga serta pemetaan hash dan rotasi state protokol 2259. Tabel tidak berisi bentuk bangunan. Generator memakai aturan pemilihan, prioritas sambungan, empat rotasi, kedalaman tujuh, penyesuaian jalan per kolom dan loot peti. Perakitan dibatasi 512 bagian dan 250.000 percobaan rotasi per desa. Cache menyimpan maksimal 32 denah dan 128 peta tinggi tambahan. Batas berkas 32 MiB terkompresi, 128 MiB setelah dekompresi, dimensi bagian 64 per sumbu dan 256 konektor per bagian.
 

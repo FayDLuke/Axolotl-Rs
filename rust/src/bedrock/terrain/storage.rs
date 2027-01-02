@@ -1,5 +1,6 @@
 //! LevelDB storage for flat subchunks and seeded normal world edits. Only open worlds this
 //! implementation created. Reject unsupported data before accepting players.
+use super::normal::jigsaw::Villages;
 use super::{blocks, generated, write_words, Coords, Edits, Packet, Terrain};
 use super::{Containers, Pos};
 use crate::bedrock::inventory::{
@@ -7,6 +8,7 @@ use crate::bedrock::inventory::{
     SavedStack,
 };
 use crate::bedrock::wire::Reader;
+use crate::config::Settings;
 
 use anyhow::{ensure, Context, Result};
 use flate2::{
@@ -16,6 +18,7 @@ use flate2::{
 };
 use rusty_leveldb::{Compressor, CompressorList, LdbIterator, Options, WriteBatch, DB};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
     io::{Read, Write},
@@ -108,13 +111,47 @@ fn options(new: bool) -> Options {
         ..Default::default()
     }
 }
+#[cfg(embedded_structures)]
+const EMBEDDED: Option<&[u8]> = Some(include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/structures.nbt"
+)));
+#[cfg(not(embedded_structures))]
+const EMBEDDED: Option<&[u8]> = None;
+
+#[derive(Clone, Copy)]
+struct Templates<'a> {
+    local: &'a Path,
+    embedded: Option<&'a [u8]>,
+    required: bool,
+}
+
+impl<'a> Templates<'a> {
+    // Only used during creation. After that, the world's pinned registry wins.
+    fn load(self) -> Result<Option<(Villages, Cow<'a, [u8]>)>> {
+        if self.local.try_exists()? {
+            return Ok(Some(Villages::read(self.local)?));
+        }
+        if let Some(data) = self.embedded {
+            let registry = Villages::parse(data).context("loading embedded structures.nbt")?;
+            eprintln!("Using embedded structures.nbt");
+            return Ok(Some((registry, Cow::Borrowed(data))));
+        }
+        ensure!(
+            !self.required,
+            "missing local structures.nbt and no embedded registry"
+        );
+        Ok(None)
+    }
+}
+
 impl Storage {
     fn open(
         root: &Path,
         name: &str,
         flat: bool,
         source: Option<&Path>,
-        templates: Option<&Path>,
+        templates: Option<Templates<'_>>,
         terrain: &mut Terrain,
     ) -> Result<Self> {
         ensure!(
@@ -129,11 +166,10 @@ impl Storage {
         let env = terrain.environment.get_mut().unwrap();
         let db = directory.join("db");
         let states = states()?;
-        use super::normal::jigsaw::Villages;
         let mut native = None;
-        if let Some(path) = templates {
+        if let Some(templates) = templates {
             if !directory.try_exists()? {
-                native = Some(Villages::read(path)?);
+                native = templates.load()?;
             }
         }
         let mut imported = None;
@@ -189,7 +225,7 @@ impl Storage {
             "level-type=pnx needs a new level-name or a PNX snapshot"
         );
         ensure!(
-            templates.is_none() || marker == level::NATIVE,
+            !templates.is_some_and(|t| t.required) || marker == level::NATIVE,
             "pnx-native needs a new level-name or an existing native village world"
         );
         if !new && marker == level::NATIVE {
@@ -502,13 +538,26 @@ impl Terrain {
     ) -> Result<()> {
         self.attach_templates(root, name, flat, source, None)
     }
-    pub fn attach_templates(
+    pub(in crate::bedrock) fn attach_configured(
+        &mut self,
+        root: &Path,
+        settings: &Settings,
+    ) -> Result<()> {
+        let source = settings.pnx_source.as_deref();
+        let templates = (!settings.flat && source.is_none()).then_some(Templates {
+            local: Path::new("structures.nbt"),
+            embedded: EMBEDDED,
+            required: settings.native,
+        });
+        self.attach_templates(root, &settings.world, settings.flat, source, templates)
+    }
+    fn attach_templates(
         &mut self,
         root: &Path,
         name: &str,
         flat: bool,
         source: Option<&Path>,
-        templates: Option<&Path>,
+        templates: Option<Templates<'_>>,
     ) -> Result<()> {
         let mut storage = Storage::open(root, name, flat, source, templates, self)?;
         let mut containers = HashMap::new();
@@ -595,6 +644,43 @@ mod tests {
         }
     }
     #[test]
+    fn jigsaw_embedded_works_without_an_external_registry() -> Result<()> {
+        use super::super::normal::jigsaw::tests::fixture;
+        let root = Root::new()?;
+        let local = root.0.join("structures.nbt");
+        let data = fixture(1460042000);
+        let templates = Templates {
+            local: &local,
+            embedded: Some(&data),
+            required: false,
+        };
+        let open = |name: &str, assets: Templates<'_>| -> Result<()> {
+            let mut terrain = Terrain::default();
+            terrain.environment.get_mut().unwrap().seed = 1977;
+            terrain.attach_templates(&root.0, name, false, None, Some(assets))
+        };
+        let broken = Templates {
+            embedded: Some(b"invalid"),
+            ..templates
+        };
+        assert!(open("invalid", broken).is_err());
+        assert!(!root.0.join("invalid").exists());
+        open("new", templates)?;
+        let dir = root.0.join("new");
+        assert!(dir.join(level::NATIVE).is_file());
+        assert_eq!(fs::read(dir.join("structures.nbt"))?, data);
+        assert!(!local.exists());
+        // Reopening still uses the pinned copy even after the binary changes.
+        open("new", broken)?;
+        let other = fixture(1549804739);
+        fs::write(&local, &other)?;
+        open("override", templates)?;
+        assert_eq!(fs::read(root.0.join("override/structures.nbt"))?, other);
+        open("new", templates)?;
+        assert_eq!(fs::read(dir.join("structures.nbt"))?, data);
+        Ok(())
+    }
+    #[test]
     fn jigsaw_world_pins_templates_and_checks_digest() -> Result<()> {
         use super::super::normal::jigsaw::tests::fixture;
         let root = Root::new()?;
@@ -603,7 +689,12 @@ mod tests {
         let open = || {
             let mut world = Terrain::default();
             world.environment.get_mut().unwrap().seed = 1977;
-            world.attach_templates(&root.0, "native", false, None, Some(&src))?;
+            let templates = Templates {
+                local: &src,
+                embedded: None,
+                required: true,
+            };
+            world.attach_templates(&root.0, "native", false, None, Some(templates))?;
             Ok::<_, anyhow::Error>(world)
         };
         assert!(open().is_err() && !dir.exists());

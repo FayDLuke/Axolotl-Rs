@@ -177,19 +177,7 @@ impl Game {
             None => i64::from(getrandom::u32().map_err(|e| anyhow::anyhow!("{e}"))? as i32),
         };
         let root = std::path::Path::new("worlds");
-        let templates = std::path::Path::new("structures.nbt");
-        let native = self.settings.native
-            || (!self.settings.flat
-                && self.settings.pnx_source.is_none()
-                && !root.join(&self.settings.world).try_exists()?
-                && templates.try_exists()?);
-        self.terrain.attach_templates(
-            root,
-            &self.settings.world,
-            self.settings.flat,
-            self.settings.pnx_source.as_deref(),
-            native.then_some(templates),
-        )?;
+        self.terrain.attach_configured(root, &self.settings)?;
         let folder = root.join(&self.settings.world);
         self.actors.attach(&folder, &self.next_actor)?;
         self.animals.attach(&folder, &self.next_actor)?;
