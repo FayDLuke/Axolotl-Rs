@@ -372,8 +372,25 @@ async fn exchange(lan: bool, protocol: u32, online_login: bool) -> Result<()> {
             assert!(next < lost, "StartGame waited for the lost shapes tail");
         }
         let start = batch(&mut rx).await?;
-        let (id, mut game) = wire::split(&start)?.pop().unwrap();
+        // StartGame leads the batch. The three actor property definitions
+        // must follow it in order, before the separate registry batch.
+        let mut packets = wire::split(&start)?.into_iter();
+        let (id, mut game) = packets.next().context("missing StartGame")?;
         assert_eq!(id, 0x0b);
+        for kind in ["minecraft:cow", "minecraft:pig", "minecraft:chicken"] {
+            let (id, fields) = packets.next().context("missing mob properties")?;
+            assert_eq!(id, 0xa5);
+            for key in [kind, "minecraft:climate_variant", "minecraft:sound_variant"] {
+                assert!(
+                    fields
+                        .0
+                        .windows(key.len())
+                        .any(|part| part == key.as_bytes()),
+                    "{kind} missing {key}"
+                );
+            }
+        }
+        assert!(packets.next().is_none());
         assert_eq!(game.int()?, 1);
         let actor = game.uint()?;
         assert_eq!(actor, 1);
