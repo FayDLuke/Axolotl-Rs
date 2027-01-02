@@ -142,14 +142,14 @@ Normal v3 memakai [jigsaw.rs](src/bedrock/terrain/normal/jigsaw.rs) dan [registr
 
 Dengan binary yang berisi template, jalankan `./axolotl-rs` untuk membuat world normal baru. Server melaporkan `Using embedded structures.nbt` saat memakai salinan di dalam binary.
 
-* **Build lokal.** Letakkan registry PNX yang boleh kamu gunakan di `rust/assets/structures.nbt` sebelum `cargo build --release --locked`. Cargo mendeteksi penambahan, perubahan dan penghapusan file. Git mengabaikan file ini. Binary hasil build memuat seluruh data file sehingga pembagian binary juga perlu mengikuti izin penggunaan data.
+* **Build lokal.** `cargo build --release --locked` menyertakan [registry bawaan](assets/README.md) secara otomatis. Data desa berasal dari PNX 3.0.8. Cabang struktur lain di file ini belum dipakai oleh generator.
 * **Format.** Gunakan GZIP NBT big-endian dengan cabang `village/.../object`, ukuran, palet hash, indeks blok dan konektor jigsaw. File `.mcstructure` tunggal dan folder LevelDB memakai format lain.
 * **Pemilihan.** Saat membuat world normal, server memprioritaskan `structures.nbt` di direktori kerja, lalu data di dalam binary. Jika keduanya tidak ada, mode normal membuat v2 dan mode `pnx-native` berhenti. Template rusak atau hash tidak dikenal menghasilkan error. Registry parsial bisa membuat desa atau bagian desa tidak muncul.
 * **Restart.** World v3 memakai salinan di `worlds/<level-name>/structures.nbt` dan memeriksa SHA-256 di `level.dat`. Perubahan binary maupun file di direktori kerja tidak mengubah world lama. Cadangkan seluruh folder world.
 
 Tabel build berisi 71 pool berbobot untuk plains, desert, savanna, snowy dan taiga serta pemetaan hash dan rotasi state protokol 2259. Tabel tidak berisi bentuk bangunan. Generator memakai aturan pemilihan, prioritas sambungan, empat rotasi, kedalaman tujuh, penyesuaian jalan per kolom dan loot peti. Perakitan dibatasi 512 bagian dan 250.000 percobaan rotasi per desa. Cache menyimpan maksimal 32 denah dan 128 peta tinggi tambahan. Batas berkas 32 MiB terkompresi, 128 MiB setelah dekompresi, dimensi bagian 64 per sumbu dan 256 konektor per bagian.
 
-Tes `cargo test --locked jigsaw` memakai template sintetis. Untuk uji dua kali join dengan registry lokal dan binary release, jalankan `AXOLOTL_STRUCTURES_NBT=/path/to/structures.nbt python3 rust/tests/webrtc_interop.py -v Interop.test_native_villages` dengan dependensi tes WebRTC.
+Tes `cargo test --locked jigsaw` memeriksa template sintetis dan perakitan lima gaya desa dari registry bawaan. Untuk uji dua kali join dengan binary release, jalankan `python3 rust/tests/webrtc_interop.py -v Interop.test_native_villages` dengan dependensi tes WebRTC. Variabel `AXOLOTL_STRUCTURES_NBT` dapat diisi path registry eksternal untuk menguji penggantian data.
 
 ## Batas kompatibilitas
 

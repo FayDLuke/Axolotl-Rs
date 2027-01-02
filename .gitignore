@@ -64,5 +64,6 @@ Documentation/*
 /composer-local-protocol.*
 /target/
 
-# Private village registries for local builds and server runs
+# Ignore local overrides and world copies. Track only the bundled registry.
 structures.nbt
+!/rust/assets/structures.nbt

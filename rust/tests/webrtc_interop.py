@@ -21,7 +21,9 @@ from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-from nethernet import SERVER, query
+from nethernet import ROOT, SERVER, query
+
+BUNDLED = ROOT / "rust/assets/structures.nbt"
 
 
 def compact(value):
@@ -262,7 +264,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
     async def test_pnx_snapshot(self):
         await self.run_server(with_pack=False, scenario="pnx", delays=(0.035, 0.035))
 
-    @unittest.skipUnless(os.environ.get("AXOLOTL_STRUCTURES_NBT"), "set AXOLOTL_STRUCTURES_NBT to a local PNX registry")
+    @unittest.skipUnless(BUNDLED.is_file() or os.environ.get("AXOLOTL_STRUCTURES_NBT"), "no village registry")
     async def test_native_villages(self):
         await self.run_server(with_pack=False, scenario="native", delays=(0.035, 0.035))
 
@@ -368,8 +370,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             mode = "survival" if scenario in ("mining", "milk", "machines", "stations", "storage", "potion", "death", "animals", "breeding", "riding", "skeleton") else "creative"
             world = "level-seed=1977" if scenario in ("normal", "native") else "level-type=flat"
             if scenario == "native":
-                templates = Path(os.environ["AXOLOTL_STRUCTURES_NBT"]).read_bytes()
-                Path(tmp, "structures.nbt").write_bytes(templates)
+                override = os.environ.get("AXOLOTL_STRUCTURES_NBT")
+                templates = (Path(override) if override else BUNDLED).read_bytes()
+                if override:
+                    Path(tmp, "structures.nbt").write_bytes(templates)
             if scenario == "pnx":
                 source = Path(os.environ["AXOLOTL_PNX_TEST_WORLD"]).resolve(strict=True)
                 world = f"level-type=pnx\npnx-source={source}"
@@ -408,6 +412,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         if scenario == "pnx":
                             print(line.decode().rstrip())
                 if scenario == "native":
+                    if not override:
+                        self.assertFalse(Path(tmp, "structures.nbt").exists())
                     folder = Path(tmp, "worlds", "world")
                     self.assertTrue((folder / ".axolotl-rs-normal-v3").is_file())
                     self.assertEqual((folder / "structures.nbt").read_bytes(), templates)

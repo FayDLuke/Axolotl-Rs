@@ -92,9 +92,9 @@ Jalankan kembali tanpa variabel tersebut setelah pengujian. Log tahap tidak menc
 
 Server menghitung SHA-256 saat startup dan membaca potongan saat diminta. Untuk NetherNet, server mengumumkan ukuran potongan hingga 160 KiB dengan memperhitungkan batas jumlah segmen. RakNet memakai 256 KiB. Jangan mengubah file saat server berjalan. Tujuh entri chemistry bawaan merujuk data yang sudah ada di klien. Permintaan beberapa potongan dalam satu batch diproses sesuai urutan. Server menunggu buffer kirim SCTP kosong sebelum membaca dan mengompresi potongan berikutnya. Ini mengikuti receipt NetherNet dan tidak menjamin klien sudah memasang pack. Tes LAN meminta dua potongan sekaligus lalu membandingkan seluruh isi dan hash dengan sumber.
 
-**Desa PNX di Rust.** Jika binary sudah berisi template, cukup jalankan `./axolotl-rs`. World normal baru otomatis memakai desa Normal v3. Log pertama menampilkan `Using embedded structures.nbt`. Tidak perlu mengatur `level-type`, menjalankan Java atau menyalin file ke VPS.
+**Desa PNX di Rust.** Jalankan `./axolotl-rs`. Cargo sudah menyertakan [registry PNX 3.0.8](assets/README.md) dalam binary. World normal baru otomatis memakai Normal v3 dengan 483 template desa dari lima gaya. Tidak perlu menyalin template, mengatur `level-type` atau menjalankan Java. Log saat membuat world menampilkan `Using embedded structures.nbt`.
 
-Saat membangun binary sendiri, letakkan registry milikmu di [`rust/assets/structures.nbt`](assets/README.md) sekali sebelum build. Cargo menyertakannya pada setiap build selama file itu ada. Repo publik tidak menyertakan template game. [Detail generator dan batasannya](POWERNUKKITX.md#desa-native-rust).
+Untuk tes, gunakan nama world baru dan `level-seed=1977`. Pusat desa plains ada di sekitar X 71 dan Z 23. Lihat [detail generator dan batasannya](POWERNUKKITX.md#desa-native-rust).
 
 **World lama.** Update binary mempertahankan generator dan seed yang tersimpan. Untuk membuat world baru tanpa menghapus yang lama, ganti `level-name` ke nama yang belum dipakai, misalnya `level-name=desa-baru`. Cadangkan seluruh folder world termasuk `structures.nbt` yang otomatis disimpan oleh v3. Profil dan inventaris pemain masih dibagi antarworld jika direktori pemain sama.
 

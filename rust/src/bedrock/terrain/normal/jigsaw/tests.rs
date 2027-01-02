@@ -136,3 +136,44 @@ fn jigsaw_parent_allows_void_but_not_overwrites() {
     Arc::get_mut(&mut parent.template).unwrap().blocks[3] = 0;
     assert!(!child.overlaps_parent(&parent));
 }
+
+#[cfg(embedded_structures)]
+#[test]
+fn bundled_pnx_villages_connect_houses_and_roads() {
+    let data = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/structures.nbt"
+    ));
+    let villages = Villages::parse(data).unwrap();
+    assert_eq!(villages.pieces.len(), 483);
+    for (biome, style) in [
+        (1, "plains"),
+        (2, "desert"),
+        (35, "savanna"),
+        (5, "taiga"),
+        (12, "snowy"),
+    ] {
+        let plan = villages.assemble((4, 1), biome, Mt::bedrock(1977));
+        assert!(plan.iter().any(|p| p.template.road), "{style} roads");
+        let houses = format!("village/{style}/houses/");
+        assert!(
+            villages
+                .pieces
+                .iter()
+                .any(|(path, t)| path.starts_with(&houses)
+                    && plan.iter().any(|p| Arc::ptr_eq(&p.template, t))),
+            "{style} houses"
+        );
+    }
+    let g = Generator::with_villages(1977, villages);
+    let center = g.chunk((4, 1));
+    let registry = g.current.as_ref().unwrap().villages.as_ref().unwrap();
+    let plans = registry.plans.lock().unwrap();
+    let plan = &plans[&(4, 1)];
+    assert!(Arc::ptr_eq(
+        &plan[0].template,
+        &registry.pieces["village/plains/town_centers/plains_meeting_point_2"]
+    ));
+    assert!(center.blocks.contains(&block("grass_path")));
+    assert_eq!(center.ground[7 * 16 + 7], 69);
+}
